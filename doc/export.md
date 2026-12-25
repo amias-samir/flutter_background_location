@@ -5,18 +5,11 @@ and remove routes. Back to the [README](../README.md).
 
 ## Exporting a completed route
 
-For long or densely sampled routes, prefer the bounded V2 exporter. Reuse the
-same initialized repository supplied to `TrackingClient`; do not open a second
-database owner solely for export.
+For long or densely sampled routes, prefer the bounded V2 exporter. The opened
+controller has it as `TrackingExportController`:
 
 ```dart
-final exporter = TrackExportServiceV2(
-  repository: repository,
-  owner: const TrackingOwner(
-    userId: 'signed-in-user',
-    organizationId: 'organization',
-  ),
-);
+final exporter = tracking as TrackingExportController;
 final operation = await exporter.exportTrackV2(
   TrackExportRequest(
     trackId: completedTrackId,
@@ -209,8 +202,9 @@ points or more on a background isolate.
 
 ## Abort, delete, and erase are different operations
 
-`Complete` retains a successful route. The additive `TrackingPrivacyService`
-keeps destructive/exceptional actions explicit and owner-scoped:
+`Complete` retains a successful route. The opened controller also implements
+`TrackingPrivacyController`, whose three actions are explicit and
+owner-scoped:
 
 | Action | Route record | Native journal | Upload outbox | Managed exports |
 |---|---|---|---|---|
@@ -218,16 +212,8 @@ keeps destructive/exceptional actions explicit and owner-scoped:
 | Delete | Terminal route removed | Selected track cleared | Removed | Explicit choice |
 | Erase | Selected route removed | Selected track cleared | Removed | Removed when managed |
 
-Construct it with the same initialized repository, tracker adapter, owner, and
-V2 export service used by the application-scoped tracking owner:
-
 ```dart
-final privacy = TrackingPrivacyService(
-  repository: repository,
-  tracker: trackerAdapter,
-  owner: currentOwner,
-  managedExports: exporter,
-);
+final privacy = tracking as TrackingPrivacyController;
 
 await privacy.abortCurrentTrack(
   const AbortTrackRequest(reason: 'operator_cancelled'),
@@ -241,6 +227,19 @@ await privacy.deleteRecordedTrack(
   ),
 );
 ```
+
+- **Abort** stops recording without completing the route. Its Trip fails with
+  it, or stays suspended when an earlier day was recorded, so that day can
+  still be continued or completed.
+- **Delete** and **Erase** work on a finished route. One day of a longer Trip
+  is refused with `track_is_trip_leg`; use `deleteTrip(tripId)` instead.
+- Exports the package wrote are listed by
+  `(tracking as TrackingManagedExportController).listManagedExports(trackId)`
+  and removed one by one with `deleteManagedExport(exportId)`.
+
+If you built the client yourself with the `TrackingClient()` constructor,
+create `TrackExportServiceV2` and `TrackingPrivacyService` with the same
+repository, adapter and owner.
 
 Retry a command with the same optional `operationId` for idempotent recovery.
 Erase is logical deletion across package-managed storage; SQLite and flash

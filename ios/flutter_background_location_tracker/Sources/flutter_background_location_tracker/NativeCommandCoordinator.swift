@@ -1,5 +1,8 @@
 import Foundation
 
+/// Lifecycle-command fencing. `shared` is the process-global instance every
+/// Flutter engine uses; `test/fixtures/cross_language/command_lease_v1.json`
+/// is the contract Kotlin implements too.
 final class NativeCommandCoordinator {
   static let shared = NativeCommandCoordinator()
 
@@ -36,18 +39,19 @@ final class NativeCommandCoordinator {
     guard !trackId.isEmpty, !sessionControlToken.isEmpty else {
       throw Rejection(code: "native_command_lease_invalid", message: "Lease identity is incomplete.")
     }
-    if let activeTrack = service.nativeCommandTrackId,
-      activeTrack != trackId,
-      !service.nativeCommandLifecycleIsIdle
-    {
+    // A failed session that no longer captures has nothing left to protect;
+    // keeping it would refuse every later route.
+    let abandoned =
+      service.nativeCommandLifecycleIsFailed && service.nativeCommandTrackId != trackId
+    let occupied = !service.nativeCommandLifecycleIsIdle && !abandoned
+    if occupied, let activeTrack = service.nativeCommandTrackId, activeTrack != trackId {
       throw Rejection(
         code: "native_command_lease_conflict",
         message: "Another native tracking session owns lifecycle commands."
       )
     }
-    if let durableToken = service.nativeSessionControlToken,
-      durableToken != sessionControlToken,
-      !service.nativeCommandLifecycleIsIdle
+    if occupied, let durableToken = service.nativeSessionControlToken,
+      durableToken != sessionControlToken
     {
       throw Rejection(
         code: "native_command_lease_conflict",

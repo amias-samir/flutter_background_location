@@ -5,6 +5,7 @@ import 'package:sqflite/sqflite.dart';
 import '../domain/fix_quality.dart';
 import '../domain/route_summary.dart';
 import '../domain/step_coverage.dart';
+import '../domain/track.dart';
 import '../domain/track_point.dart';
 import '../domain/tracking_continuity.dart';
 
@@ -139,6 +140,31 @@ abstract final class RouteSummaryStore {
           summaryVersion,
           recordsStops ? TrackStopSource.recorded : TrackStopSource.pending,
           _timestamp(now),
+        ],
+      );
+
+  /// The version of a placeholder: a finished route's row before its first
+  /// refresh, with nothing known yet.
+  static const _placeholderVersion = 0;
+
+  /// Gives every finished route without a summary a placeholder, which the
+  /// next [refresh] fills in. One statement, however long the history.
+  static Future<void> insertPlaceholders(
+    DatabaseExecutor database, {
+    required DateTime now,
+  }) =>
+      database.rawInsert(
+        '''
+        INSERT OR IGNORE INTO track_summaries
+          (track_id, summary_version, stops_source, updated_at)
+        SELECT id, ?, ?, ? FROM tracks WHERE status IN (?, ?)
+        ''',
+        <Object?>[
+          _placeholderVersion,
+          TrackStopSource.pending,
+          _timestamp(now),
+          TrackStatus.completed.name,
+          TrackStatus.failed.name,
         ],
       );
 
@@ -581,13 +607,18 @@ abstract final class RouteSummaryStore {
         'step_count_stopped_at': await _stepsStoppedAt(database, trackId),
       'updated_at': _timestamp(now),
     };
+    // Decided once, from the live rows: a later review adds its own.
+    final decidesStops =
+        existing == null || existing['summary_version'] == _placeholderVersion;
+    if (decidesStops) {
+      values['stops_source'] = recordsStops || stopCount > 0
+          ? TrackStopSource.recorded
+          : TrackStopSource.pending;
+    }
     if (existing == null) {
       await database.insert('track_summaries', <String, Object?>{
         'track_id': trackId,
         ...values,
-        'stops_source': recordsStops || stopCount > 0
-            ? TrackStopSource.recorded
-            : TrackStopSource.pending,
       });
     } else {
       await database.update(
@@ -786,7 +817,8 @@ abstract final class RouteSummaryStore {
     return rows.isEmpty ? null : rows.single['trip_id'] as String?;
   }
 
-  /// [trackId]'s stored summary with its route's stored totals.
+  /// [trackId]'s stored summary with its route's stored totals, or null
+  /// while it has none or only a placeholder.
   static Future<RouteSummary?> readTrack(
     DatabaseExecutor database,
     String trackId,
@@ -797,7 +829,10 @@ abstract final class RouteSummaryStore {
       whereArgs: <Object?>[trackId],
       limit: 1,
     );
-    if (summaries.isEmpty) return null;
+    if (summaries.isEmpty ||
+        summaries.single['summary_version'] == _placeholderVersion) {
+      return null;
+    }
     final tracks = await database.query(
       'tracks',
       where: 'id = ?',

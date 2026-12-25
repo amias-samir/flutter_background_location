@@ -1,0 +1,132 @@
+import 'dart:io';
+
+import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
+import 'package:flutter_background_location_tracker/flutter_background_location_tracker_testing.dart';
+import 'package:flutter_background_location_tracker/src/storage/sqlite_track_repository.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+/// Writes v1_0_0_schema14.sqlite with the published 1.0.0 code (b425b59).
+/// Every coordinate is synthetic.
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('make the 1.0.0 database', () async {
+    sqfliteFfiInit();
+    final path = '${Directory.current.path}/v1_0_0_schema14.sqlite';
+    final file = File(path);
+    if (file.existsSync()) file.deleteSync();
+
+    var now = DateTime.utc(2026, 9, 1, 6);
+    var ids = 0;
+    var events = 0;
+    final repository = SqliteTrackRepository(
+      path: path,
+      databaseFactoryOverride: databaseFactoryFfi,
+      clock: () => now,
+      idGenerator: () => 'v1-${ids++}',
+    );
+    await repository.initialize();
+    const owner = TrackingOwner(userId: 'user-1', organizationId: 'org-1');
+    final adapter = FakeTrackerAdapter();
+    final client = await TrackingClient.openWithTrips(
+      owner: owner,
+      repository: repository,
+      trackerAdapter: adapter,
+      exportFileWriter: FakeExportFileWriter(),
+      clock: () => now,
+    );
+
+    Future<void> walk(String trackId, int fixes,
+        {int stillFrom = -1, int stillTo = -1}) async {
+      final before = (await repository.loadTrackBundle(trackId))
+          .segments
+          .fold<int>(0, (n, segment) => n + segment.points.length);
+      var north = before * 0.0001;
+      for (var i = 0; i < fixes; i += 1) {
+        now = now.add(const Duration(seconds: 10));
+        final still = i >= stillFrom && i < stillTo;
+        if (!still) north += 0.0001;
+        adapter.emitLocation(
+          LocationSample(
+            latitude: 10 + north,
+            longitude: 20 + (i.isEven ? 0.00001 : -0.00001),
+            // Every twelfth fix is too poor to accept.
+            horizontalAccuracy: i % 12 == 11 ? 400 : 6,
+            speed: still ? 0.1 : 1.1,
+            speedAccuracy: 0.4,
+            capturedAt: now,
+            nativeReceivedAt: now,
+            provider: 'synthetic',
+            eventId: 'v1-event-${events++}',
+            trackId: trackId,
+          ),
+        );
+        // One at a time, so the stored clock follows the fixes.
+        for (var wait = 0; wait < 400; wait += 1) {
+          final stored = (await repository.loadTrackBundle(trackId))
+              .segments
+              .fold<int>(0, (n, segment) => n + segment.points.length);
+          if (stored == before + i + 1) break;
+          await Future<void>.delayed(const Duration(milliseconds: 1));
+        }
+      }
+    }
+
+    // A completed two-day Trip: day 1 with a pause and an eight-minute stay.
+    final trip = await client.startTrip(
+      const TripStartRequest(requestedTripId: 'v1-trip', routeId: 'route-a'),
+    );
+    await walk(trip.leg.trackId, 70, stillFrom: 10, stillTo: 58);
+    await client.pauseCurrentTrack();
+    now = now.add(const Duration(minutes: 10));
+    await client.resumeCurrentTrack();
+    await walk(trip.leg.trackId, 24);
+    await client.endCurrentDay();
+    now = now.add(const Duration(hours: 14));
+    final second = await client.continueTrip('v1-trip');
+    await walk(second.leg.trackId, 24);
+    await client.completeTrip('v1-trip', reason: 'arrived');
+
+    // One finished export, and one a crash cut off.
+    final exported = await repository.beginManagedExport(
+      owner: owner,
+      trackId: trip.leg.trackId,
+      format: TrackExportFormat.gpx,
+    );
+    await repository.commitManagedExport(
+      owner: owner,
+      exportId: exported,
+      destination: TrackExportDestination(
+        displayName: 'synthetic.gpx',
+        mimeType: 'application/gpx+xml',
+        userVisible: false,
+        localFilePath: '/exports/synthetic.gpx',
+      ),
+    );
+    await repository.beginManagedExport(
+      owner: owner,
+      trackId: second.leg.trackId,
+      format: TrackExportFormat.gpx,
+    );
+
+    // A route the upgrade finds still recording.
+    now = now.add(const Duration(hours: 1));
+    final open = await client.startTrip(
+      const TripStartRequest(requestedTripId: 'v1-open', routeId: 'route-b'),
+    );
+    await walk(open.leg.trackId, 24);
+    await repository.close();
+
+    final raw = await databaseFactoryFfi.openDatabase(path,
+        options: OpenDatabaseOptions(singleInstance: false));
+    // ignore: avoid_print
+    print(await raw.rawQuery('PRAGMA user_version'));
+    // ignore: avoid_print
+    print(await raw.rawQuery(
+        'SELECT id, status, accepted_point_count, rejected_point_count, '
+        'segment_count, total_distance_m FROM tracks'));
+    await raw.execute('VACUUM');
+    await raw.close();
+  });
+}

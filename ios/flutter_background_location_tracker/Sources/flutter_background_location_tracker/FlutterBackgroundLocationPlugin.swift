@@ -236,6 +236,25 @@ public final class FlutterBackgroundLocationPlugin: NSObject, FlutterPlugin {
         service.acknowledgeLocations(eventIds: eventIds) { [weak self] outcome in
           self?.finish(result, outcome)
         }
+      case "prepareRouteDatabase":
+        // The database stays where it is on iOS; its files are marked instead.
+        let path = arguments["path"] as? String
+        if let path, !path.isEmpty { RouteDatabaseFile.prepare(path: path) }
+        result(path)
+      case "applyRouteDatabaseBackup":
+        guard let path = arguments["path"] as? String, !path.isEmpty else {
+          result(FlutterError(
+            code: "invalid_arguments",
+            message: "A database path is required.",
+            details: nil
+          ))
+          return
+        }
+        try RouteDatabaseFile.applyBackup(
+          path: path,
+          include: (arguments["includeInBackup"] as? Bool) ?? false
+        )
+        result(true)
       case "clearNativeTrackData":
         guard let trackId = arguments["trackId"] as? String, !trackId.isEmpty else {
           throw BackgroundLocationServiceError.invalidTrackId
@@ -450,6 +469,8 @@ public final class FlutterBackgroundLocationPlugin: NSObject, FlutterPlugin {
         "step_counter_diagnostics",
         // `recordingDetail` with `initialize`: clean keeps no diagnostics.
         "recording_detail_mode",
+        // `prepareRouteDatabase` and `applyRouteDatabaseBackup`.
+        "route_backup_control",
       ] + (StepCounter.isAvailable ? ["step_count", "step_count_coverage"] : []),
     ]
   }

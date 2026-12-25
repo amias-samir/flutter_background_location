@@ -14,6 +14,7 @@ final class TrackingLifecycleActions {
     required this.canResume,
     required this.canComplete,
     required this.commandInProgress,
+    this.needsSetup = false,
   });
 
   final bool canStartNew;
@@ -21,6 +22,11 @@ final class TrackingLifecycleActions {
   final bool canResume;
   final bool canComplete;
   final bool commandInProgress;
+
+  /// Whether a missing permission or setting, and nothing else, stops the user
+  /// from starting or resuming: offer `prepareToRecord` instead of a disabled
+  /// Start button.
+  final bool needsSetup;
 
   factory TrackingLifecycleActions.fromState({
     required TrackerStatus status,
@@ -35,18 +41,19 @@ final class TrackingLifecycleActions {
     final resumable = trackStatus == TrackStatus.paused ||
         trackStatus == TrackStatus.interrupted;
     final active = trackStatus == TrackStatus.active;
+    final startable = currentTrack == null ||
+        trackStatus == TrackStatus.completed ||
+        trackStatus == TrackStatus.failed;
     return TrackingLifecycleActions(
-      canStartNew: !commandInProgress &&
-          readiness.canStart &&
-          (currentTrack == null ||
-              trackStatus == TrackStatus.completed ||
-              trackStatus == TrackStatus.failed),
+      canStartNew: !commandInProgress && readiness.canStart && startable,
       canPause: !commandInProgress &&
           active &&
           status.lifecycle == TrackerLifecycle.tracking,
       canResume: !commandInProgress && resumable && readiness.canStart,
       canComplete: !commandInProgress && (active || resumable),
       commandInProgress: commandInProgress,
+      needsSetup:
+          !commandInProgress && !readiness.canStart && (startable || resumable),
     );
   }
 }

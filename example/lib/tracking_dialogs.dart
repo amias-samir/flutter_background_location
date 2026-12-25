@@ -1,6 +1,135 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
 
+import 'messages.dart';
+
+/// Asks before something that cannot be taken back; true when the user
+/// agrees. [destructive] draws the button in red.
+Future<bool> confirmAction(
+  BuildContext context, {
+  required IconData icon,
+  required String title,
+  required String message,
+  required String action,
+  String cancel = 'Cancel',
+  bool destructive = false,
+}) async {
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (context) {
+      final colors = Theme.of(context).colorScheme;
+      return AlertDialog(
+        scrollable: true,
+        icon: Icon(icon),
+        title: Text(title),
+        content: Text(message),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(cancel),
+          ),
+          FilledButton(
+            style: destructive
+                ? FilledButton.styleFrom(
+                    backgroundColor: colors.error,
+                    foregroundColor: colors.onError,
+                  )
+                : null,
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(action),
+          ),
+        ],
+      );
+    },
+  );
+  return confirmed ?? false;
+}
+
+/// What the user picked in the setup check.
+enum SetupCheckAction { setUp, batterySettings }
+
+/// The setup check's result: every check with what to do about it.
+class SetupCheckDialog extends StatelessWidget {
+  const SetupCheckDialog({super.key, required this.report});
+
+  final TrackingDoctorReport report;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final findings = report.findings.where((finding) => finding.applicable);
+    final failed = findings.where((finding) => !finding.passed);
+    final battery = failed.any((f) => f.code == 'battery_optimization');
+    final permission = failed.any(
+      (f) => const <String>{
+        'location_services',
+        'always_location_permission',
+        'precise_location',
+      }.contains(f.code),
+    );
+    return AlertDialog(
+      scrollable: true,
+      title: Text(failed.isEmpty ? 'Ready to record' : 'Setup check'),
+      content: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          for (final finding in findings)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Icon(
+                    finding.passed
+                        ? Icons.check_circle_outline
+                        : Icons.warning_amber_rounded,
+                    color: finding.passed ? colors.primary : colors.error,
+                    semanticLabel: finding.passed ? 'OK' : 'Not OK',
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(describeFinding(finding).title),
+                        if (describeFinding(finding).advice case final advice?)
+                          Text(
+                            advice,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Close'),
+        ),
+        if (permission)
+          FilledButton(
+            onPressed: () => Navigator.pop(context, SetupCheckAction.setUp),
+            child: const Text('Set up'),
+          )
+        else if (battery)
+          TextButton(
+            onPressed: () =>
+                Navigator.pop(context, SetupCheckAction.batterySettings),
+            child: const Text('Battery settings'),
+          ),
+      ],
+    );
+  }
+}
+
 class RouteIdentifierDialog extends StatefulWidget {
   const RouteIdentifierDialog({super.key});
 
@@ -19,14 +148,13 @@ class _RouteIdentifierDialogState extends State<RouteIdentifierDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Route ID'),
+    title: const Text('Name this route'),
     content: TextField(
       controller: _controller,
       autofocus: true,
       decoration: const InputDecoration(
         hintText: 'Morning delivery route',
-        helperText:
-            'Whitespace is converted to underscores; a UTC suffix is added.',
+        helperText: 'A date and time is added, so names never clash.',
       ),
       onChanged: (_) => setState(() {}),
       onSubmitted: (_) => _submit(),
@@ -82,7 +210,7 @@ class _ExportNameDialogState extends State<ExportNameDialog> {
       autofocus: true,
       decoration: const InputDecoration(
         labelText: 'File name',
-        helperText: 'Unsafe characters are normalized by the package.',
+        helperText: 'Characters a file name cannot have are replaced.',
       ),
       onChanged: (_) => setState(() {}),
       onSubmitted: (_) => _submit(),

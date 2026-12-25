@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
 
+import 'recording_line.dart';
 import 'route_totals.dart';
 import 'ui_kit.dart';
 
@@ -127,6 +128,11 @@ class TrackingStatusCard extends StatelessWidget {
                 color: track == null ? colors.onSurfaceVariant : null,
               ),
             ),
+            if (value != null && recordingLine(value, DateTime.now()) != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: RecordingLine(session: value),
+              ),
             const SizedBox(height: 14),
             StatGrid(
               columns: 3,
@@ -134,31 +140,6 @@ class TrackingStatusCard extends StatelessWidget {
               runSpacing: 14,
               children: metrics,
             ),
-            if (value?.blockerCode != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 12),
-                child: Row(
-                  children: <Widget>[
-                    Icon(
-                      Icons.warning_amber_rounded,
-                      size: 18,
-                      color: colors.error,
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        'Blocked: ${value!.blockerCode}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: colors.error,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
           ],
         ),
       ),
@@ -266,6 +247,11 @@ abstract final class PreferenceLabels {
   static String _capitalized(String text) =>
       '${text[0].toUpperCase()}${text.substring(1)}';
 
+  static String retention(TrackRecordRetentionPolicy value) => switch (value) {
+    TrackRecordRetentionPolicy.keepAll => 'Keep all',
+    TrackRecordRetentionPolicy.keepLatestOnly => 'Latest only',
+  };
+
   static String motion(MotionFusionMode value) => switch (value) {
     MotionFusionMode.platformActivityOnly => 'Activity only',
     MotionFusionMode.lowPowerSensorFusion => 'Low-power sensors',
@@ -352,6 +338,78 @@ class TrackingConfigurationControls extends StatelessWidget {
           if (picked != null && picked != selected) onChanged(picked);
         }
       : null;
+
+  static const _retentions = <TrackRecordRetentionPolicy>[
+    TrackRecordRetentionPolicy.keepAll,
+    TrackRecordRetentionPolicy.keepLatestOnly,
+  ];
+
+  Widget _retentionRow(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final label = Padding(
+      padding: const EdgeInsets.only(left: 4, right: 12),
+      child: Text('History', style: Theme.of(context).textTheme.labelLarge),
+    );
+    if (usesLargeText(context)) {
+      // Two segments side by side cut their labels; radio rows wrap them.
+      return RadioGroup<TrackRecordRetentionPolicy>(
+        groupValue: retention,
+        onChanged: (value) {
+          if (enabled && value != null) onRetentionChanged(value);
+        },
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            label,
+            for (final value in _retentions)
+              RadioListTile<TrackRecordRetentionPolicy>(
+                value: value,
+                enabled: enabled,
+                contentPadding: EdgeInsets.zero,
+                title: Text(PreferenceLabels.retention(value)),
+              ),
+          ],
+        ),
+      );
+    }
+    return Row(
+      children: <Widget>[
+        label,
+        Expanded(
+          child: SegmentedButton<TrackRecordRetentionPolicy>(
+            // Locked, the choice still has to be readable, and visible.
+            style:
+                SegmentedButton.styleFrom(
+                  disabledForegroundColor: colors.onSurfaceVariant,
+                ).copyWith(
+                  backgroundColor: WidgetStateProperty.resolveWith(
+                    (states) => states.contains(WidgetState.selected)
+                        ? colors.secondaryContainer
+                        : null,
+                  ),
+                ),
+            showSelectedIcon: false,
+            segments: <ButtonSegment<TrackRecordRetentionPolicy>>[
+              for (final value in _retentions)
+                ButtonSegment(
+                  value: value,
+                  icon: Icon(
+                    value == TrackRecordRetentionPolicy.keepAll
+                        ? Icons.all_inbox_outlined
+                        : Icons.filter_1_outlined,
+                  ),
+                  label: Text(PreferenceLabels.retention(value)),
+                ),
+            ],
+            selected: <TrackRecordRetentionPolicy>{retention},
+            onSelectionChanged: enabled
+                ? (value) => onRetentionChanged(value.single)
+                : null,
+          ),
+        ),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -460,39 +518,7 @@ class TrackingConfigurationControls extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 8),
-        Row(
-          children: <Widget>[
-            Padding(
-              padding: const EdgeInsets.only(left: 4, right: 12),
-              child: Text('History', style: theme.textTheme.labelLarge),
-            ),
-            Expanded(
-              child: SegmentedButton<TrackRecordRetentionPolicy>(
-                style: const ButtonStyle(
-                  visualDensity: VisualDensity.compact,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                ),
-                showSelectedIcon: false,
-                segments: const <ButtonSegment<TrackRecordRetentionPolicy>>[
-                  ButtonSegment(
-                    value: TrackRecordRetentionPolicy.keepAll,
-                    icon: Icon(Icons.all_inbox_outlined),
-                    label: Text('Keep all'),
-                  ),
-                  ButtonSegment(
-                    value: TrackRecordRetentionPolicy.keepLatestOnly,
-                    icon: Icon(Icons.filter_1_outlined),
-                    label: Text('Latest only'),
-                  ),
-                ],
-                selected: <TrackRecordRetentionPolicy>{retention},
-                onSelectionChanged: enabled
-                    ? (value) => onRetentionChanged(value.single)
-                    : null,
-              ),
-            ),
-          ],
-        ),
+        _retentionRow(context),
         if (accuracy == TrackingAccuracy.precised)
           Container(
             margin: const EdgeInsets.only(top: 8),
@@ -526,9 +552,76 @@ class TrackingConfigurationControls extends StatelessWidget {
   }
 }
 
+/// A Trip whose last day has ended: the next day can start, or the Trip can
+/// be completed. The buttons for both are in the bottom bar.
+class OpenTripCard extends StatelessWidget {
+  const OpenTripCard({
+    super.key,
+    required this.trip,
+    required this.onStartNewTrip,
+  });
+
+  final Trip trip;
+
+  /// Null while a command runs.
+  final VoidCallback? onStartNewTrip;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Icon(Icons.bedtime_outlined, color: colors.primary),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        'Day ${trip.legCount} has ended',
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Text(
+                        '${trip.routeId ?? 'Your Trip'} is still open.',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                onPressed: onStartNewTrip,
+                child: const Text('Start a new Trip instead'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// The route's lifecycle actions, only those allowed now: Start while idle;
-/// Pause or Resume, then Complete and, for a Trip, End day while a route is
-/// open. A disabled Start shows while nothing is allowed.
+/// the next day or Complete Trip after a day has ended; Pause or Resume,
+/// then Complete and, for a Trip, End day while a route is open. A disabled
+/// Start shows while nothing is allowed.
 class TrackingActionPanel extends StatelessWidget {
   const TrackingActionPanel({
     super.key,
@@ -538,11 +631,13 @@ class TrackingActionPanel extends StatelessWidget {
     required this.canComplete,
     this.canEndDay = false,
     this.tripMode = false,
+    this.nextDay,
     required this.onStart,
     required this.onPause,
     required this.onResume,
     required this.onComplete,
     this.onEndDay,
+    this.onStartNextDay,
   });
 
   final bool canStart;
@@ -551,15 +646,26 @@ class TrackingActionPanel extends StatelessWidget {
   final bool canComplete;
   final bool canEndDay;
   final bool tripMode;
+
+  /// The day [onStartNextDay] starts, while an open Trip waits for it.
+  final int? nextDay;
   final VoidCallback onStart;
   final VoidCallback onPause;
   final VoidCallback onResume;
   final VoidCallback onComplete;
   final VoidCallback? onEndDay;
+  final VoidCallback? onStartNextDay;
 
   @override
   Widget build(BuildContext context) {
     final actions = <_Action>[
+      if (nextDay case final day?)
+        _Action(
+          _Kind.filled,
+          Icons.wb_sunny_outlined,
+          'Start day $day',
+          canStart ? onStartNextDay : null,
+        ),
       if (canPause) _Action(_Kind.tonal, Icons.pause_rounded, 'Pause', onPause),
       if (canResume)
         _Action(_Kind.filled, Icons.play_arrow_rounded, 'Resume', onResume),
@@ -581,6 +687,19 @@ class TrackingActionPanel extends StatelessWidget {
           icon: const Icon(Icons.play_arrow_rounded),
           label: const Text('Start'),
         ),
+      );
+    }
+    // Large text needs the whole width for each label.
+    if (usesLargeText(context)) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          for (final (index, action) in actions.indexed) ...<Widget>[
+            if (index > 0) const SizedBox(height: 8),
+            action.build(stacked: false),
+          ],
+        ],
       );
     }
     // Three actions stack each icon over its label to keep the labels whole.

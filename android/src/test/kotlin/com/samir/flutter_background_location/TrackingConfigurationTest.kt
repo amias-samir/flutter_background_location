@@ -41,6 +41,17 @@ class TrackingConfigurationTest {
     }
 
     @Test
+    fun `notification button labels are parsed, persisted and optional`() {
+        val configuration = TrackingConfiguration.fromMap(
+            mapOf("notificationStopLabel" to "End day", "notificationPauseLabel" to " "),
+        )
+        val restored = TrackingConfiguration.fromJson(configuration.toJson())
+        assertEquals("End day", restored.notificationStopLabel)
+        assertEquals("Pause", restored.notificationPauseLabel)
+        assertEquals("Stop", TrackingConfiguration.fromMap(null).notificationStopLabel)
+    }
+
+    @Test
     fun `turn capture is parsed, persisted and off for older configurations`() {
         val configuration = TrackingConfiguration.fromMap(mapOf("turnCaptureDegrees" to 45.0))
         assertEquals(45f, configuration.turnCaptureDegrees)

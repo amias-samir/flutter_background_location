@@ -18,6 +18,10 @@ struct TrackingConfiguration {
   /// regular ones; 0 is off. A configuration without the key predates turn
   /// capture and keeps sampling without it.
   let turnCaptureDegrees: Double
+  /// The host's preset. Medium asks Core Location for `high`, so it differs
+  /// from the desired accuracy; nil for a configuration persisted before the
+  /// key was kept.
+  let accuracyPreset: String?
   let movingDesiredAccuracy: CLLocationAccuracy
   let stationaryDesiredAccuracy: CLLocationAccuracy
   let activityType: CLActivityType
@@ -62,6 +66,7 @@ struct TrackingConfiguration {
   /// the Medium and Low presets keep their distance filter.
   var samplesUnfilteredMovingStream: Bool {
     samplingPolicyVersion >= 2
+      && accuracyPreset.map { $0 == "high" || $0 == "precised" } ?? true
       && movingDesiredAccuracy <= kCLLocationAccuracyBest
       && movingIntervalMs > 1_000
   }
@@ -108,6 +113,7 @@ struct TrackingConfiguration {
       Self.number(dictionary["turnCaptureDegrees"], defaultValue: 0, minimum: 0),
       180
     )
+    accuracyPreset = (dictionary["accuracy"] as? String)?.lowercased()
     let resolvedMovingDesiredAccuracy = Self.accuracy(
       dictionary["desiredAccuracy"],
       defaultValue: kCLLocationAccuracyBestForNavigation
@@ -199,7 +205,7 @@ struct TrackingConfiguration {
   }
 
   var dictionary: [String: Any] {
-    [
+    var values: [String: Any] = [
       "movingIntervalMs": movingIntervalMs,
       "movingDistanceFilterMeters": movingDistanceFilterMeters,
       "stationaryIntervalMs": stationaryIntervalMs,
@@ -231,6 +237,8 @@ struct TrackingConfiguration {
       "motionPolicyVersion": motionPolicyVersion,
       "samplingPolicyVersion": samplingPolicyVersion,
     ]
+    values["accuracy"] = accuracyPreset
+    return values
   }
 
   /// A missing or invalid sampling version keeps the legacy sampling; one

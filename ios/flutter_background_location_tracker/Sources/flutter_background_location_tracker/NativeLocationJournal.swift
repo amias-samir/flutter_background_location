@@ -30,6 +30,19 @@ enum NativeLocationJournalError: LocalizedError {
     if case .capacity = self { return true }
     return false
   }
+
+  /// Whether the file itself is damaged, so every later attempt fails too.
+  /// A locked phone or a full disk is not damage.
+  var isDamage: Bool {
+    switch self {
+    case .corruptEvent:
+      return true
+    case .database(_, let code, _):
+      return [SQLITE_CORRUPT, SQLITE_NOTADB].contains(code & 0xFF)
+    default:
+      return false
+    }
+  }
 }
 
 /// Names a platform error by domain and code only. Platform descriptions can
@@ -211,12 +224,15 @@ final class NativeLocationJournal {
   private static let maximumDatabaseBytes = 64 * 1_024 * 1_024
 
   private let fileManager: FileManager
+  private let baseDirectory: URL?
   private var database: OpaquePointer?
   private var pendingCount = 0
   private let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
-  init(fileManager: FileManager = .default) {
+  /// `baseDirectory` replaces Application Support, for tests.
+  init(fileManager: FileManager = .default, baseDirectory: URL? = nil) {
     self.fileManager = fileManager
+    self.baseDirectory = baseDirectory
   }
 
   static func failureDiagnostic(_ error: Error) -> [String: Any] {
@@ -241,8 +257,110 @@ final class NativeLocationJournal {
   @discardableResult
   func prepare() throws -> Int {
     if database != nil { return pendingCount }
+    do {
+      return try open()
+    } catch let error as NativeLocationJournalError where error.isDamage {
+      try replaceDamagedFile()
+      return pendingCount
+    }
+  }
 
+  /// Runs `operation`. If the file turns out to be damaged, its readable
+  /// fixes move to a fresh journal and `operation` runs once more: every
+  /// read and write would fail from here on, and with it every opening of
+  /// the app.
+  private func repairingDamage<T>(_ operation: () throws -> T) throws -> T {
+    do {
+      return try operation()
+    } catch let error as NativeLocationJournalError where error.isDamage {
+      try replaceDamagedFile()
+      return try operation()
+    }
+  }
+
+  /// The damaged journal kept beside the new one, unless a route's native
+  /// data is deleted earlier.
+  private func damagedCopy() throws -> DamagedDatabaseCopy {
+    DamagedDatabaseCopy(database: try journalFileURL(), fileManager: fileManager)
+  }
+
+  /// Sets the damaged file aside and copies the fixes still readable in it to
+  /// a new one, with their sequence.
+  private func replaceDamagedFile() throws {
+    if let database { sqlite3_close_v2(database) }
+    database = nil
+    let damaged = try damagedCopy()
+    do {
+      try damaged.setAside()
+    } catch {
+      throw NativeLocationJournalError.fileSystem(
+        "the damaged journal could not be set aside (\(redactedErrorSummary(error)))."
+      )
+    }
+    try open()
+    salvage(from: damaged.url)
+    pendingCount = try queryCount()
+  }
+
+  /// Best effort: rows on unreadable pages, and rows that no longer decode,
+  /// are left behind.
+  private func salvage(from damaged: URL) {
+    var source: OpaquePointer?
+    defer { sqlite3_close_v2(source) }
+    guard sqlite3_open_v2(damaged.path, &source, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK
+    else { return }
+    var query: OpaquePointer?
+    guard
+      sqlite3_prepare_v2(
+        source,
+        """
+        SELECT sequence, event_id, track_id, captured_at_ms, created_at_ms, payload
+        FROM pending_locations WHERE sequence BETWEEN ? AND ? ORDER BY sequence
+        """,
+        -1, &query, nil) == SQLITE_OK, let rows = query
+    else { return }
+    defer { sqlite3_finalize(rows) }
+    try? transaction {
+      let insert = try prepareStatement(
+        """
+        INSERT OR IGNORE INTO pending_locations(
+          sequence, event_id, track_id, captured_at_ms, created_at_ms, payload
+        ) VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        operation: "prepare salvage"
+      )
+      defer { sqlite3_finalize(insert) }
+      // The last row's page can be a damaged one, so its number is not asked.
+      DamagedTableReader.readAround(1...(Int64(1) << 40)) { range in
+        defer { sqlite3_reset(rows) }
+        sqlite3_bind_int64(rows, 1, range.lowerBound)
+        sqlite3_bind_int64(rows, 2, range.upperBound)
+        while true {
+          let step = sqlite3_step(rows)
+          if step == SQLITE_DONE { return }
+          guard step == SQLITE_ROW else {
+            throw NativeLocationJournalError.database(
+              operation: "salvage", code: step, message: "unreadable page")
+          }
+          guard
+            (try? decodeEvent(from: rows, eventIdIndex: 1, trackIdIndex: 2, payloadIndex: 5))
+              != nil
+          else { continue }
+          for column in Int32(0)..<6 {
+            sqlite3_bind_value(insert, column + 1, sqlite3_column_value(rows, column))
+          }
+          _ = sqlite3_step(insert)
+          sqlite3_reset(insert)
+          sqlite3_clear_bindings(insert)
+        }
+      }
+    }
+  }
+
+  @discardableResult
+  private func open() throws -> Int {
     let fileURL = try journalFileURL()
+    try damagedCopy().deleteWhenExpired()
     var openedDatabase: OpaquePointer?
     let openCode = sqlite3_open_v2(
       fileURL.path,
@@ -345,6 +463,10 @@ final class NativeLocationJournal {
   /// only that event, and later events are still tried, as separate appends
   /// were. A SQLite failure rolls the whole batch back and is thrown.
   func appendAll(_ events: [[String: Any]]) throws -> [Result<Int, Error>] {
+    try repairingDamage { try appendPrepared(events) }
+  }
+
+  private func appendPrepared(_ events: [[String: Any]]) throws -> [Result<Int, Error>] {
     try prepare()
     let encoded = events.map { event in Result { try encode(event) } }
     guard encoded.contains(where: { if case .success = $0 { return true } else { return false } })
@@ -468,6 +590,10 @@ final class NativeLocationJournal {
   }
 
   func pendingLocations() throws -> [[String: Any]] {
+    try repairingDamage { try readPending() }
+  }
+
+  private func readPending() throws -> [[String: Any]] {
     try prepare()
     let statement = try prepareStatement(
       """
@@ -526,6 +652,16 @@ final class NativeLocationJournal {
   }
 
   func pendingLocationPage(
+    cursor: String?,
+    maxRecords: Int,
+    maxEncodedBytes: Int
+  ) throws -> NativeLocationJournalPage {
+    try repairingDamage {
+      try readPage(cursor: cursor, maxRecords: maxRecords, maxEncodedBytes: maxEncodedBytes)
+    }
+  }
+
+  private func readPage(
     cursor: String?,
     maxRecords: Int,
     maxEncodedBytes: Int
@@ -604,6 +740,12 @@ final class NativeLocationJournal {
   }
 
   func acknowledge(eventIds: [String]) throws -> NativeLocationJournalAcknowledgement {
+    try repairingDamage { try deleteAcknowledged(eventIds) }
+  }
+
+  private func deleteAcknowledged(
+    _ eventIds: [String]
+  ) throws -> NativeLocationJournalAcknowledgement {
     try prepare()
     let uniqueEventIds = Array(Set(eventIds))
     guard uniqueEventIds.allSatisfy({ !$0.isEmpty }) else {
@@ -642,6 +784,13 @@ final class NativeLocationJournal {
   }
 
   func deleteTrack(trackId: String) throws -> Int {
+    let deleted = try repairingDamage { try deleteRows(trackId: trackId) }
+    // A damaged copy may still hold fixes of this route.
+    try? damagedCopy().delete()
+    return deleted
+  }
+
+  private func deleteRows(trackId: String) throws -> Int {
     try prepare()
     guard !trackId.isEmpty, trackId.utf8.count <= 512 else {
       throw NativeLocationJournalError.invalidEvent("A valid trackId is required.")
@@ -675,6 +824,7 @@ final class NativeLocationJournal {
     let livePages = max(pageCount - freelistPages, 0)
     let pendingPayloadBytes = try queryPendingPayloadBytes()
     return [
+      "damagedJournalSetAsideAt": (try? damagedCopy())?.date().map(epochMilliseconds) ?? NSNull(),
       "platform": "ios",
       "healthy": integrity == "ok",
       "opened": true,
@@ -696,10 +846,11 @@ final class NativeLocationJournal {
 
   private func journalFileURL() throws -> URL {
     guard
-      let applicationSupport = fileManager.urls(
-        for: .applicationSupportDirectory,
-        in: .userDomainMask
-      ).first
+      let applicationSupport = baseDirectory
+        ?? fileManager.urls(
+          for: .applicationSupportDirectory,
+          in: .userDomainMask
+        ).first
     else {
       throw NativeLocationJournalError.fileSystem(
         "Application Support directory is unavailable."

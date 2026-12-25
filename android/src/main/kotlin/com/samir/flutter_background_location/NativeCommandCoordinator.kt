@@ -2,8 +2,12 @@ package com.samir.flutter_background_location
 
 import java.util.UUID
 
-/** Process-global lifecycle-command fencing shared by all Flutter engines. */
-internal object NativeCommandCoordinator {
+/**
+ * Lifecycle-command fencing. [shared] is the process-global instance every
+ * Flutter engine uses; `test/fixtures/cross_language/command_lease_v1.json` is
+ * the contract Swift implements too.
+ */
+internal class NativeCommandCoordinator {
     data class Lease(
         val engineId: String,
         val engineLeaseToken: String,
@@ -35,15 +39,18 @@ internal object NativeCommandCoordinator {
         }
         val activeTrackId = store.activeTrackId
         val activeSession = store.sessionControlToken
-        if (activeTrackId != null && activeTrackId != trackId && store.state != TrackingStateStore.STATE_IDLE) {
+        // A failed session that no longer captures has nothing left to
+        // protect; keeping it would refuse every later route.
+        val abandoned = store.state == TrackingStateStore.STATE_FAILED &&
+            activeTrackId != trackId && !store.isActuallyTracking()
+        val occupied = store.state != TrackingStateStore.STATE_IDLE && !abandoned
+        if (occupied && activeTrackId != null && activeTrackId != trackId) {
             throw Rejection(
                 "native_command_lease_conflict",
                 "Another native tracking session currently owns lifecycle commands.",
             )
         }
-        if (activeSession != null && activeSession != sessionControlToken &&
-            store.state != TrackingStateStore.STATE_IDLE
-        ) {
+        if (occupied && activeSession != null && activeSession != sessionControlToken) {
             throw Rejection(
                 "native_command_lease_conflict",
                 "The durable native session does not match this command session.",
@@ -150,4 +157,8 @@ internal object NativeCommandCoordinator {
 
     @Synchronized
     fun hasLease(): Boolean = lease != null
+
+    companion object {
+        val shared = NativeCommandCoordinator()
+    }
 }

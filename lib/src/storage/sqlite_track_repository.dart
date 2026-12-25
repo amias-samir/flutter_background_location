@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
@@ -86,6 +87,7 @@ final class SqliteTrackRepository
         TripRepository,
         TripUploadOutboxRepository,
         TripPrivacyRepository,
+        TripDayRepository,
         QualityDiagnosticsRepository,
         DerivedGeometryRepository,
         TrackStopRepository,
@@ -240,7 +242,13 @@ final class SqliteTrackRepository
     await _db.transaction(_repairInitialConfigurationEpochs);
     await _refreshStaleSummaries();
     await _deleteAbandonedReviewRuns();
+    await _deleteAbandonedExports();
     await _emitCurrentTrack();
+    // Last, so the pass never competes with the open itself.
+    if (_staleSummaries.isNotEmpty) {
+      _backgroundSummaryRefresh =
+          _refreshStaleInBackground(_staleSummaries.toList());
+    }
   }
 
   /// Recomputes summaries that are missing, such as after the schema 17
@@ -248,12 +256,12 @@ final class SqliteTrackRepository
   /// track.
   ///
   /// FLT-23: only what cannot wait is refreshed before the open returns:
-  /// routes that can still record (their per-fix upkeep builds on the row)
-  /// and routes with no row at all (stop backfill, map and compaction
-  /// readers need one). A finished route's older-version row only has stale
-  /// values; it is refreshed in the background after the open, or first on
-  /// read, so a summary-definition bump no longer delays start-up by the
-  /// whole history.
+  /// routes that can still record, whose per-fix upkeep builds on the row.
+  /// A finished route is refreshed in the background after the open, or
+  /// first on read, so neither a summary-definition bump nor the upgrade
+  /// from a schema without summaries delays start-up by the whole history.
+  /// Until then a finished route with no row has a placeholder, which reads
+  /// treat as no summary.
   Future<void> _refreshStaleSummaries() async {
     final rows = await _db.rawQuery(
       '''
@@ -270,7 +278,7 @@ final class SqliteTrackRepository
       final status = row['status'] as String?;
       final finished = status == TrackStatus.completed.name ||
           status == TrackStatus.failed.name;
-      if (finished && row['summary_track_id'] != null) {
+      if (finished) {
         deferred.add(trackId);
         continue;
       }
@@ -279,13 +287,17 @@ final class SqliteTrackRepository
       );
     }
     if (deferred.isEmpty) return;
+    await RouteSummaryStore.insertPlaceholders(_db, now: _clock());
     _staleSummaries.addAll(deferred);
-    _backgroundSummaryRefresh = _refreshStaleInBackground(deferred);
   }
 
   /// Finished routes whose summary row predates the current definition.
   final Set<String> _staleSummaries = <String>{};
   Future<void>? _backgroundSummaryRefresh;
+
+  /// Completes when the background pass started by the open has ended.
+  @visibleForTesting
+  Future<void> get backgroundSummaryRefresh async => _backgroundSummaryRefresh;
   var _closing = false;
 
   Future<void> _refreshStaleInBackground(List<String> trackIds) async {
@@ -296,11 +308,46 @@ final class SqliteTrackRepository
       try {
         await _refreshIfStale(trackId);
       } on Object {
-        // Refreshed on read instead.
-        return;
+        // Refreshed on read instead; the routes behind it still are.
       }
     }
   }
+
+  /// Refreshes the legs of [tripId] still waiting for the background pass,
+  /// so its totals never fold a stale leg. A leg that cannot be refreshed
+  /// counts with what it has stored.
+  Future<void> _refreshStaleLegs(String tripId) async {
+    if (_staleSummaries.isEmpty) return;
+    final legs = await _db.query(
+      'trip_legs',
+      columns: <String>['track_id'],
+      where: 'trip_id = ?',
+      whereArgs: <Object?>[tripId],
+    );
+    for (final leg in legs) {
+      try {
+        await _refreshIfStale(leg['track_id']! as String);
+      } on Object {
+        // Reading the leg itself reports what is wrong with it.
+      }
+    }
+  }
+
+  /// How long a pending export may still belong to a running one.
+  static const Duration _exportWriteLimit = Duration(hours: 1);
+
+  /// Deletes the inventory rows of exports a process death cut off. Nothing
+  /// was published for them, and while they are pending their route waits
+  /// for compaction. Recent ones may belong to an export another instance
+  /// is still writing.
+  Future<void> _deleteAbandonedExports() => _db.delete(
+        'managed_exports',
+        where: 'state = ? AND created_at < ?',
+        whereArgs: <Object?>[
+          ManagedExportState.pending.name,
+          _timestamp(_clock().subtract(_exportWriteLimit)),
+        ],
+      );
 
   /// Refreshes [trackId]'s summary if it is still waiting for the
   /// background pass.
@@ -889,9 +936,42 @@ final class SqliteTrackRepository
       // Routes recorded before schema 19 keep everything they recorded.
       await RouteCompactionStore.ensureSchema(database);
     }
-    // Schema 20 is index and table changes only; [_createSchema20] runs
-    // after the open's ensures, because some legacy paths only gain the
+    if (oldVersion < 20) {
+      await _closeTripsOfAbortedRoutes(database);
+    }
+    // The rest of schema 20 is index and table changes; [_createSchema20]
+    // runs after the open's ensures, because some legacy paths only gain the
     // columns its indexes use there.
+  }
+
+  /// Aborting a route used to leave its Trip active for ever, so it could be
+  /// neither completed nor deleted. A Trip whose every day was aborted is
+  /// failed; one with a recorded day can be continued or completed.
+  static Future<void> _closeTripsOfAbortedRoutes(Database database) async {
+    final tables = await database.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type = 'table' "
+      "AND name IN ('trips', 'trip_legs')",
+    );
+    if (tables.length != 2) return;
+    await database.execute('''
+      UPDATE trips
+      SET status = CASE WHEN EXISTS (
+            SELECT 1 FROM trip_legs l JOIN tracks t ON t.id = l.track_id
+            WHERE l.trip_id = trips.id AND t.status = 'completed'
+          ) THEN 'suspended' ELSE 'failed' END,
+          suspended_at = CASE WHEN EXISTS (
+            SELECT 1 FROM trip_legs l JOIN tracks t ON t.id = l.track_id
+            WHERE l.trip_id = trips.id AND t.status = 'completed'
+          ) THEN updated_at END,
+          ended_at = CASE WHEN EXISTS (
+            SELECT 1 FROM trip_legs l JOIN tracks t ON t.id = l.track_id
+            WHERE l.trip_id = trips.id AND t.status = 'completed'
+          ) THEN NULL ELSE updated_at END
+      WHERE status IN ('active', 'suspended') AND EXISTS (
+        SELECT 1 FROM tracks t
+        WHERE t.id = trips.current_leg_track_id AND t.status = 'failed'
+      )
+    ''');
   }
 
   /// Schema 17 stores one stop row per place: earlier rows of one visit are
@@ -2212,7 +2292,7 @@ final class SqliteTrackRepository
     final now = _clock();
     await _db.transaction((transaction) async {
       final track = await _requiredTrack(transaction, trackId);
-      if (track.status == TrackStatus.completed ||
+      if (track.isTerminal ||
           track.status == TrackStatus.paused ||
           track.status == TrackStatus.interrupted) {
         return;
@@ -2419,11 +2499,17 @@ final class SqliteTrackRepository
       if (shouldSplit) {
         segmentId = _idGenerator();
         final nextSegmentNumber = track.segmentCount + 1;
+        // After the device's clock was set back, the fix that opens the new
+        // segment is earlier than the old one's last.
+        final capturedAt = request.sample.capturedAt;
+        final previousAt = previousAccepted!.capturedAt;
         await transaction.update(
           'track_segments',
           <String, Object?>{
             'status': TrackSegmentStatus.interrupted.name,
-            'ended_at': _timestamp(request.sample.capturedAt),
+            'ended_at': _timestamp(
+              capturedAt.isBefore(previousAt) ? previousAt : capturedAt,
+            ),
             'pause_reason': 'continuity_${continuity!.cause.name}',
             'updated_at': _timestamp(now),
           },
@@ -2436,7 +2522,7 @@ final class SqliteTrackRepository
           'segment_number': nextSegmentNumber,
           'status': TrackSegmentStatus.active.name,
           'started_at': _timestamp(request.sample.capturedAt),
-          'resumed_from_point_id': previousAccepted?.id,
+          'resumed_from_point_id': previousAccepted.id,
           'pause_reason': 'continuity_${continuity.cause.name}',
           'created_at': _timestamp(now),
           'updated_at': _timestamp(now),
@@ -2932,7 +3018,7 @@ final class SqliteTrackRepository
             radiusMeters: change.radiusMeters,
             startedAt: change.startedAt,
             lastSeenAt: change.lastSeenAt,
-            endedAt: point.capturedAt,
+            endedAt: change.endedAt ?? point.capturedAt,
             evidenceCount: change.evidenceCount,
             qualityPolicyVersion: change.qualityPolicyVersion,
             firstSequence: change.firstSequence,
@@ -2965,7 +3051,12 @@ final class SqliteTrackRepository
               updated_at = ?
           WHERE track_id = ? AND status = 'open'
           ''',
-          <Object?>[capturedAt, point.id, _timestamp(now), point.trackId],
+          <Object?>[
+            _timestamp(change.endedAt ?? point.capturedAt),
+            point.id,
+            _timestamp(now),
+            point.trackId,
+          ],
         );
       case TrackStopClose(departure: false):
         await transaction.rawUpdate(
@@ -3517,6 +3608,7 @@ final class SqliteTrackRepository
     );
     // Computed, not stored: reading a Trip never takes the write lock. The
     // stored rows it folds are kept by the transactions that change them.
+    await _refreshStaleLegs(tripId);
     final summary =
         await RouteSummaryStore.computeTrip(_db, tripId, now: _clock());
     return TripBundle(
@@ -3538,8 +3630,10 @@ final class SqliteTrackRepository
   }
 
   @override
-  Future<TripSummary?> tripSummary(String tripId) =>
-      RouteSummaryStore.computeTrip(_db, tripId, now: _clock());
+  Future<TripSummary?> tripSummary(String tripId) async {
+    await _refreshStaleLegs(tripId);
+    return RouteSummaryStore.computeTrip(_db, tripId, now: _clock());
+  }
 
   @override
   Future<void> refreshRouteSummary(String trackId) => _db.transaction(
@@ -4527,14 +4621,18 @@ final class SqliteTrackRepository
         });
       }
       final track = await _requiredTrack(transaction, trackId);
-      if (track.status != TrackStatus.completed) {
-        if (track.status == TrackStatus.failed) {
+      if (track.status == TrackStatus.failed) {
+        // An aborted day stays aborted. The Trip can still be completed for
+        // the days recorded before it.
+        if (operationType != TripOperationType.complete ||
+            !await _hasCompletedLeg(transaction, tripId)) {
           throw TrackingTripException(
             code: 'trip_not_completable',
             message: 'A failed Trip leg cannot be completed.',
             tripId: trip.id,
           );
         }
+      } else if (track.status != TrackStatus.completed) {
         // Ending the day or the Trip ends a current stop at its last fix.
         await _closeOpenStop(transaction, trackId, now);
         if (track.currentSegmentId != null) {
@@ -4569,10 +4667,11 @@ final class SqliteTrackRepository
           now,
         );
       }
+      // A Trip completed after its last day ended leaves that day's end.
       await transaction.update(
         'trip_legs',
         <String, Object?>{'ended_at': _timestamp(now)},
-        where: 'trip_id = ? AND track_id = ?',
+        where: 'trip_id = ? AND track_id = ? AND ended_at IS NULL',
         whereArgs: <Object?>[tripId, trackId],
       );
       await transaction.update(
@@ -4605,6 +4704,22 @@ final class SqliteTrackRepository
     await _emitCurrentTrack();
   }
 
+  static Future<bool> _hasCompletedLeg(
+    DatabaseExecutor executor,
+    String tripId,
+  ) async {
+    final rows = await executor.rawQuery(
+      '''
+      SELECT 1 FROM trip_legs l
+      JOIN tracks t ON t.id = l.track_id
+      WHERE l.trip_id = ? AND t.status = ?
+      LIMIT 1
+      ''',
+      <Object?>[tripId, TrackStatus.completed.name],
+    );
+    return rows.isNotEmpty;
+  }
+
   @override
   Future<List<TripOperationRecord>> pendingTripOperations() async {
     final rows = await _db.query(
@@ -4617,6 +4732,32 @@ final class SqliteTrackRepository
       orderBy: 'created_at ASC, id ASC',
     );
     return rows.map(TripOperationRecord.fromDatabase).toList(growable: false);
+  }
+
+  @override
+  Future<String?> tripOfDay(String trackId) async {
+    final rows = await _db.query(
+      'trip_operations',
+      columns: <String>['trip_id'],
+      where: 'leg_track_id = ? AND operation_type IN (?, ?)',
+      whereArgs: <Object?>[
+        trackId,
+        TripOperationType.start.name,
+        TripOperationType.continueTrip.name,
+      ],
+      limit: 1,
+    );
+    return rows.isEmpty ? null : rows.single['trip_id'] as String?;
+  }
+
+  @override
+  Future<void> labelTripDay(String trackId, String label) async {
+    await _db.update(
+      'trip_legs',
+      <String, Object?>{'day_label': label},
+      where: 'track_id = ?',
+      whereArgs: <Object?>[trackId],
+    );
   }
 
   @override
@@ -5758,6 +5899,10 @@ final class SqliteTrackRepository
         }
         return operation;
       }
+      // Refused here, before the caller stops capture or clears the phone.
+      if (operationType != TrackPrivacyOperationTypes.abort) {
+        await _requireOnlyTripLeg(transaction, trackId);
+      }
       await transaction.insert(
         'track_privacy_operations',
         <String, Object?>{
@@ -5900,6 +6045,13 @@ final class SqliteTrackRepository
         where: 'track_id = ?',
         whereArgs: <Object?>[trackId],
       );
+      // A pause or completion that never finished has nothing left to do.
+      await transaction.delete(
+        'pending_tracking_commands',
+        where: 'track_id = ?',
+        whereArgs: <Object?>[trackId],
+      );
+      await _closeTripOfAbortedLeg(transaction, trackId, now);
       await transaction.update(
         'track_privacy_operations',
         <String, Object?>{
@@ -5915,6 +6067,66 @@ final class SqliteTrackRepository
       await _refreshSummary(transaction, track.id, now);
     });
     await _emitCurrentTrack();
+  }
+
+  /// Ends the Trip of an aborted route, or keeps it open for another day when
+  /// an earlier one was recorded.
+  static Future<void> _closeTripOfAbortedLeg(
+    DatabaseExecutor executor,
+    String trackId,
+    DateTime now,
+  ) async {
+    final rows = await executor.rawQuery(
+      '''
+      SELECT l.trip_id, EXISTS (
+        SELECT 1 FROM trip_legs o
+        JOIN tracks t ON t.id = o.track_id
+        WHERE o.trip_id = l.trip_id AND t.status = ?
+      ) AS has_recorded_day
+      FROM trip_legs l
+      WHERE l.track_id = ?
+      LIMIT 1
+      ''',
+      <Object?>[TrackStatus.completed.name, trackId],
+    );
+    if (rows.isEmpty) return;
+    final tripId = rows.single['trip_id'];
+    final suspended = rows.single['has_recorded_day'] == 1;
+    await executor.rawUpdate(
+      '''
+      UPDATE trips
+      SET status = ?, suspended_at = ?, ended_at = ?,
+          lifecycle_revision = lifecycle_revision + 1, updated_at = ?
+      WHERE id = ?
+      ''',
+      <Object?>[
+        (suspended ? TripStatus.suspended : TripStatus.failed).name,
+        if (suspended) _timestamp(now) else null,
+        if (suspended) null else _timestamp(now),
+        _timestamp(now),
+        tripId,
+      ],
+    );
+    await executor.update(
+      'trip_legs',
+      <String, Object?>{'ended_at': _timestamp(now)},
+      where: 'track_id = ?',
+      whereArgs: <Object?>[trackId],
+    );
+    await executor.update(
+      'trip_operations',
+      <String, Object?>{
+        'stage': TripOperationStage.failed.name,
+        'updated_at': _timestamp(now),
+        'completed_at': _timestamp(now),
+      },
+      where: 'leg_track_id = ? AND stage NOT IN (?, ?)',
+      whereArgs: <Object?>[
+        trackId,
+        TripOperationStage.completed.name,
+        TripOperationStage.failed.name,
+      ],
+    );
   }
 
   @override
@@ -6874,12 +7086,19 @@ final class SqliteTrackRepository
       );
       if (existing.isNotEmpty) {
         final command = _pendingCommandFromRow(existing.single);
-        if (command.type != type) {
+        if (command.type == type) return command;
+        if (type != TrackCommandType.complete) {
           throw StateError(
-            'Track $trackId already has a pending ${command.type.name} command.',
+            'A pending ${command.type.name} command must finish first.',
           );
         }
-        return command;
+        // Completing does everything a pause that never finished would have,
+        // so that pause must not block it.
+        await transaction.delete(
+          'pending_tracking_commands',
+          where: 'id = ?',
+          whereArgs: <Object?>[command.id],
+        );
       }
       final now = _clock();
       final id = _idGenerator();
@@ -6944,39 +7163,58 @@ final class SqliteTrackRepository
   }) async {
     final pending = await RouteCompactionStore.tracksAwaitingCompaction(
       _db,
-      limit: limit,
+      // Routes that failed since the open are passed over.
+      limit: limit + _uncompactable.length,
       userId: owner?.userId,
       organizationId: owner?.organizationId,
     );
     var compacted = 0;
     for (final trackId in pending) {
-      // The readings go a chunk at a time, so a map read or a fix commit
-      // never waits behind one long transaction; the claim comes last.
-      final track = await getTrack(trackId);
-      final newest = (track?.nextSequence ?? 1) - 1;
-      for (var after = 0;
-          after < newest;
-          after += RouteCompactionStore.readingsChunkSize) {
-        await _db.transaction(
-          (transaction) => RouteCompactionStore.clearReadingsChunk(
-            transaction,
-            trackId,
-            after: after,
-            through: after + RouteCompactionStore.readingsChunkSize,
-          ),
-        );
+      if (_uncompactable.contains(trackId)) continue;
+      try {
+        if (await _compactCleanRoute(trackId)) compacted++;
+      } on Object {
+        if (!(_database?.isOpen ?? false)) rethrow;
+        _uncompactable.add(trackId);
       }
-      final done = await _db.transaction(
-        (transaction) => RouteCompactionStore.compact(
-          transaction,
-          trackId,
-          keptHealthEventTypes: _gapEvidenceHealthEventTypes,
-          compactedAt: _timestamp(_clock()),
-        ),
-      );
-      if (done) compacted++;
     }
     return compacted;
+  }
+
+  /// Routes whose compaction failed since the open; tried again on the next.
+  final Set<String> _uncompactable = <String>{};
+
+  Future<bool> _compactCleanRoute(String trackId) async {
+    // The readings go a chunk at a time, so a map read or a fix commit
+    // never waits behind one long transaction; the claim comes last.
+    final rows = await _db.query(
+      'tracks',
+      columns: <String>['next_sequence'],
+      where: 'id = ?',
+      whereArgs: <Object?>[trackId],
+    );
+    if (rows.isEmpty) return false;
+    final newest = (rows.single['next_sequence']! as num).toInt() - 1;
+    for (var after = 0;
+        after < newest;
+        after += RouteCompactionStore.readingsChunkSize) {
+      await _db.transaction(
+        (transaction) => RouteCompactionStore.clearReadingsChunk(
+          transaction,
+          trackId,
+          after: after,
+          through: after + RouteCompactionStore.readingsChunkSize,
+        ),
+      );
+    }
+    return _db.transaction(
+      (transaction) => RouteCompactionStore.compact(
+        transaction,
+        trackId,
+        keptHealthEventTypes: _gapEvidenceHealthEventTypes,
+        compactedAt: _timestamp(_clock()),
+      ),
+    );
   }
 
   @override
@@ -7105,7 +7343,9 @@ final class SqliteTrackRepository
     return Trip.fromDatabase(rows.single);
   }
 
-  static Future<void> _prepareLegacyTrackDeletion(
+  /// The Trip of [trackId] when that route is its only day, or null when it
+  /// has none. One day of a longer Trip cannot be deleted on its own.
+  static Future<String?> _requireOnlyTripLeg(
     DatabaseExecutor executor,
     String trackId,
   ) async {
@@ -7119,7 +7359,7 @@ final class SqliteTrackRepository
       ''',
       <Object?>[trackId],
     );
-    if (rows.isEmpty) return;
+    if (rows.isEmpty) return null;
     final legCount = (rows.single['leg_count'] as num).toInt();
     if (legCount > 1) {
       throw TrackingStorageException(
@@ -7128,7 +7368,15 @@ final class SqliteTrackRepository
         trackId: trackId,
       );
     }
-    final tripId = rows.single['trip_id']! as String;
+    return rows.single['trip_id']! as String;
+  }
+
+  static Future<void> _prepareLegacyTrackDeletion(
+    DatabaseExecutor executor,
+    String trackId,
+  ) async {
+    final tripId = await _requireOnlyTripLeg(executor, trackId);
+    if (tripId == null) return;
     await executor.update(
       'trips',
       <String, Object?>{'current_leg_track_id': null},
@@ -7701,9 +7949,9 @@ final class SqliteTrackRepository
   /// exactly what deriving the segment again would produce: both runs belong
   /// to the same owned track and record the same algorithm, version,
   /// configuration and map data, and the segment had ended by the time the
-  /// source run was created, so that run saw every point the segment will
-  /// ever have. Returns the number of points copied, or null when the
-  /// segment must be derived instead.
+  /// source run was created and has no point beyond that run's snapshot, so
+  /// the run saw every point the segment will ever have. Returns the number
+  /// of points copied, or null when the segment must be derived instead.
   Future<int?> copyDerivedSegment({
     required TrackingOwner owner,
     required String runId,
@@ -7762,6 +8010,23 @@ final class SqliteTrackRepository
         }
         final sourceCreatedAt = DateTime.parse(source['created_at']! as String);
         if (DateTime.parse(endedAt).isAfter(sourceCreatedAt)) return null;
+        // The times alone do not prove it: a run reads its snapshot before
+        // its row is written, so the segment may have grown and ended in
+        // between. Both runs must cover the segment's last point.
+        final uncovered = await transaction.rawQuery(
+          '''
+          SELECT 1 FROM track_points
+          WHERE track_id = ? AND segment_id = ? AND sequence > MIN(?, ?)
+          LIMIT 1
+          ''',
+          <Object?>[
+            trackId,
+            segmentId,
+            source['source_maximum_sequence'],
+            target['source_maximum_sequence'],
+          ],
+        );
+        if (uncovered.isNotEmpty) return null;
         return transaction.rawInsert(
           '''
           INSERT INTO derived_geometry_points (

@@ -125,8 +125,10 @@ void main() {
       isEmpty,
       reason: 'a route is reviewed only once it has completed',
     );
-    await (run.client as TrackingTripController)
-        .endCurrentDay(operationId: 'review-end-day');
+    // Ended in the repository: ending it through the client schedules the
+    // background review, which could finish before the reads below.
+    await run.adapter.stop(trackId: run.trackId, reason: 'day_ended');
+    await repository.completeTrack(run.trackId, reason: 'day_ended');
     final track = (await repository.getTrack(run.trackId))!;
     final liveStops = await repository.listTrackStops(run.trackId);
     final liveSummary = (await repository.routeSummary(run.trackId))!;
@@ -215,6 +217,25 @@ void main() {
       (await repository.listTrackStops(run.trackId)).map((stop) => stop.id),
       liveStops.map((stop) => stop.id),
     );
+  });
+
+  test('reviewing a route with an explicit capture intent keeps its stops',
+      () async {
+    final run = await StopReplay.start(
+      t0,
+      config: const TrackingConfig(captureIntent: RouteCaptureIntent.walking),
+      qualityPolicy: 4,
+    );
+    await run.replay(excursion(run.trackId));
+    await run.adapter.stop(trackId: run.trackId, reason: 'day_ended');
+    final repository = run.harness.repository;
+    await repository.completeTrack(run.trackId, reason: 'day_ended');
+
+    final reviewed = await (run.client as TrackingSummaryController)
+        .routeSummary(run.trackId);
+    expect(await repository.awaitsReview(run.trackId), isFalse);
+    expect(reviewed.stopCount, 1, reason: 'the stay at the true place');
+    expect(await repository.listTrackStops(run.trackId), hasLength(1));
   });
 
   test('a route recorded under the current rules needs no review', () async {

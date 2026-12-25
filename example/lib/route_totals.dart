@@ -85,6 +85,10 @@ class RouteTotals {
   };
 }
 
+/// "1 stop", "3 stops".
+String countOf(int count, String noun) =>
+    count == 1 ? '1 $noun' : '$count ${noun}s';
+
 String kilometres(double meters) => '${(meters / 1000).toStringAsFixed(2)} km';
 
 /// "1 h 12 min" or "17 min".

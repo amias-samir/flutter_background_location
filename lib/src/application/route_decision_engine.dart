@@ -9,6 +9,7 @@ import '../domain/stop_site.dart';
 import '../domain/track_geodesy.dart';
 import '../domain/track_point.dart';
 import '../domain/track_stop.dart';
+import '../domain/track_stop_places.dart';
 import '../domain/tracking_config.dart';
 import '../domain/tracking_continuity.dart';
 import '../domain/uncertainty_model.dart';
@@ -32,7 +33,7 @@ final class RouteDecisionEngine {
   RouteDecisionEngine(this.config) : _gate = MotionGate(config);
 
   final TrackingConfig config;
-  final MotionGate _gate;
+  MotionGate _gate;
 
   /// Quality policy this engine applies.
   static const int policyVersion = 5;
@@ -42,6 +43,12 @@ final class RouteDecisionEngine {
 
   /// Members kept per stay, oldest dropped first.
   static const int maximumStayMembers = 256;
+
+  static const _poorAccuracy = 'poor_accuracy';
+
+  /// Differences up to this between a fix's capture and receipt times are
+  /// rounding, not a clock change.
+  static const _clockTolerance = Duration(seconds: 1);
 
   /// Longest silence across which a stay explains a gap by itself.
   static const stayGapSilence = Duration(seconds: 60);
@@ -53,6 +60,12 @@ final class RouteDecisionEngine {
   final List<TrackPoint> _recentAccepted = <TrackPoint>[];
   DateTime? _lastPassedAt;
   DateTime? _lastRawAt;
+
+  // The newest stored fix from before the device's clock was last set back:
+  // its receipt and capture times show whether the next fix comes after such
+  // a change.
+  DateTime? _clockReference;
+  bool _clockChangeSeen = false;
   Duration _longestSilence = Duration.zero;
   bool _reacquisitionArmed = false;
   final List<_Suspect> _suspects = <_Suspect>[];
@@ -65,6 +78,12 @@ final class RouteDecisionEngine {
   DateTime? _lastMovingTransitionAt;
   final List<DateTime> _movingReadingTimes = <DateTime>[];
   final List<String> _recentReadingKeys = <String>[];
+
+  // What the readings say since the newest confident still reading, for a
+  // silence that ends with the next fix.
+  DateTime? _lastStillReadingAt;
+  DateTime? _movingCandidateAt;
+  DateTime? _movedAt;
 
   /// Whether a stay is current.
   bool get stayCurrent => _stay != null;
@@ -103,12 +122,27 @@ final class RouteDecisionEngine {
         ..addAll(<TrackPoint>[if (anchor != null) anchor]);
     }
     final capturedAt = sample.capturedAt;
-    _applyReadings(sample, readings);
+    final clockMovedBack = _clockMovedBack(sample);
+    if (clockMovedBack && !_clockChangeSeen) {
+      // Every remembered time now lies in the future.
+      _clockChangeSeen = true;
+      _forgetReadings();
+    }
+    _applyReadings(
+      sample,
+      clockMovedBack
+          ? readings
+              .where((reading) =>
+                  !(reading.recordedAt?.isAfter(sample.nativeReceivedAt!) ??
+                      false))
+              .toList()
+          : readings,
+    );
     _gate.evaluate(capturedAt);
 
     final base = FixQualityPolicy(config, version: policyVersion).evaluate(
       sample: sample,
-      previous: _lastAccepted,
+      previous: clockMovedBack ? null : _lastAccepted,
       // A stored receipt time keeps the future-time check deterministic.
       now: sample.nativeReceivedAt ?? capturedAt,
     );
@@ -122,20 +156,59 @@ final class RouteDecisionEngine {
         capturedAt: capturedAt,
       );
     }
-    if (!passes) {
+    final last = _lastAccepted;
+    if (clockMovedBack) {
+      // The fix can't be compared with any before it: the first good one
+      // opens a new segment, and a stop ends with what the old clock showed.
       return DecisionStep._(
-        decision: stay == null
+        decision: base,
+        kind: passes ? _Kind.accepted : _Kind.rejected,
+        passedVersion1: passes,
+        capturedAt: capturedAt,
+        clockMovedBack: true,
+        stopChange: passes && (stay?.recordOpen ?? false)
+            ? const TrackStopClose(departure: false)
+            : null,
+      );
+    }
+    if (!passes) {
+      // A fix rejected only for its accuracy says nothing about the place,
+      // but the still episode it arrives in does: a visit whose every indoor
+      // fix is poor is still a stay at the last route point.
+      final poor = base.rejectionReason == _poorAccuracy;
+      final started = stay == null &&
+              poor &&
+              last != null &&
+              _gate.stillEpisodeActive &&
+              _mayBeAt(last, sample)
+          ? _plannedStay(sample, last, _effectiveSigma(sample), capturedAt)
+          : null;
+      final current = stay ?? started;
+      final (promote, change) = current == null
+          ? (null, null)
+          : current.recordOpen
+              ? (null, const TrackStopExtend())
+              : poor
+                  ? _becomeStop(
+                      current,
+                      current.members,
+                      capturedAt: capturedAt,
+                      silentArrival: false,
+                    )
+                  : (null, null);
+      return DecisionStep._(
+        decision: current == null
             ? base
             : _withFlags(base, TrackPointQualityFlag.duringStop),
         kind: _Kind.rejected,
         passedVersion1: false,
         capturedAt: capturedAt,
-        stopChange:
-            stay != null && stay.recordOpen ? const TrackStopExtend() : null,
+        stopChange: change,
+        promote: promote,
+        startedStay: started,
       );
     }
 
-    final last = _lastAccepted;
     if (last == null) {
       // The first fix of a segment opens the route.
       return DecisionStep._(
@@ -221,6 +294,11 @@ final class RouteDecisionEngine {
           kind: _Kind.reanchor,
           armed: armed,
           stayBefore: stayBefore,
+          impossibleJump: KinematicPolicy.impossible(
+            distanceMeters: distance,
+            uncertainty: uncertainty,
+            elapsed: elapsed,
+          ),
         );
       }
       final flags = TrackPointQualityFlag.implausibleSpeed |
@@ -283,6 +361,18 @@ final class RouteDecisionEngine {
   void commit(DecisionStep step, TrackPoint stored, {bool duplicate = false}) {
     if (duplicate) return;
     final capturedAt = stored.capturedAt;
+    if (step.clockMovedBack || step.impossibleJump) {
+      // Until a fix is accepted, the change still separates the next one.
+      if (!stored.accepted) return;
+      _beginSegment(stored.segmentId, capturedAt);
+    }
+    final receivedAt = stored.nativeReceivedAt;
+    final reference = _clockReference;
+    if (receivedAt != null &&
+        !capturedAt.isAfter(receivedAt.add(_clockTolerance)) &&
+        (reference == null || capturedAt.isAfter(reference))) {
+      _clockReference = capturedAt;
+    }
     final lastRaw = _lastRawAt;
     if (lastRaw != null && capturedAt.isAfter(lastRaw)) {
       final silence = capturedAt.difference(lastRaw);
@@ -295,8 +385,16 @@ final class RouteDecisionEngine {
     if (started != null) _stay = started;
     final stay = _stay;
 
+    // Readings during the next silence count from this fix on.
+    _movedAt = null;
+
     if (stored.accepted) {
-      _acceptStored(stored, endedStay: stay != null);
+      _acceptStored(
+        stored,
+        endedStay: stay != null ||
+            step._kind == _Kind.leave ||
+            step.stopChange is TrackStopRecord,
+      );
       if (stay == null) {
         _trackFallbackDwell(stored, unknown: step.unknownEvidence);
       } else {
@@ -409,6 +507,10 @@ final class RouteDecisionEngine {
           anchorPointId: openStop.arrivalPointId,
           startedAt: openStop.startedAt,
           anchorMember: null,
+          networkAnchored: switch (_lastAccepted) {
+            final last? => !_isGnssPoint(last),
+            null => false,
+          },
         )
           ..isStop = true
           ..recordOpen = true
@@ -430,6 +532,8 @@ final class RouteDecisionEngine {
   }
 
   void _reset() {
+    _clockReference = null;
+    _clockChangeSeen = false;
     _segmentId = null;
     _segmentStartedAt = null;
     _lastAccepted = null;
@@ -443,7 +547,35 @@ final class RouteDecisionEngine {
     _stay = null;
   }
 
+  /// Whether the device's clock was set back between the last fix and
+  /// [sample]: it was received before that fix, on the same clock, was even
+  /// captured. A fix that is only delivered late is received after it.
+  ///
+  /// Without this, every fix until the clock caught up again was out of order
+  /// and rejected: half an hour of route for half an hour of clock.
+  bool _clockMovedBack(LocationSample sample) {
+    final reference = _clockReference;
+    final receivedAt = sample.nativeReceivedAt;
+    return reference != null &&
+        receivedAt != null &&
+        receivedAt.isBefore(reference.subtract(_clockTolerance));
+  }
+
+  void _forgetReadings() {
+    _gate = MotionGate(config);
+    _latestReading = null;
+    _lastMovingEvidenceAt = null;
+    _lastMovingTransitionAt = null;
+    _movingReadingTimes.clear();
+    _recentReadingKeys.clear();
+    _lastStillReadingAt = null;
+    _movingCandidateAt = null;
+    _movedAt = null;
+  }
+
   void _beginSegment(String segmentId, DateTime? startedAt) {
+    _clockReference = null;
+    _clockChangeSeen = false;
     _fallbackDwell.reset();
     _segmentId = segmentId;
     _segmentStartedAt = startedAt;
@@ -463,15 +595,28 @@ final class RouteDecisionEngine {
   }
 
   /// Whether a fix carries evidence either way: activity readings seen on
-  /// the route, or a usable Doppler speed.
-  bool _knownEvidence(LocationSample sample) =>
-      _activitySeen ||
-      KinematicPolicy.isUsable(
-        KinematicPolicy.classify(
-          speed: sample.speed,
-          speedAccuracy: sample.speedAccuracy,
-        ),
-      );
+  /// the route, or a usable Doppler speed that shows movement or could be
+  /// stillness.
+  ///
+  /// A walking pace measured too imprecisely to prove it, 1.1 ± 0.4 m/s, says
+  /// neither: read as quiet, it made every fix of a walk without the activity
+  /// permission start a stay and kept one fix in five.
+  bool _knownEvidence(LocationSample sample) {
+    if (_activitySeen) return true;
+    final speed = sample.speed;
+    final speedAccuracy = sample.speedAccuracy;
+    if (!KinematicPolicy.isUsable(
+      KinematicPolicy.classify(speed: speed, speedAccuracy: speedAccuracy),
+    )) {
+      return false;
+    }
+    return speed! < StopSitePolicyV5.pauseLeavingSpeedMetersPerSecond ||
+        StopSitePolicyV5.dopplerLeaves(
+          speed: speed,
+          speedAccuracy: speedAccuracy,
+          stop: false,
+        );
+  }
 
   /// Without activity evidence, the configured duration of confined fixes with
   /// no net progress make a stop; its fixes until then stay in the route.
@@ -559,13 +704,23 @@ final class RouteDecisionEngine {
     required _Kind kind,
     required bool armed,
     required bool stayBefore,
+    bool impossibleJump = false,
   }) {
     final stay = _stay;
     TrackStopChange? change;
-    if (stay != null) {
-      change = stay.recordOpen
-          ? const TrackStopClose(departure: true)
-          : _recordAtDeparture(stay, sample);
+    if (stay == null) {
+      change = _silentStay(sample);
+    } else if (!stay.recordOpen) {
+      change = _recordAtDeparture(stay, sample);
+    } else {
+      // Left during an outage the stop doesn't explain: it ended with the
+      // last evidence of it, not with the first fix after the outage.
+      change = TrackStopClose(
+        departure: true,
+        endedAt: _stayExplainsGap(stay, sample, stop: true)
+            ? null
+            : _leftInSilence(sample) ?? stay.lastHeldAt,
+      );
     }
     return DecisionStep._(
       decision: base,
@@ -582,8 +737,10 @@ final class RouteDecisionEngine {
               sample,
               stop: stay.isStop || change is TrackStopRecord,
             )
-          : _stillWithinRadius(sample),
+          : _stillWithinRadius(sample) ||
+              (change is TrackStopRecord && _reachedInTime(change, sample)),
       unknownEvidence: !_knownEvidence(sample),
+      impossibleJump: impossibleJump,
     );
   }
 
@@ -610,9 +767,11 @@ final class RouteDecisionEngine {
       sample.latitude,
       sample.longitude,
     );
-    // Only full GNSS fixes are members: they set the radius and make a stay a
-    // stop; a fix without a speed or vertical accuracy is only held.
-    final member = !gnss
+    // Only satellite fixes are members: they set the radius and make a stay a
+    // stop; any other fix is only held. Where the stay itself is anchored on
+    // a network fix there is nothing better, so all of its fixes count.
+    final byNetwork = network && !stay.networkAnchored;
+    final member = !gnss && !stay.networkAnchored
         ? null
         : DwellFix(
             latitude: sample.latitude,
@@ -626,7 +785,7 @@ final class RouteDecisionEngine {
       // vertices. Pocket sway or one reading never ends it, and walking about
       // inside a stop is part of the stop, also one this fix makes a stop.
       if (!stay.isStop &&
-          !network &&
+          !byNetwork &&
           StopSitePolicyV5.dopplerLeaves(
             speed: sample.speed,
             speedAccuracy: sample.speedAccuracy,
@@ -663,7 +822,7 @@ final class RouteDecisionEngine {
       distance: distance,
       sigma: fixSigma,
     );
-    if (!network) {
+    if (!byNetwork) {
       if (StopSitePolicyV5.dopplerLeaves(
         speed: sample.speed,
         speedAccuracy: sample.speedAccuracy,
@@ -680,7 +839,11 @@ final class RouteDecisionEngine {
       );
       if (!blocked) {
         final run = stay.outsideRun;
-        if (_confirmedActivity(capturedAt, since: stay.startedAt) &&
+        if (_confirmedActivity(
+              capturedAt,
+              since: stay.startedAt,
+              stop: stay.isStop,
+            ) &&
             run.isNotEmpty &&
             distance > run.last.distance) {
           return _accepted(base, sample,
@@ -717,7 +880,7 @@ final class RouteDecisionEngine {
       kind: _Kind.outlier,
       reason: FixQualityIssue.stationaryOutlier,
       member: null,
-      outside: network ? null : outside,
+      outside: byNetwork ? null : outside,
       capturedAt: capturedAt,
       armed: armed,
       sample: sample,
@@ -779,32 +942,12 @@ final class RouteDecisionEngine {
           lastPassedAt != null &&
           capturedAt.difference(lastPassedAt) >=
               KinematicPolicy.reacquisitionSilence(config.movingInterval);
-      if (_promotes(
+      (promote, change) = _becomeStop(
         stay,
         members,
-        until: capturedAt,
-        stillSeen: stay.stillSeen || _gate.stillEpisodeActive,
+        capturedAt: capturedAt,
         silentArrival: silentArrival,
-      )) {
-        promote = _centreOf(members);
-        change = TrackStopOpen(
-          kind: stay.stillSeen || _gate.stillEpisodeActive
-              ? TrackStopKind.still
-              : TrackStopKind.dwell,
-          latitude: promote.latitude,
-          longitude: promote.longitude,
-          centreSigmaMeters: promote.sigmaMeters,
-          radiusMeters: StopSitePolicyV5.holdRadiusMeters(
-            centreSigmaMeters: promote.sigmaMeters,
-            fixSigmaMeters: promote.sigmaMeters,
-          ),
-          startedAt: stay.startedAt,
-          qualityPolicyVersion: policyVersion,
-          firstSequence: stay.firstHeldSequence,
-          arrivalPointId: stay.anchorPointId,
-          priorEvidenceCount: stay.heldCount,
-        );
-      }
+      );
     }
     return DecisionStep._(
       decision: decision,
@@ -820,6 +963,60 @@ final class RouteDecisionEngine {
       reanchorMembers: reanchorMembers,
       startedStay: started,
     );
+  }
+
+  /// The centre [stay] holds around and its new stop record, when the fix at
+  /// [capturedAt] makes it a stop of [members]; otherwise nulls.
+  (StopSiteAnchor?, TrackStopChange?) _becomeStop(
+    _Stay stay,
+    List<DwellFix> members, {
+    required DateTime capturedAt,
+    required bool silentArrival,
+  }) {
+    final stillSeen = stay.stillSeen || _gate.stillEpisodeActive;
+    if (!_promotes(
+      stay,
+      members,
+      until: capturedAt,
+      stillSeen: stillSeen,
+      silentArrival: silentArrival,
+    )) {
+      return (null, null);
+    }
+    final centre = _centreOf(stay, members);
+    return (
+      centre,
+      TrackStopOpen(
+        kind: stillSeen ? TrackStopKind.still : TrackStopKind.dwell,
+        latitude: centre.latitude,
+        longitude: centre.longitude,
+        centreSigmaMeters: centre.sigmaMeters,
+        radiusMeters: StopSitePolicyV5.holdRadiusMeters(
+          centreSigmaMeters: centre.sigmaMeters,
+          fixSigmaMeters: centre.sigmaMeters,
+        ),
+        startedAt: stay.startedAt,
+        qualityPolicyVersion: policyVersion,
+        firstSequence: stay.firstHeldSequence,
+        arrivalPointId: stay.anchorPointId,
+        priorEvidenceCount: stay.heldCount,
+      ),
+    );
+  }
+
+  /// Whether a poor fix is consistent with the device being at [anchor].
+  bool _mayBeAt(TrackPoint anchor, LocationSample sample) {
+    final accuracy = sample.horizontalAccuracy;
+    return accuracy != null &&
+        accuracy.isFinite &&
+        accuracy > 0 &&
+        _meters(
+              anchor.latitude,
+              anchor.longitude,
+              sample.latitude,
+              sample.longitude,
+            ) <=
+            StopSitePolicyV5.radiusCapMeters + accuracy;
   }
 
   /// Quality policy 5 stay start (`S6`): a quiet fix inside the hold radius of
@@ -901,14 +1098,13 @@ final class RouteDecisionEngine {
       anchorPointId: anchor.id,
       startedAt: startedAt,
       clockStartedAt: clockStartedAt,
-      anchorMember: !_isGnssPoint(anchor)
-          ? null
-          : DwellFix(
-              latitude: anchor.latitude,
-              longitude: anchor.longitude,
-              sigmaMeters: anchorSigma,
-              capturedAt: anchor.capturedAt,
-            ),
+      networkAnchored: !_isGnssPoint(anchor),
+      anchorMember: DwellFix(
+        latitude: anchor.latitude,
+        longitude: anchor.longitude,
+        sigmaMeters: anchorSigma,
+        capturedAt: anchor.capturedAt,
+      ),
     );
   }
 
@@ -938,6 +1134,11 @@ final class RouteDecisionEngine {
     if (until.difference(stay.clockStartedAt) < config.minimumStopDuration) {
       return false;
     }
+    // Readings that show the device still for the whole minimum need no
+    // satellite fix: indoors there may be none.
+    if (_stillFor(stay.clockStartedAt, until) >= config.minimumStopDuration) {
+      return true;
+    }
     if (stillSeen && members.length >= StopSitePolicyV5.stillPromotionMembers) {
       return true;
     }
@@ -949,6 +1150,126 @@ final class RouteDecisionEngine {
         StopSitePolicy.dwellMaximumTrendSpeedMetersPerSecond;
   }
 
+  /// How long the newest still episode lasted between [from] and [until].
+  Duration _stillFor(DateTime from, DateTime until) {
+    final (start, end) = switch (_gate.stillEpisodeStartedAt) {
+      final active? => (active, until),
+      null => _gate.lastStillEpisode ?? (until, until),
+    };
+    final first = start.isAfter(from) ? start : from;
+    final last = end.isBefore(until) ? end : until;
+    return last.isAfter(first) ? last.difference(first) : Duration.zero;
+  }
+
+  /// When the readings show the device left during the silence that ends at
+  /// [sample]: the first confirmed moving reading after the last still one,
+  /// else that still reading. Null without either.
+  DateTime? _leftInSilence(LocationSample sample) {
+    final lastRaw = _lastRawAt;
+    if (lastRaw == null) return null;
+    for (final time in <DateTime?>[_movedAt, _lastStillReadingAt]) {
+      if (time != null &&
+          time.isAfter(lastRaw) &&
+          !time.isAfter(sample.capturedAt)) {
+        return time;
+      }
+    }
+    return null;
+  }
+
+  /// A stay at the last route point the phone was silent through and had left
+  /// before its next fix [departure] (`S7`): no fix was held, so the readings
+  /// show it, or the return to the same place after a silence that began
+  /// standing still.
+  TrackStopRecord? _silentStay(LocationSample departure) {
+    final last = _lastAccepted;
+    final lastRaw = _lastRawAt;
+    if (_gate.policyVersion < 2 ||
+        last == null ||
+        lastRaw == null ||
+        _suspects.isNotEmpty ||
+        departure.capturedAt.difference(lastRaw) < stayGapSilence) {
+      return null;
+    }
+    final sigma = _pointSigma(last);
+    final radius = StopSitePolicyV5.holdRadiusMeters(
+      centreSigmaMeters: sigma,
+      fixSigmaMeters: _effectiveSigma(departure),
+    );
+    final returned = _meters(
+          last.latitude,
+          last.longitude,
+          departure.latitude,
+          departure.longitude,
+        ) <=
+        radius;
+    final still = switch (_gate.stillEpisodeStartedAt) {
+      final active? => (
+          active,
+          returned ? departure.capturedAt : _leftInSilence(departure) ?? active,
+        ),
+      null => _gate.lastStillEpisode,
+    };
+    DateTime? startedAt;
+    DateTime? endedAt;
+    var kind = TrackStopKind.dwell;
+    if (still != null &&
+        still.$2.isAfter(last.capturedAt) &&
+        _stoodAt(last, still.$1)) {
+      startedAt =
+          still.$1.isAfter(last.capturedAt) ? still.$1 : last.capturedAt;
+      endedAt = still.$2;
+      kind = TrackStopKind.still;
+    } else if (returned &&
+        !_movingAt(last) &&
+        last.captureGenerationId == departure.captureGenerationId) {
+      // The provider was silent in one live capture: a restart in between
+      // would leave the time without any evidence.
+      startedAt = last.capturedAt;
+      endedAt = _leftInSilence(departure) ?? departure.capturedAt;
+    }
+    if (startedAt == null ||
+        endedAt == null ||
+        endedAt.difference(startedAt) < config.minimumStopDuration) {
+      return null;
+    }
+    return TrackStopRecord(
+      kind: kind,
+      latitude: last.latitude,
+      longitude: last.longitude,
+      centreSigmaMeters: sigma,
+      radiusMeters: StopSitePolicyV5.holdRadiusMeters(
+        centreSigmaMeters: sigma,
+        fixSigmaMeters: sigma,
+      ),
+      startedAt: startedAt,
+      lastSeenAt: startedAt,
+      endedAt: endedAt,
+      evidenceCount: 0,
+      qualityPolicyVersion: policyVersion,
+      arrivalPointId: last.id,
+    );
+  }
+
+  /// Whether a device that was still from [stillSince] on stood at [last]:
+  /// at the speed it had there it could not have left the largest hold radius
+  /// in between.
+  bool _stoodAt(TrackPoint last, DateTime stillSince) {
+    final between = stillSince.difference(last.capturedAt);
+    if (between <= Duration.zero) return true;
+    if (between > TrackStopPlaces.maximumGap) return false;
+    final speed = last.speed;
+    final measured = speed != null &&
+        KinematicPolicy.classify(
+              speed: speed,
+              speedAccuracy: last.speedAccuracy,
+            ) ==
+            DopplerClass.precise;
+    final reference = measured ? speed : _referenceSpeed(last.capturedAt);
+    return reference * between.inMilliseconds / 1000 <=
+        StopSitePolicyV5.radiusCapMeters;
+  }
+
   TrackStopRecord? _recordAtDeparture(_Stay stay, LocationSample departure) {
     final lastHeldAt = stay.lastHeldAt;
     if (lastHeldAt == null) return null;
@@ -956,11 +1277,13 @@ final class RouteDecisionEngine {
     final silentUntil = _silentDepartureAt(stay, departure);
     final lastRaw = _lastRawAt;
     // After a silence the stay lasted only as long as evidence shows: until
-    // its last held fix, or until the departure the first fix after the
-    // silence shows.
+    // its last held fix, or until the departure the readings or the first
+    // fix after the silence show.
     final silent = lastRaw != null &&
         departure.capturedAt.difference(lastRaw) >= stayGapSilence;
-    final until = silent ? silentUntil ?? lastHeldAt : departure.capturedAt;
+    final until = silent
+        ? silentUntil ?? _leftInSilence(departure) ?? lastHeldAt
+        : departure.capturedAt;
     if (!_promotes(
           stay,
           members,
@@ -974,8 +1297,11 @@ final class RouteDecisionEngine {
                 config.minimumStopDuration)) {
       return null;
     }
-    final centre = _centreOf(members);
+    final centre = _centreOf(stay, members);
     return TrackStopRecord(
+      endedAt: silent && !_stayExplainsGap(stay, departure, stop: true)
+          ? until
+          : null,
       kind: stay.stillSeen ? TrackStopKind.still : TrackStopKind.dwell,
       latitude: centre.latitude,
       longitude: centre.longitude,
@@ -1113,7 +1439,26 @@ final class RouteDecisionEngine {
     if (distance - radius <= TrackingContinuityGap.visibleStraightLineMeters) {
       return true;
     }
-    if (!stop) return false;
+    return stop && _coveredInTime(sample, distance - radius);
+  }
+
+  /// Whether the way from the silent stop [record] to the departure [sample]
+  /// is short enough to hide no part of the route.
+  bool _reachedInTime(TrackStopRecord record, LocationSample sample) {
+    final beyond = _meters(
+          record.latitude,
+          record.longitude,
+          sample.latitude,
+          sample.longitude,
+        ) -
+        record.radiusMeters;
+    return beyond <= TrackingContinuityGap.visibleStraightLineMeters ||
+        _coveredInTime(sample, beyond);
+  }
+
+  /// Whether the Doppler speed of [sample] covers [meters] within
+  /// [stayGapSilence].
+  static bool _coveredInTime(LocationSample sample, double meters) {
     final speed = sample.speed;
     if (speed == null ||
         speed < 1 ||
@@ -1125,7 +1470,7 @@ final class RouteDecisionEngine {
         )) {
       return false;
     }
-    return (distance - radius) / speed <= stayGapSilence.inSeconds;
+    return meters / speed <= stayGapSilence.inSeconds;
   }
 
   bool _reanchors({
@@ -1255,7 +1600,21 @@ final class RouteDecisionEngine {
   /// most [StopSitePolicyV5.confirmedReadingsWindow] apart, the newest at most
   /// [StopSitePolicyV5.confirmedReadingFreshness] old, or one moving
   /// transition that recent; only evidence after [since] counts.
-  bool _confirmedActivity(DateTime at, {DateTime? since}) {
+  ///
+  /// Core Motion reports changes only, so its newest reading is current until
+  /// the next one. A pause does not change it, so it ends one it was already
+  /// current in; a [stop] needs a reading from after [since].
+  bool _confirmedActivity(DateTime at, {DateTime? since, bool stop = false}) {
+    if (_latestReading case final latest?
+        when latest.source == MotionPolicyV2.coreMotionSource) {
+      final recordedAt = latest.recordedAt!;
+      return !recordedAt.isAfter(at) &&
+          (!stop || since == null || recordedAt.isAfter(since)) &&
+          StopSitePolicy.isMovingEvidence(
+            latest,
+            movingConfidenceThreshold: config.movingConfidenceThreshold,
+          );
+    }
     final freshness = StopSitePolicyV5.confirmedReadingFreshness;
     final transition = _lastMovingTransitionAt;
     if (transition != null &&
@@ -1301,6 +1660,7 @@ final class RouteDecisionEngine {
       if (latest == null || !recordedAt.isBefore(latest)) {
         _latestReading = reading;
       }
+      _trackDeparture(reading, recordedAt);
       if (MotionPolicyV2.isMovingTransitionEnter(reading) ||
           MotionPolicyV2.isStillTransitionExit(reading)) {
         final previous = _lastMovingTransitionAt;
@@ -1326,6 +1686,44 @@ final class RouteDecisionEngine {
         }
       }
     }
+  }
+
+  /// Follows whether the readings show the device leaving: a moving
+  /// transition or Core Motion reading at once, a periodic moving reading
+  /// when the next one confirms it. A confident still reading starts over.
+  void _trackDeparture(ActivitySnapshot reading, DateTime recordedAt) {
+    if (MotionPolicyV2.isStillTransitionEnter(reading) ||
+        MotionPolicyV2.isConfidentStill(
+          reading,
+          stationaryConfidenceThreshold: config.stationaryConfidenceThreshold,
+        )) {
+      _lastStillReadingAt = recordedAt;
+      _movingCandidateAt = null;
+      _movedAt = null;
+      return;
+    }
+    if (MotionPolicyV2.isMovingTransitionEnter(reading) ||
+        MotionPolicyV2.isStillTransitionExit(reading)) {
+      _movedAt ??= recordedAt;
+      return;
+    }
+    if (!StopSitePolicy.isMovingEvidence(
+      reading,
+      movingConfidenceThreshold: config.movingConfidenceThreshold,
+    )) {
+      return;
+    }
+    if (reading.source == MotionPolicyV2.coreMotionSource) {
+      _movedAt ??= recordedAt;
+      return;
+    }
+    final candidate = _movingCandidateAt;
+    if (candidate != null &&
+        recordedAt.difference(candidate) <=
+            StopSitePolicyV5.confirmedReadingsWindow) {
+      _movedAt ??= candidate;
+    }
+    _movingCandidateAt = recordedAt;
   }
 
   ActivitySnapshot? _freshReading(DateTime at) {
@@ -1408,8 +1806,9 @@ final class RouteDecisionEngine {
       KinematicPolicy.effectiveSigma(
         reportedSigmaMeters: MotionPolicyV2.sigmaMeters(
           horizontalAccuracy: sample.horizontalAccuracy,
-          hasSpeedAccuracy: sample.speedAccuracy != null,
-          hasVerticalAccuracy: sample.verticalAccuracy != null,
+          hasSpeedAccuracy: sample.speedAccuracy != null || _isGnss(sample),
+          hasVerticalAccuracy:
+              sample.verticalAccuracy != null || _isGnss(sample),
           fallbackAccuracyMeters: config.maximumAcceptedAccuracyMeters,
           producedByAccessory: sample.isProducedByAccessory,
         ),
@@ -1419,8 +1818,9 @@ final class RouteDecisionEngine {
   double _pointSigma(TrackPoint point) => KinematicPolicy.effectiveSigma(
         reportedSigmaMeters: MotionPolicyV2.sigmaMeters(
           horizontalAccuracy: point.horizontalAccuracy,
-          hasSpeedAccuracy: point.speedAccuracy != null,
-          hasVerticalAccuracy: point.verticalAccuracy != null,
+          hasSpeedAccuracy: point.speedAccuracy != null || _isGnssPoint(point),
+          hasVerticalAccuracy:
+              point.verticalAccuracy != null || _isGnssPoint(point),
           fallbackAccuracyMeters: config.maximumAcceptedAccuracyMeters,
         ),
         observedSigmaMeters: _observedSigma(),
@@ -1470,39 +1870,33 @@ final class RouteDecisionEngine {
     );
   }
 
-  StopSiteAnchor _centreOf(List<DwellFix> members) {
-    if (members.isEmpty) {
-      return _stay?.centre ??
-          const StopSiteAnchor(latitude: 0, longitude: 0, sigmaMeters: 1.5);
-    }
-    return DwellRun.centreOf(members);
-  }
+  static StopSiteAnchor _centreOf(_Stay stay, List<DwellFix> members) =>
+      members.isEmpty ? stay.centre : DwellRun.centreOf(members);
 
-  bool _isGnss(LocationSample sample) =>
-      UncertaintyModel.inferOriginFromEvidence(
+  bool _isGnss(LocationSample sample) => UncertaintyModel.isSatelliteFix(
         horizontalAccuracy: sample.horizontalAccuracy,
+        speed: sample.speed,
         hasSpeedAccuracy: sample.speedAccuracy != null,
         hasVerticalAccuracy: sample.verticalAccuracy != null,
         producedByAccessory: sample.isProducedByAccessory,
-      ) ==
-      FixOriginClass.gnss;
+      );
 
   bool _isNetwork(LocationSample sample) =>
+      !_isGnss(sample) &&
       UncertaintyModel.inferOriginFromEvidence(
-        horizontalAccuracy: sample.horizontalAccuracy,
-        hasSpeedAccuracy: sample.speedAccuracy != null,
-        hasVerticalAccuracy: sample.verticalAccuracy != null,
-        producedByAccessory: sample.isProducedByAccessory,
-      ) ==
-      FixOriginClass.network;
+            horizontalAccuracy: sample.horizontalAccuracy,
+            hasSpeedAccuracy: sample.speedAccuracy != null,
+            hasVerticalAccuracy: sample.verticalAccuracy != null,
+            producedByAccessory: sample.isProducedByAccessory,
+          ) ==
+          FixOriginClass.network;
 
-  bool _isGnssPoint(TrackPoint point) =>
-      UncertaintyModel.inferOriginFromEvidence(
+  bool _isGnssPoint(TrackPoint point) => UncertaintyModel.isSatelliteFix(
         horizontalAccuracy: point.horizontalAccuracy,
+        speed: point.speed,
         hasSpeedAccuracy: point.speedAccuracy != null,
         hasVerticalAccuracy: point.verticalAccuracy != null,
-      ) ==
-      FixOriginClass.gnss;
+      );
 
   static FixQualityDecision _withFlags(
           FixQualityDecision decision, int flags) =>
@@ -1595,6 +1989,8 @@ final class DecisionStep {
     this.stayCurrentBefore = false,
     this.stayExplainsGap = false,
     this.unknownEvidence = false,
+    this.clockMovedBack = false,
+    this.impossibleJump = false,
     DwellFix? member,
     _Outside? outside,
     _Suspect? suspect,
@@ -1628,6 +2024,15 @@ final class DecisionStep {
   /// Whether the fix carried no evidence either way (no activity readings on
   /// the route and no usable Doppler speed).
   final bool unknownEvidence;
+
+  /// Whether the device's clock was set back since the last fix. The fix, once
+  /// accepted, opens a new segment.
+  final bool clockMovedBack;
+
+  /// Whether this accepted fix is further from the last accepted one than
+  /// anything travels in the time between them. It opens a new segment, so
+  /// the line between the two places is never counted as distance.
+  final bool impossibleJump;
 
   /// Whether the fix passed the version 1 checks.
   final bool passedVersion1;
@@ -1694,6 +2099,7 @@ final class _Stay {
     required this.anchorPointId,
     required this.startedAt,
     required DwellFix? anchorMember,
+    this.networkAnchored = false,
     DateTime? clockStartedAt,
   }) : clockStartedAt = clockStartedAt ?? startedAt {
     if (anchorMember != null) members.add(anchorMember);
@@ -1706,6 +2112,10 @@ final class _Stay {
   /// Where the configured stop duration starts counting: [startedAt],
   /// unless the movement may have gone on into a silence after the anchor.
   final DateTime clockStartedAt;
+
+  /// Whether the stay began on a fix that did not come from satellites, as
+  /// under a low-power preset or where recording starts indoors.
+  final bool networkAnchored;
   final List<DwellFix> members = <DwellFix>[];
   final List<_Outside> outsideRun = <_Outside>[];
   bool isStop = false;

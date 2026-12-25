@@ -45,6 +45,26 @@ jobs:
           path: build/quality/release_evidence.json
           if-no-files-found: error
 
+  minimum_sdk:
+    name: Oldest supported Flutter
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          # The Flutter floor in pubspec.yaml; change them together.
+          flutter-version: "3.47.0"
+          cache: true
+      - name: Check that pubspec.yaml names this version
+        run: grep -q 'flutter:.*">=3.47.0"' pubspec.yaml
+      # Only our own dependencies: the lowest versions of theirs no longer
+      # compile, and no app resolves them.
+      - name: Resolve our dependencies at their lowest allowed versions
+        run: flutter pub downgrade path path_provider sqflite uuid xml
+      - name: Test package
+        run: flutter test
+
   example_android:
     name: Example and Android checks
     runs-on: ubuntu-latest
@@ -82,6 +102,28 @@ jobs:
         working-directory: example/android
         run: ./gradlew testDebugUnitTest
 
+  android_release:
+    name: Android release build
+    runs-on: ubuntu-latest
+    needs: package
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Install example dependencies
+        working-directory: example
+        run: flutter pub get
+      # R8 runs only in release builds. The example signs with debug keys.
+      - name: Build Android example release APK
+        working-directory: example
+        run: flutter build apk --release
+
   ios:
     name: iOS packaging checks
     runs-on: macos-latest
@@ -102,3 +144,50 @@ jobs:
         run: flutter build ios --debug --no-codesign
       - name: Lint privacy manifest
         run: plutil -lint ios/flutter_background_location_tracker/Sources/flutter_background_location_tracker/PrivacyInfo.xcprivacy
+
+  ios_release:
+    name: iOS release build
+    runs-on: macos-latest
+    needs: package
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Install example dependencies
+        working-directory: example
+        run: flutter pub get
+      - name: Build iOS example in release mode without codesign
+        working-directory: example
+        run: flutter build ios --release --no-codesign
+
+  ios_tests:
+    name: iOS unit tests
+    runs-on: macos-latest
+    needs: package
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Install example dependencies
+        working-directory: example
+        run: flutter pub get
+      - name: Prepare the simulator build
+        working-directory: example
+        run: flutter build ios --simulator --debug
+      - name: Run RunnerTests on a simulator
+        working-directory: example/ios
+        run: |
+          udid=$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          for devices in json.load(sys.stdin)["devices"].values():
+              for device in devices:
+                  if device["name"].startswith("iPhone"):
+                      print(device["udid"]); raise SystemExit
+          raise SystemExit("no iPhone simulator is available")')
+          xcodebuild test -workspace Runner.xcworkspace -scheme Runner \
+            -destination "platform=iOS Simulator,id=$udid" \
+            -only-testing:RunnerTests

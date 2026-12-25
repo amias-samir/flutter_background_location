@@ -1,7 +1,7 @@
 # Configuration
 
-Accuracy presets, every `TrackingConfig` option, history retention, battery
-behavior and mock-location evidence. Back to the [README](../README.md).
+Accuracy presets, every `TrackingConfig` option, history retention, phone
+backups, battery behavior and mock-location evidence. Back to the [README](../README.md).
 
 ## Retaining track history
 
@@ -25,6 +25,28 @@ const TrackingConfiguration(
 
 Retention is selected when the client is created. Do not dispose and recreate
 the client while native tracking is active.
+
+## Phone backups
+
+Routes show where somebody has been, so by default they stay on the phone:
+they are left out of Google's backup, transfer to a new phone, iCloud and
+computer backups. **A lost or replaced phone then loses every route that was
+not uploaded or exported.** Tell your users, or include the routes:
+
+```dart
+const TrackingConfiguration(includeRoutesInBackup: true);
+```
+
+- On Android the backup of one app is limited to 25 MB, which a few weeks of
+  routes can exceed. Android then stops backing up all of the app's data, not
+  only the routes.
+- The choice can change between app versions. Android moves the database file
+  once, the next time it opens; when it cannot, the database stays where it is
+  and nothing is lost. iOS marks the files each time they open.
+- A repository you pass to `TrackingClient.open` is yours to place.
+- A backup restored on another phone may bring back the package's settings
+  without the routes. The package clears what is left of the old recording,
+  and the next route starts normally.
 
 ## Tracking configuration
 
@@ -84,6 +106,8 @@ for example, `TrackingAccuracy.high.maximumAcceptedAccuracyMeters`.
 | `batchPointCount` | 25 | Point threshold for an optional uploader |
 | `batchMaxAge` | 2 minutes | Time threshold for an optional uploader |
 | `iosTerminationRecoveryMode` | `interrupted` | Standard/manual recovery or opt-in significant-change relaunch semantics |
+| `androidNotificationTitle`, `androidNotificationText` | "Location tracking active", "Recording your route" | Text of the Android notification |
+| `androidNotificationPauseLabel`, `androidNotificationStopLabel` | "Pause", "Stop" | Text of its two buttons, for your language |
 
 Operating systems may batch, delay, coalesce, or skip callbacks. Shortening an
 interval does not guarantee that frequency. `high` and especially `precised`

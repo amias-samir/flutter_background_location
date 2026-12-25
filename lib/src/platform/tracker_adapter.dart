@@ -144,6 +144,26 @@ abstract interface class NativeRecordingDetailAdapter {
   void applyRecordingDetail(RouteRecordingDetail detail);
 }
 
+/// Optional adapter capability (`route_backup_control`): keeps the route
+/// database in or out of the phone's backup.
+abstract interface class RouteBackupAdapter {
+  /// Where to open the database whose usual place is [path].
+  ///
+  /// Android keeps it in the no-backup folder and moves an existing one there
+  /// once; whatever goes wrong, the answer is the place the routes are in.
+  Future<String> prepareRouteDatabase({
+    required String path,
+    required bool includeInBackup,
+  });
+
+  /// Marks the files of the open database at [path]. SQLite creates some of
+  /// them at every open, so this follows each one.
+  Future<void> applyRouteDatabaseBackup({
+    required String path,
+    required bool includeInBackup,
+  });
+}
+
 /// Optional destructive native-journal capability used by confirmed erase.
 abstract interface class TrackScopedNativeDataAdapter {
   Future<int> clearNativeTrackData(String trackId);

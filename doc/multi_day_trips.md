@@ -66,11 +66,11 @@ recording. Supply a stable `operationId` when your application may retry a
 command after a timeout or process restart.
 
 ```dart
-Future<Trip> startJourney() async {
-  final readiness = await tracking.checkReadiness();
-  if (!readiness.canStart) {
-    throw StateError('Present readiness.nextAction before starting.');
-  }
+Future<Trip?> startJourney() async {
+  final readiness = await tracking.prepareToRecord(
+    explainBackground: () => showBackgroundLocationDialog(context),
+  );
+  if (!readiness.canStart) return null; // See the integration guide.
 
   final result = await tracking.startTrip(
     const TripStartRequest(
@@ -116,6 +116,18 @@ Future<void> finishWholeJourney(String tripId) async {
 }
 ```
 
+### Stop in the Android notification
+
+**Stop** in the notification of a route that `startTrip` or `continueTrip`
+started ends the day, like `endCurrentDay()`. The Trip becomes `suspended`, so
+the user can continue it tomorrow or complete it in the app; a tap in the
+notification shade never finishes a whole journey. It works the same when the
+app is closed: the Trip is updated the next time it opens.
+
+Name the button to match, for example
+`TrackingConfig(androidNotificationStopLabel: 'End day')`. Stop still completes
+a route that `startNewTrack` started.
+
 ## Route presentation
 
 Route presentation is persisted with the Trip:
@@ -142,7 +154,7 @@ Lifecycle summary:
 |---|---|---|
 | Active Trip | `pauseCurrentTrack()` | Pauses the current leg; resumable in place |
 | Paused leg | `resumeCurrentTrack()` | Resumes the same Track leg |
-| Active Trip | `endCurrentDay()` | Completes the leg, stops capture, suspends Trip |
+| Active Trip | `endCurrentDay()`, or **Stop** in the Android notification | Completes the leg, stops capture, suspends Trip |
 | Suspended Trip | `continueTrip(tripId)` | Starts the next daily leg |
 | Active Trip | `completeTrip(tripId)` | Completes the leg and terminal Trip |
 | Completed Trip | confirmed `continueTrip(...)` | Adds a new leg without changing old legs |

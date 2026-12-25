@@ -2,6 +2,7 @@ package com.samir.flutter_background_location
 
 import com.google.android.gms.location.Granularity
 import com.google.android.gms.location.Priority
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -127,6 +128,41 @@ class LocationRequestPlanTest {
         assertEquals(40_000L, stationaryPlan.maxUpdateDelayMs)
         assertEquals(Granularity.GRANULARITY_PERMISSION_LEVEL, stationaryPlan.granularity)
         assertNull(stationaryPlan.sampler)
+    }
+
+    /** Every Dart preset as `TrackingConfig.toMap()` sends it. */
+    @Test
+    fun onlyTheHighAndPrecisedPresetsSampleAnUnfilteredStream() {
+        val fixture = JSONObject(
+            requireNotNull(javaClass.classLoader!!.getResourceAsStream("dart_presets_v1.json"))
+                .bufferedReader().use { it.readText() },
+        )
+        val presets = fixture.getJSONArray("presets")
+        assertEquals(4, presets.length())
+        for (index in 0 until presets.length()) {
+            val preset = presets.getJSONObject(index)
+            val expected = preset.getJSONObject("expected")
+            val parsed = TrackingConfiguration.fromJson(
+                preset.getJSONObject("configuration").toString(),
+            )
+            for (configuration in listOf(parsed, TrackingConfiguration.fromJson(parsed.toJson()))) {
+                val plan = LocationRequestPlan.forProfile(moving, configuration, batteryLow = false)
+                val name = preset.getString("accuracy")
+                val unfiltered = expected.getBoolean("unfilteredMovingStream")
+                assertEquals(name, configuration.accuracy)
+                assertEquals(name, unfiltered, plan.sampler != null)
+                assertEquals(
+                    name,
+                    if (unfiltered) 1_000L else expected.getLong("movingIntervalMs"),
+                    plan.providerIntervalMs,
+                )
+                assertEquals(
+                    name,
+                    if (unfiltered) 0f else expected.getDouble("movingDistanceFilterMeters").toFloat(),
+                    plan.minUpdateDistanceMeters,
+                )
+            }
+        }
     }
 
     @Test

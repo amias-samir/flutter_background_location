@@ -191,7 +191,7 @@ void main() {
       startedAt: t0,
       trackId: run.trackId,
     );
-    final wanderAt = t0.add(const Duration(minutes: 5, seconds: 5));
+    final wanderAt = t0.add(const Duration(minutes: 6, seconds: 5));
     final wander = SyntheticTrackingRoute.placeWander(
       startedAt: wanderAt,
       trackId: run.trackId,

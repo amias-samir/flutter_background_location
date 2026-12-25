@@ -41,6 +41,7 @@ LocationSample _fix(
   double? speedAccuracy,
   bool gnss = true,
   ActivitySnapshot? activity,
+  List<ActivitySnapshot> readings = const <ActivitySnapshot>[],
 }) {
   final at = _t0.add(Duration(seconds: seconds));
   return LocationSample(
@@ -53,6 +54,7 @@ LocationSample _fix(
     speedAccuracy: speedAccuracy,
     provider: 'fused',
     capturedActivity: activity,
+    activityReadings: readings,
     nativeReceivedAt: at.add(const Duration(milliseconds: 200)),
     providerTimeDeltaMsAtReceipt: 200,
     mockDetectionAvailable: true,
@@ -154,7 +156,7 @@ final class _Route {
             radius: change.radiusMeters,
             startedAt: change.startedAt,
             lastSeenAt: change.lastSeenAt,
-            endedAt: point.capturedAt,
+            endedAt: change.endedAt ?? point.capturedAt,
             evidence: change.evidenceCount,
           ),
         );
@@ -170,7 +172,7 @@ final class _Route {
           lastSeenAt: point.capturedAt,
           evidence: open.evidenceCount + 1,
         );
-      case TrackStopClose(departure: final departure):
+      case TrackStopClose(departure: final departure, :final endedAt):
         final open = openStop!;
         stops[stops.length - 1] = stop(
           kind: open.kind,
@@ -180,7 +182,7 @@ final class _Route {
           radius: open.radiusMeters,
           startedAt: open.startedAt,
           lastSeenAt: open.lastSeenAt,
-          endedAt: departure ? point.capturedAt : open.lastSeenAt,
+          endedAt: departure ? endedAt ?? point.capturedAt : open.lastSeenAt,
           evidence: open.evidenceCount,
         );
       case null:
@@ -859,6 +861,381 @@ void main() {
     expect(away.any((point) => point.accepted), isTrue);
     expect(route.openStop, isNull);
     expect(route.stops.single.endedAt, isNotNull);
+  });
+
+  ActivitySnapshot still(int second, [int confidence = 100]) => _reading(
+        TrackingActivityType.stationary,
+        confidence,
+        _t0.add(Duration(seconds: second)),
+      );
+  ActivitySnapshot walking(int second) => _reading(
+        TrackingActivityType.walking,
+        95,
+        _t0.add(Duration(seconds: second)),
+      );
+  ActivitySnapshot driving(int second) => _reading(
+        TrackingActivityType.inVehicle,
+        95,
+        _t0.add(Duration(seconds: second)),
+      );
+  int second(DateTime at) => at.difference(_t0).inSeconds;
+
+  group('ACC-1 a visit without satellite fixes', () {
+    // Walks 60 m east, reaching the door (east 0) at second 48.
+    const door = 48;
+
+    void leaves(_Route route, int at) =>
+        _walk(at, 14, fromEast: 20).forEach(route.add);
+
+    test('is a stop when only Wi-Fi fixes arrive', () {
+      final route = _Route();
+      _walk(0, 9, fromEast: -60).forEach(route.add);
+      for (var i = 1; i <= 40; i += 1) {
+        final at = door + i * 60;
+        route.add(_fix(at,
+            east: i.isEven ? 24.0 : 18.0,
+            north: 12,
+            accuracy: 16,
+            gnss: false,
+            activity: still(at)));
+      }
+      leaves(route, door + 41 * 60);
+      expect(route.stops, hasLength(1));
+      final stop = route.stops.single;
+      expect(second(stop.startedAt), inInclusiveRange(door, door + 90));
+      expect(second(stop.endedAt!), greaterThan(door + 40 * 60));
+      expect((stop.longitude - _lon(0)).abs() * _metersPerDegree, lessThan(1),
+          reason: 'Wi-Fi fixes never move the centre');
+      expect(stop.latitude, closeTo(_lat(0), 1e-6));
+    });
+
+    test('is a stop when every indoor fix is too inaccurate to accept', () {
+      final route = _Route();
+      _walk(0, 9, fromEast: -60).forEach(route.add);
+      for (var i = 1; i <= 40; i += 1) {
+        final at = door + i * 60;
+        route.add(_fix(at,
+            east: 30,
+            north: 20,
+            accuracy: 45,
+            gnss: false,
+            activity: still(at)));
+      }
+      // The first good fix already carries the walking readings.
+      final leftAt = door + 41 * 60;
+      route.add(_fix(leftAt,
+          east: 60,
+          speed: 1.3,
+          speedAccuracy: 0.3,
+          readings: <ActivitySnapshot>[
+            walking(leftAt - 40),
+            walking(leftAt - 20),
+          ],
+          activity: walking(leftAt)));
+      expect(route.stops, hasLength(1));
+      expect(second(route.stops.single.startedAt),
+          inInclusiveRange(door, door + 90));
+      expect(second(route.stops.single.endedAt!), greaterThan(door + 2400));
+      expect(route.points.last.accepted, isTrue);
+    });
+
+    test('is a stop when the phone falls silent and the readings show it', () {
+      // The 16-minute stay of 2026-11-05: no fix until the phone is already
+      // in a vehicle again, 2 m from where it fell silent.
+      final route = _Route();
+      _walk(0, 9, fromEast: -60).forEach(route.add);
+      const back = door + 970;
+      route.add(_fix(back,
+          east: 2,
+          accuracy: 10,
+          gnss: false,
+          readings: <ActivitySnapshot>[
+            for (var at = door + 20; at < back - 60; at += 30) still(at),
+            driving(back - 50),
+            driving(back - 20),
+          ],
+          activity: driving(back)));
+      expect(route.stops, hasLength(1));
+      final stop = route.stops.single;
+      expect(second(stop.startedAt), inInclusiveRange(door, door + 30));
+      expect(second(stop.endedAt!), back - 50,
+          reason: 'it ended when the readings show the phone moving');
+      expect(route.steps.last.stayExplainsGap, isTrue);
+    });
+
+    test('is no stop where the phone fell silent while still riding', () {
+      final route = _Route();
+      for (var i = 0; i < 12; i += 1) {
+        route.add(_fix(i * 5,
+            east: i * 60.0,
+            speed: 12,
+            speedAccuracy: 0.4,
+            activity: driving(i * 5)));
+      }
+      // Silent from second 55; still for ten minutes, but two minutes on.
+      route.add(_fix(900,
+          east: 11 * 60.0 + 1900,
+          speed: 12,
+          speedAccuracy: 0.4,
+          readings: <ActivitySnapshot>[
+            for (var at = 180; at < 800; at += 30) still(at),
+            driving(810),
+            driving(840),
+          ],
+          activity: driving(900)));
+      expect(route.points.last.accepted, isTrue);
+      expect(route.stops, isEmpty,
+          reason: 'where it stood during the silence is not known');
+    });
+
+    test('needs the still evidence to last the stop minimum', () {
+      final route = _Route();
+      _walk(0, 9, fromEast: -60).forEach(route.add);
+      for (var i = 1; i <= 4; i += 1) {
+        final at = door + i * 60;
+        route.add(
+            _fix(at, east: 12, accuracy: 16, gnss: false, activity: still(at)));
+      }
+      leaves(route, door + 5 * 60 - 10);
+      expect(route.stops, isEmpty);
+    });
+
+    test('decides the same after a restart at any fix', () {
+      List<LocationSample> scenario() => <LocationSample>[
+            ..._walk(0, 9, fromEast: -60),
+            for (var i = 1; i <= 9; i += 1)
+              _fix(door + i * 60,
+                  east: 20,
+                  accuracy: i % 3 == 0 ? 45 : 16,
+                  gnss: false,
+                  activity: still(door + i * 60)),
+            ..._walk(door + 600, 14, fromEast: 20),
+          ];
+      final straight = _Route();
+      scenario().forEach(straight.add);
+      expect(straight.stops, hasLength(1));
+      for (final every in <int>[1, 4]) {
+        final restarted = _Route();
+        final fixes = scenario();
+        for (var i = 0; i < fixes.length; i += 1) {
+          if (i > 0 && i % every == 0) restarted.restart();
+          restarted.add(fixes[i]);
+        }
+        expect(
+          restarted.points.map((p) => '${p.accepted}/${p.rejectionReason}'),
+          straight.points.map((p) => '${p.accepted}/${p.rejectionReason}'),
+        );
+        expect(
+            restarted.stops.single.startedAt, straight.stops.single.startedAt);
+        expect(restarted.stops.single.endedAt, straight.stops.single.endedAt);
+      }
+    });
+  });
+
+  group('ACC-7 a stop the phone left during an outage', () {
+    _Route stopped() {
+      final route = _Route(segmentStartedAt: _t0);
+      for (var at = 0; at <= 1800; at += 60) {
+        route.add(_fix(at,
+            east: 0, speed: 0.05, speedAccuracy: 0.3, activity: still(at)));
+      }
+      expect(route.openStop, isNotNull);
+      return route;
+    }
+
+    test('ends at the first moving reading of the silence', () {
+      final route = stopped();
+      route.add(_fix(5400,
+          east: 15000,
+          speed: 14,
+          speedAccuracy: 0.4,
+          readings: <ActivitySnapshot>[
+            still(1860),
+            driving(2100),
+            driving(2130),
+            driving(4000),
+          ],
+          activity: driving(5400)));
+      expect(route.points.last.accepted, isTrue);
+      expect(route.steps.last.stayExplainsGap, isFalse);
+      expect(second(route.stops.single.endedAt!), 2100);
+    });
+
+    test('ends at its last held fix without any reading', () {
+      final route = stopped();
+      route.add(_fix(5400, east: 15000, speed: 14, speedAccuracy: 0.4));
+      expect(route.points.last.accepted, isTrue);
+      expect(second(route.stops.single.endedAt!), 1800);
+    });
+  });
+
+  group('ACC-3 an iPhone walk, where Core Motion reports only changes', () {
+    ActivitySnapshot motion(TrackingActivityType type, int at) => _reading(
+          type,
+          100,
+          _t0.add(Duration(seconds: at)),
+          source: 'ios_core_motion_activity',
+        );
+
+    /// Fixes every 6 s at 1.3 m/s with an imprecise Doppler speed, all
+    /// carrying the one walking reading from second 0.
+    List<LocationSample> walk(int from, int count, double fromEast) =>
+        <LocationSample>[
+          for (var i = 0; i < count; i += 1)
+            _fix(from + i * 6,
+                east: fromEast + i * 7.8,
+                north: i.isEven ? 1.5 : -1.5,
+                speed: 1.3,
+                speedAccuracy: 0.6,
+                activity: motion(TrackingActivityType.walking, 0)),
+        ];
+
+    test('keeps its fixes', () {
+      final route = _Route();
+      walk(0, 100, 0).forEach(route.add);
+      final accepted = route.points.where((point) => point.accepted).length;
+      expect(accepted, greaterThanOrEqualTo(95));
+    });
+
+    test('keeps them after a wait Core Motion did not report', () {
+      final route = _Route();
+      walk(0, 20, 0).forEach(route.add);
+      const east = 19 * 7.8;
+      for (var i = 1; i <= 5; i += 1) {
+        route.add(_fix(114 + i * 6,
+            east: east,
+            speed: 0,
+            speedAccuracy: 0.4,
+            activity: motion(TrackingActivityType.walking, 0)));
+      }
+      walk(150, 30, east + 7.8).forEach(route.add);
+      final after = route.points.sublist(25);
+      expect(after.where((point) => point.accepted).length,
+          greaterThanOrEqualTo(24));
+    });
+
+    test('a wait it does report still becomes a stop', () {
+      final route = _Route();
+      walk(0, 20, 0).forEach(route.add);
+      const east = 19 * 7.8;
+      for (var i = 1; i <= 22; i += 1) {
+        route.add(_fix(114 + i * 20,
+            east: east + (i.isEven ? 6 : -4),
+            speed: 0,
+            speedAccuracy: 0.4,
+            activity: motion(TrackingActivityType.stationary, 120)));
+      }
+      expect(route.stops, hasLength(1));
+    });
+  });
+
+  group('ACC-3 a walk without the activity permission', () {
+    /// Fixes every 10 s at 1.1 m/s, no readings at all.
+    List<LocationSample> walk(int from, int count, double fromEast) =>
+        <LocationSample>[
+          for (var i = 0; i < count; i += 1)
+            _fix(from + i * 10,
+                east: fromEast + i * 11,
+                north: i.isEven ? 1.5 : -1.5,
+                speed: 1.1,
+                speedAccuracy: 0.4),
+        ];
+
+    test('keeps its fixes when the speed is too imprecise to prove it', () {
+      final route = _Route();
+      walk(0, 60, 0).forEach(route.add);
+      expect(route.points.where((point) => point.accepted).length,
+          greaterThanOrEqualTo(58));
+      expect(route.stops, isEmpty);
+    });
+
+    test('still finds a stay on it, and only the stay', () {
+      final route = _Route();
+      walk(0, 20, 0).forEach(route.add);
+      const east = 19 * 11.0;
+      for (var i = 1; i <= 48; i += 1) {
+        route.add(_fix(190 + i * 10,
+            east: east + (i.isEven ? 2 : -2), speed: 0.1, speedAccuracy: 0.4));
+      }
+      walk(680, 30, east + 11).forEach(route.add);
+      final stop = route.stops.single;
+      expect(
+          stop.startedAt.difference(_t0).inSeconds, inInclusiveRange(180, 240));
+      expect(
+          stop.endedAt!.difference(_t0).inSeconds, inInclusiveRange(670, 770));
+      final after = route.points
+          .where((point) => point.capturedAt.isAfter(stop.endedAt!))
+          .toList();
+      expect(after.every((point) => point.accepted), isTrue);
+    });
+  });
+
+  group('ACC-4 fixes without accuracies for speed and height', () {
+    /// A fix as Android 5 to 7.1 reports it.
+    LocationSample old(int at,
+            {required double east,
+            required double speed,
+            ActivitySnapshot? activity}) =>
+        _fix(at,
+            east: east,
+            accuracy: 6,
+            speed: speed,
+            gnss: false,
+            activity: activity);
+
+    test('make a stop on an old phone', () {
+      final route = _Route();
+      for (var i = 0; i < 9; i += 1) {
+        route.add(old(i * 6,
+            east: -60 + i * 7.5, speed: 1.25, activity: walking(i * 6)));
+      }
+      for (var i = 1; i <= 24; i += 1) {
+        route.add(old(48 + i * 20, east: i.isEven ? 3 : -2, speed: 0));
+      }
+      expect(route.stops, hasLength(1));
+    });
+
+    test('let a motorbike leave a wait on an old phone', () {
+      final route = _Route();
+      for (var i = 0; i < 12; i += 1) {
+        route.add(
+            old(i * 5, east: i * 50.0, speed: 10, activity: driving(i * 5)));
+      }
+      for (var i = 1; i <= 4; i += 1) {
+        route.add(old(55 + i * 10,
+            east: 550, speed: 0, activity: still(55 + i * 10)));
+      }
+      for (var i = 1; i <= 20; i += 1) {
+        route.add(old(95 + i * 5,
+            east: 550 + i * 50.0, speed: 10, activity: driving(95 + i * 5)));
+      }
+      final first = route.points.skip(16).firstWhere((point) => point.accepted);
+      expect((first.longitude - _lon(550)) * _metersPerDegree,
+          lessThanOrEqualTo(201));
+    });
+
+    test('let a vehicle leave a wait on Wi-Fi and cell fixes alone', () {
+      final route = _Route(
+        config: const TrackingConfig(accuracy: TrackingAccuracy.low),
+      );
+      LocationSample network(int at, double east, ActivitySnapshot activity) =>
+          _fix(at, east: east, accuracy: 30, gnss: false, activity: activity);
+      for (var i = 0; i < 6; i += 1) {
+        route.add(network(i * 30, i * 300.0, driving(i * 30)));
+      }
+      for (var i = 1; i <= 14; i += 1) {
+        route.add(network(
+            150 + i * 30, 1500 + (i.isEven ? 15 : -10), still(150 + i * 30)));
+      }
+      expect(route.stops, hasLength(1));
+      for (var i = 1; i <= 10; i += 1) {
+        route.add(
+            network(570 + i * 30, 1500 + i * 300.0, driving(570 + i * 30)));
+      }
+      final first = route.points.skip(20).firstWhere((point) => point.accepted);
+      expect((first.longitude - _lon(1500)) * _metersPerDegree,
+          lessThanOrEqualTo(601));
+    });
   });
 
   test('a restart after any fix rebuilds the same decisions', () {

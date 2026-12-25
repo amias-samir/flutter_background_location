@@ -594,6 +594,12 @@ codes:
     commands:
       - startNewTrack
       - resumeCurrentTrack
+  - code: google_play_services_unavailable
+    owner: TrackingNativeException
+    recovery: retry
+    redaction: availability state only
+    commands:
+      - native capture
   - code: location_services_disabled
     owner: TrackingNativeException
     recovery: retry

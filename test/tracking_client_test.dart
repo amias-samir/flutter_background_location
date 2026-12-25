@@ -295,23 +295,25 @@ void main() {
     await client.dispose();
   });
 
-  test('mismatched native fixes are quarantined before acknowledgement',
+  test('a fix of another route is set aside under that route, never this one',
       () async {
     final harness = RepositoryHarness();
     await harness.initialize();
+    final foreign = await harness.createActiveTrack(trackId: 'foreign-track');
+    await harness.repository.pauseTrack(foreign, reason: 'later');
     final trackId = await harness.createActiveTrack(trackId: 'active-track');
-    final tracker = _FakeTracker()
-      ..running = true
-      ..nativeTrackId = trackId
-      ..pending.add(
-        LocationSample(
+    LocationSample fix(String eventId, String sourceTrackId) => LocationSample(
           latitude: 27.71,
           longitude: 85.31,
           capturedAt: harness.now.add(const Duration(seconds: 10)),
-          eventId: 'foreign-event',
-          trackId: 'foreign-native-track',
-        ),
-      );
+          eventId: eventId,
+          trackId: sourceTrackId,
+        );
+    final tracker = _FakeTracker()
+      ..running = true
+      ..nativeTrackId = trackId
+      ..pending.add(fix('foreign-event', foreign))
+      ..pending.add(fix('erased-event', 'erased-track'));
     final client = TrackingClient(
       trackerAdapter: tracker,
       repository: harness.repository,
@@ -322,18 +324,17 @@ void main() {
     await client.initialize();
 
     await _waitUntil(
-        () async => tracker.acknowledged.contains('foreign-event'));
-    final bundle = await harness.repository.loadTrackBundle(trackId);
-    final points = bundle.segments.expand((segment) => segment.points).toList();
-    expect(points, hasLength(1));
-    expect(points.single.accepted, isFalse);
-    expect(
-      points.single.qualityFlags,
-      TrackPointQualityFlag.nativeTrackMismatch,
+      () async => tracker.acknowledged.toSet().containsAll(
+        <String>{'foreign-event', 'erased-event'},
+      ),
     );
-    expect(points.single.rejectionReason, 'native_track_mismatch');
+    for (final id in <String>[trackId, foreign]) {
+      final bundle = await harness.repository.loadTrackBundle(id);
+      expect(bundle.segments.expand((segment) => segment.points), isEmpty);
+    }
 
     await client.completeTrack(trackId: trackId);
+    await client.completeTrack(trackId: foreign);
     await client.dispose();
   });
 

@@ -65,7 +65,7 @@ builds add diagnostic views such as gap markers and route views).</sub>
 
 | Platform | Minimum | Native implementation |
 |---|---:|---|
-| Flutter | 3.22 (Dart 3.4) | |
+| Flutter | 3.47 (Dart 3.13) | |
 | Android | API 21 | Fused Location Provider, Activity Recognition, foreground service |
 | iOS | 13.0 | Core Location and Core Motion |
 
@@ -76,7 +76,7 @@ CocoaPods and Swift Package Manager.
 
 ```yaml
 dependencies:
-  flutter_background_location_tracker: ^1.0.0
+  flutter_background_location_tracker: ^2.0.0
 ```
 
 ```dart
@@ -126,9 +126,9 @@ Tracking needs **Always** and **Precise Location**. The user grants When In
 Use first, then **Change to Always Allow**. Without Motion & Fitness access
 the route stays on the moving profile and steps are not counted.
 
-Neither platform lets an app grant background access itself. Drive the flow
-with `checkReadiness()` and `requestNextPermission()`, one step per user tap.
-The full manifest, the permission sequence per Android version, Play and App
+Neither platform lets an app grant background access itself.
+`prepareToRecord()` asks for each permission in the order the platform needs,
+from one tap, and tells you when only Settings can help. The full manifest, the permission sequence per Android version, Play and App
 Store notes, and iOS termination recovery are in
 [Platform setup](https://github.com/amias-samir/flutter_background_location/blob/main/doc/platform_setup.md).
 
@@ -156,15 +156,22 @@ final tracking = await TrackingClient.openWithTrips(
 tracking.sessionStream.listen((session) {
   final actions = session.allowedActions;
   // Show Start / Pause / Resume / Complete from
-  // actions.canStartNew, canPause, canResume, canComplete.
+  // actions.canStartNew, canPause, canResume, canComplete,
+  // and a "Set up" button while actions.needsSetup.
 });
 
-// From the Start button:
+// From the Start or the "Set up" button:
 Future<String?> start() async {
-  final readiness = await tracking.checkReadiness();
+  final readiness = await tracking.prepareToRecord(
+    // Your own dialog: why the app needs the location in the background.
+    // Both stores require it before that permission is requested.
+    explainBackground: () => showBackgroundLocationDialog(context),
+  );
   if (!readiness.canStart) {
-    // Explain readiness.nextAction, then on the user's next tap:
-    await tracking.requestNextPermission(); // or openSettings(...)
+    if (readiness.needsSettings) {
+      // Say what is missing, then on the user's tap:
+      await tracking.openSetupSettings();
+    }
     return null;
   }
   final result = await tracking.startTrip(
@@ -194,7 +201,8 @@ the same Track controls without Trips: `startNewTrack`, `pauseTrack`,
 |---|---|
 | `TrackingClient.open()` / `openWithTrips()` | Initialize and restore one owner-scoped controller |
 | `TrackingSessionSnapshot.allowedActions` | Which lifecycle buttons to enable |
-| `checkReadiness()` / `requestNextPermission()` / `openSettings()` | Staged, user-driven permission setup |
+| `prepareToRecord()` / `openSetupSettings()` | Permission setup from one tap |
+| `checkReadiness()` / `requestNextPermission()` / `openSettings()` | The single steps, for your own setup screen |
 | `TrackingConfig` | Accuracy preset, capture intent, sampling and stop settings |
 | `listTrackPage()` / `listTripPage()` | Paged, owner-scoped route history |
 | `loadTrackBundle()` / `loadTripBundle()` | Points, segments, stops, gaps and summary of one route |
@@ -267,8 +275,8 @@ final result = await tracking.exportTrip(
 
 Export files are plaintext; delete them after sharing (`deleteExport()` removes
 a Track export).
-The bounded V2 exporter, derived (cleaned) geometry, abort, delete and erase
-are covered in [Export](https://github.com/amias-samir/flutter_background_location/blob/main/doc/export.md).
+The opened controller also has the bounded V2 exporter, cleaned geometry, abort
+and erase; see [Export](https://github.com/amias-samir/flutter_background_location/blob/main/doc/export.md).
 
 ## Configuration
 
@@ -317,6 +325,9 @@ mock-location interpretation:
 
 A route is never silently marked complete after an interruption.
 
+**Stop** in the Android notification completes a single route. During a
+multi-day Trip it ends the day, and the Trip stays open.
+
 ## Storage, security, and privacy
 
 - SQLite is the source of truth. Native fixes are removed from the journal only
@@ -325,6 +336,9 @@ A route is never silently marked complete after an interruption.
   journal, so it is neither replayed forever nor lost.
 - The default database is not encrypted. Inject your own `TrackRepository` if
   your threat model needs encryption.
+- Routes stay out of the phone's own backup (Google and iCloud) unless you set
+  `TrackingConfiguration.includeRoutesInBackup`. A lost or replaced phone then
+  loses the routes that were not uploaded or exported.
 - Diagnostics and support reports never contain coordinates, route or owner
   IDs, file names or command tokens.
 - `notDetected` mock evidence is a signal, not proof that a fix is genuine.
@@ -356,14 +370,15 @@ is a complete Material app built on `openWithTrips()`:
 
 - A single home screen shows the current session and the tracking preferences
   (pickers). Its bottom bar offers only the actions the lifecycle allows now:
-  Start, Pause, Resume, End day and Complete Trip.
-- Staged permission recovery, a setup doctor and owner-conflict recovery.
+  Start, Pause, Resume, End day, Start day N and Complete Trip.
+- One tap on Start leads from a fresh install to recording. A setup card shows
+  what is missing, and a live line tells whether positions are arriving.
 - A History screen with a card per Trip (distance, moving and stopped time,
   steps). Tap a card for its map; GeoJSON, KML and GPX export are in the card
   menu.
 - A full-screen MapLibre map with a draggable sheet: figures, legend and the
-  stop list (tap a stop to fly to it), plus a fit-route button. Debug builds
-  add gap markers, route views and a continuity toggle.
+  stop list (tap a stop to see it on the map), plus a fit-route button. Debug
+  builds add gap markers, route views and a continuity toggle.
 
 ```shell
 cd example && flutter run

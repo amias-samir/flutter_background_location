@@ -126,6 +126,9 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
   }
 
   private enum PersistenceKey {
+    /// Present once any state was written; tells an empty state from an
+    /// unreadable one.
+    static let stateMarker = "flutter_background_location.state_marker"
     static let lifecycle = "flutter_background_location.lifecycle"
     static let trackId = "flutter_background_location.track_id"
     static let configuration = "flutter_background_location.configuration"
@@ -141,6 +144,8 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     static let lastProbeRequestedAt = "flutter_background_location.last_probe_requested_at"
     static let lastProbeCompletedAt = "flutter_background_location.last_probe_completed_at"
     static let lastProbeOutcome = "flutter_background_location.last_probe_outcome"
+    /// iOS asks for Always once; from then on only Settings can grant it.
+    static let alwaysPromptUsed = "flutter_background_location.always_prompt_used"
     static let stepFinal = "flutter_background_location.step_final"
     static let stepCheckpoint = "flutter_background_location.step_checkpoint"
   }
@@ -277,6 +282,8 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
 
   var nativeCommandTrackId: String? { trackId }
   var nativeCommandLifecycleIsIdle: Bool { lifecycle == .idle }
+  /// `failed` always means capture has stopped (see `failLocationJournal`).
+  var nativeCommandLifecycleIsFailed: Bool { lifecycle == .failed }
   var nativeSessionControlToken: String? {
     userDefaults.string(forKey: PersistenceKey.sessionControlToken)
   }
@@ -285,6 +292,12 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
   }
   var nativeLastCommandId: String? {
     userDefaults.string(forKey: PersistenceKey.lastCommandId)
+  }
+
+  /// Puts the service in a session state without capturing, for tests.
+  func setSessionForTesting(lifecycle: String, trackId: String?) {
+    self.lifecycle = TrackingLifecycle(rawValue: lifecycle) ?? .idle
+    self.trackId = trackId
   }
 
   func claimNativeSessionControl(_ token: String) throws {
@@ -318,13 +331,15 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
 
   init(
     userDefaults: UserDefaults = .standard,
-    locationJournal: NativeLocationJournal = NativeLocationJournal()
+    locationJournal: NativeLocationJournal = NativeLocationJournal(),
+    protectedDataAvailable: @escaping () -> Bool = BackgroundLocationService.protectedDataAvailable
   ) {
     self.userDefaults = userDefaults
+    self.protectedDataAvailable = protectedDataAvailable
     locationJournalQueue = NativeLocationJournalQueue(journal: locationJournal)
     super.init()
     locationManager.delegate = self
-    if Self.protectedDataAvailable() {
+    if persistedStateReadable() {
       restorePersistedState()
       persistedStateRestored = true
     } else {
@@ -346,11 +361,34 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
   private var protectedDataObserver: NSObjectProtocol?
   private var initializeRequested = false
 
-  private static func protectedDataAvailable() -> Bool {
+  private let protectedDataAvailable: () -> Bool
+
+  /// Whether the persisted state can be read now. `isProtectedDataAvailable`
+  /// is false whenever the phone is locked, but UserDefaults stays readable
+  /// from the first unlock after a boot on; waiting for the next unlock lost
+  /// every route iOS relaunched the app for in a pocket. Any value of ours
+  /// proves that it is readable: the marker is written with the state and
+  /// never removed.
+  private func persistedStateReadable() -> Bool {
+    if protectedDataAvailable() { return true }
+    return [
+      PersistenceKey.stateMarker, PersistenceKey.lifecycle, PersistenceKey.sessionControlToken,
+    ].contains { userDefaults.object(forKey: $0) != nil }
+  }
+
+  static func protectedDataAvailable() -> Bool {
     // UIApplication may only be read on the main thread; elsewhere keep the
     // previous behavior and restore immediately.
     guard Thread.isMainThread else { return true }
     return UIApplication.shared.isProtectedDataAvailable
+  }
+
+  /// Restores the state left unread at launch as soon as it can be read, or
+  /// at once for a [command]: Dart only sends one with its own database open,
+  /// which has the same protection, so an absent state is really empty.
+  private func restoreStateIfPending(forCommand command: Bool = false) {
+    guard !persistedStateRestored, command || persistedStateReadable() else { return }
+    restoreAfterFirstUnlock()
   }
 
   private func restoreAfterFirstUnlock() {
@@ -378,6 +416,7 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
   }
 
   func initialize(completion: @escaping (Result<[String: Any], Error>) -> Void) {
+    restoreStateIfPending()
     initializeRequested = true
     locationJournalQueue.prepare { [weak self] result in
       guard let self else { return }
@@ -410,6 +449,8 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     switch currentAuthorizationStatus() {
     case .notDetermined:
       try requireUsageDescription("NSLocationWhenInUseUsageDescription")
+      // Undetermined again, for example after "Allow Once": iOS will ask.
+      userDefaults.removeObject(forKey: PersistenceKey.alwaysPromptUsed)
       pendingPermissionResult = completion
       pendingPermissionWantsMotion = motion
       locationManager.requestWhenInUseAuthorization()
@@ -417,6 +458,7 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
       try requireUsageDescription("NSLocationAlwaysAndWhenInUseUsageDescription")
       pendingPermissionResult = completion
       pendingPermissionWantsMotion = motion
+      watchAlwaysPrompt()
       locationManager.requestAlwaysAuthorization()
     case .denied, .restricted:
       completion(permissionMap())
@@ -425,6 +467,51 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
         requestMotionAuthorizationIfPossible()
       }
       completion(permissionMap())
+    }
+  }
+
+  private var permissionPromptObservers: [NSObjectProtocol] = []
+  private var permissionPromptShown = false
+  private var permissionRequestNumber = 0
+  /// How long the Always prompt may take to appear.
+  static let alwaysPromptGrace: TimeInterval = 2
+  /// Lets the authorization callback, if there is one, answer first.
+  private static let promptClosedDelay: TimeInterval = 0.5
+
+  /// Answers an Always request iOS leaves unanswered. It calls the delegate
+  /// back only when the authorization changes: "Keep Only While Using"
+  /// changes nothing, and a second request shows nothing at all.
+  private func watchAlwaysPrompt() {
+    permissionRequestNumber += 1
+    let request = permissionRequestNumber
+    permissionPromptShown = false
+    let center = NotificationCenter.default
+    permissionPromptObservers = [
+      center.addObserver(
+        forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
+      ) { [weak self] _ in self?.permissionPromptShown = true },
+      center.addObserver(
+        forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+      ) { [weak self] _ in
+        guard let self, self.permissionPromptShown else { return }
+        self.finishAlwaysRequest(request, after: Self.promptClosedDelay)
+      },
+    ]
+    DispatchQueue.main.asyncAfter(deadline: .now() + Self.alwaysPromptGrace) { [weak self] in
+      guard let self, !self.permissionPromptShown else { return }
+      self.finishAlwaysRequest(request, after: 0)
+    }
+  }
+
+  private func finishAlwaysRequest(_ request: Int, after delay: TimeInterval) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+      guard let self, request == self.permissionRequestNumber,
+        self.pendingPermissionResult != nil
+      else { return }
+      if self.currentAuthorizationStatus() == .authorizedWhenInUse {
+        self.userDefaults.set(true, forKey: PersistenceKey.alwaysPromptUsed)
+      }
+      self.finishPermissionRequestIfNeeded()
     }
   }
 
@@ -441,7 +528,9 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
       !serviceEnabled || authorization == .denied
       || authorization == .restricted || (authorized && !preciseLocation)
     let canRequestBackground =
-      (authorization == .notDetermined || authorization == .authorizedWhenInUse)
+      (authorization == .notDetermined
+        || (authorization == .authorizedWhenInUse
+          && !userDefaults.bool(forKey: PersistenceKey.alwaysPromptUsed)))
       && hasUsageDescription("NSLocationAlwaysAndWhenInUseUsageDescription")
 
     var permissions: [String: Any] = [
@@ -460,6 +549,8 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
       "notificationGranted": notificationsGranted,
       "canRequestBackground": canRequestBackground,
       "requiresSettings": requiresSettings,
+      // iOS asks about Motion & Fitness once.
+      "activityRequiresSettings": motionStatus == .denied || motionStatus == .restricted,
     ]
     if let message = permissionMessage(
       authorization: authorization,
@@ -505,6 +596,7 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     configuration: TrackingConfiguration,
     completion: @escaping (Result<[String: Any], Error>) -> Void
   ) {
+    restoreStateIfPending(forCommand: true)
     guard lifecycle != .tracking && lifecycle != .starting else {
       completion(.failure(BackgroundLocationServiceError.alreadyTracking))
       return
@@ -985,19 +1077,25 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     return serviceError
   }
 
+  private func newTurnSampler(for profile: TrackingProfile) -> TurnCaptureSampler? {
+    guard profile == .moving,
+      configuration.samplesUnfilteredMovingStream || configuration.turnCaptureDegrees > 0
+    else {
+      return nil
+    }
+    return TurnCaptureSampler(
+      intervalMs: configuration.movingIntervalMs,
+      turnDegrees: configuration.turnCaptureDegrees,
+      minimumDistanceMeters: configuration.movingDistanceFilterMeters
+    )
+  }
+
   private func configureLocationManager(for profile: TrackingProfile) {
     let useStationaryProfile = profile == .stationary
     // Sampling policy 2 takes every fix the moving profile delivers and
     // records one per interval or a turn, whatever the distance moved.
     let unfilteredMoving = profile == .moving && configuration.samplesUnfilteredMovingStream
-    turnSampler =
-      profile == .moving && (unfilteredMoving || configuration.turnCaptureDegrees > 0)
-      ? TurnCaptureSampler(
-        intervalMs: configuration.movingIntervalMs,
-        turnDegrees: configuration.turnCaptureDegrees,
-        minimumDistanceMeters: configuration.movingDistanceFilterMeters
-      )
-      : nil
+    turnSampler = newTurnSampler(for: profile)
     // Reconfiguring never emits an extra fix: turns are measured from the
     // last emitted one.
     if let last = lastEmittedLocation { turnSampler?.record(Self.turnFix(last)) }
@@ -2066,6 +2164,7 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
   private func persistState() {
     // Until the persisted state is read, writing would replace it.
     guard persistedStateRestored else { return }
+    userDefaults.set(true, forKey: PersistenceKey.stateMarker)
     userDefaults.set(lifecycle.rawValue, forKey: PersistenceKey.lifecycle)
     userDefaults.set(trackId, forKey: PersistenceKey.trackId)
     userDefaults.set(configuration.dictionary, forKey: PersistenceKey.configuration)
@@ -2275,8 +2374,27 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
       completeStationaryExitProbe(outcome: "succeeded")
     }
     let inVehicle = isInVehicleOrOnBicycle
+    if let previous = lastEmittedLocation,
+      FixCaptureTime.clockMovedBack(previousFixAt: previous.timestamp, now: now)
+    {
+      // Compared with fixes of the old clock, every new one would be out of
+      // order until the clock caught up.
+      lastEmittedLocation = nil
+      lastReliableLocation = nil
+      turnSampler = newTurnSampler(for: profile)
+      resetStationaryPolicy()
+    }
     var events: [(event: [String: Any], generation: Int64)] = []
     for location in locations {
+      if !replayingRelaunchFixes,
+        FixCaptureTime.predatesCapture(
+          fixAt: location.timestamp,
+          captureStartedAt: captureGeneration.startedAt,
+          now: now
+        )
+      {
+        continue
+      }
       let generation = sessionGeneration
       let fixKey = providerFixKey(location)
       guard rememberProviderFix(fixKey) else { continue }
@@ -2410,7 +2528,12 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
       return
     }
     pendingPermissionResult = nil
+    permissionPromptObservers.forEach(NotificationCenter.default.removeObserver)
+    permissionPromptObservers = []
     let authorization = currentAuthorizationStatus()
+    if authorization == .authorizedAlways {
+      userDefaults.removeObject(forKey: PersistenceKey.alwaysPromptUsed)
+    }
     if pendingPermissionWantsMotion
       && (authorization == .authorizedAlways || authorization == .authorizedWhenInUse)
     {

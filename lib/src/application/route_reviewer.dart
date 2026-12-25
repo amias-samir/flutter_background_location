@@ -61,8 +61,15 @@ final class RouteReviewer {
         point.configurationEpochId == null
             ? null
             : epochs[point.configurationEpochId];
-    TrackingConfig configOf(TrackPoint point) =>
-        epochOf(point)?.resolvedConfig ?? fallbackConfig;
+    final configs = <String?, TrackingConfig>{};
+    TrackingConfig configOf(TrackPoint point) {
+      final epoch = epochOf(point);
+      return configs.putIfAbsent(
+        epoch?.id,
+        () =>
+            _underCurrentMotionPolicy(epoch?.resolvedConfig ?? fallbackConfig),
+      );
+    }
 
     void closeOpenStop() {
       final open = openStop;
@@ -138,7 +145,7 @@ final class RouteReviewer {
                 radiusMeters: change.radiusMeters,
                 startedAt: change.startedAt,
                 lastSeenAt: change.lastSeenAt,
-                endedAt: point.capturedAt,
+                endedAt: change.endedAt ?? point.capturedAt,
                 evidenceCount: change.evidenceCount,
                 qualityPolicyVersion: change.qualityPolicyVersion,
                 firstSequence: change.firstSequence,
@@ -168,7 +175,11 @@ final class RouteReviewer {
         final open = openStop;
         if (open != null) {
           stops[stops.length - 1] = change.departure
-              ? _withEnd(open, point.capturedAt, departurePointId: point.id)
+              ? _withEnd(
+                  open,
+                  change.endedAt ?? point.capturedAt,
+                  departurePointId: point.id,
+                )
               : _withEnd(open, open.lastSeenAt);
           openStop = null;
         }
@@ -189,6 +200,8 @@ final class RouteReviewer {
           fallbackLifecycle: TrackerLifecycle.tracking,
           fallbackSamplingProfile: SamplingProfile.moving,
           stayExplainsGap: step.stayExplainsGap,
+          clockMovedBack: step.clockMovedBack,
+          impossibleJump: step.impossibleJump,
         );
         final before = lastAcceptedInSegment ?? lastAccepted;
         if (gap != null && before != null) {
@@ -290,6 +303,19 @@ final class RouteReviewer {
       stepGenerations: _stepGenerations(ordered, fallbackConfig, configOf),
     );
   }
+
+  /// [config] with the current motion policy.
+  ///
+  /// Quality policy 5 finds stays only with motion policy 2. A route recorded
+  /// by 1.0.0 has version 1, under which a review found no stop at all.
+  /// Explicit capture intents keep version 1 either way.
+  static TrackingConfig _underCurrentMotionPolicy(TrackingConfig config) =>
+      config.motionPolicyVersion >= TrackingPolicyVersions.motionPolicy
+          ? config
+          : TrackingConfig.fromMap(<String, Object?>{
+              ...config.toMap(),
+              'motionPolicyVersion': TrackingPolicyVersions.motionPolicy,
+            });
 
   /// Step rule 1 for each capture generation of [points]: the count stalled
   /// when walking evidence lasted [stepStallEvidence], starting at least

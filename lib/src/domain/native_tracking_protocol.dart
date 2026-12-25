@@ -130,4 +130,8 @@ abstract final class NativeTrackingCapabilities {
   /// keeps no step-counter diagnostics and replaces raw platform error text
   /// with fixed messages.
   static const recordingDetailMode = 'recording_detail_mode';
+
+  /// Native code can keep the route database out of the phone's backup
+  /// (`prepareRouteDatabase`, `applyRouteDatabaseBackup`).
+  static const routeBackupControl = 'route_backup_control';
 }
