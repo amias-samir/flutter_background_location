@@ -6,10 +6,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
 
 import 'history_page.dart';
+import 'messages.dart';
 import 'recorded_tracks_section.dart';
 import 'recorded_trips_section.dart';
 import 'route_map_page.dart';
 import 'route_totals.dart';
+import 'setup_card.dart';
 import 'tracking_controls.dart';
 import 'tracking_dialogs.dart';
 
@@ -52,15 +54,15 @@ class TrackingExampleApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Soft ink on a soft grey background: dark slate text and mid-grey
-    // labels, white cards with a hairline border, no shadows.
+    // Soft ink on a soft grey background: dark slate text and grey labels, white cards with a hairline border, no shadows.
     final colors =
         ColorScheme.fromSeed(
           seedColor: const Color(0xFF00796B),
           brightness: Brightness.light,
         ).copyWith(
           onSurface: const Color(0xFF3C4347),
-          onSurfaceVariant: const Color(0xFF737A7F),
+          // At least 4.5:1 on both backgrounds (WCAG AA), for sunlight.
+          onSurfaceVariant: const Color(0xFF5A6166),
           surfaceContainerLow: Colors.white,
           surfaceContainerLowest: const Color(0xFFF4F6F5),
         );
@@ -147,6 +149,12 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
       <StreamSubscription<Object?>>[];
   TrackingController? _tracking;
   TrackingSessionSnapshot? _session;
+
+  /// Why the controller could not be opened; null once it is.
+  Object? _openError;
+
+  /// The newest Trip whose last day has ended and that is not completed.
+  Trip? _openTrip;
   TrackRecordRetentionPolicy _retention = TrackRecordRetentionPolicy.keepAll;
   TrackingAccuracy _accuracy = TrackingAccuracy.high;
   RouteCaptureIntent _captureIntent = RouteCaptureIntent.adaptive;
@@ -173,10 +181,17 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
   }
 
   Future<void> _openController() async {
+    if (_openError != null) {
+      setState(() {
+        _openError = null;
+        _busy = true;
+      });
+    }
     await _cancelSubscriptions();
-    final previous = _tracking;
-    if (previous != null) await previous.dispose();
     try {
+      final previous = _tracking;
+      _tracking = null;
+      if (previous != null) await previous.dispose();
       final controller =
           await (widget.controllerFactory?.call(_owner, _retention) ??
               TrackingClient.openWithTrips(
@@ -205,7 +220,12 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
       await _refreshHistory();
       if (mounted) setState(() => _busy = false);
     } on Object catch (error) {
-      _showError(error);
+      if (!mounted) return;
+      setState(() {
+        _openError = _tracking == null ? error : null;
+        _busy = false;
+      });
+      if (_tracking != null) _showError(error);
     }
   }
 
@@ -221,12 +241,6 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
     setState(() => _busy = true);
     try {
       await command();
-    } on TrackingException catch (error) {
-      _showError('${error.code}: ${error.message}');
-      return;
-    } on TrackingPermissionException catch (error) {
-      _showError(error);
-      return;
     } on Object catch (error) {
       _showError(error);
       return;
@@ -237,7 +251,10 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
   void _showError(Object error) {
     if (!mounted) return;
     setState(() => _busy = false);
-    _showMessage(error.toString(), error: true);
+    _showMessage(
+      friendlyMessage(error, showCode: _recordsDiagnostics),
+      error: true,
+    );
   }
 
   /// Shows [message] in a snack bar; [copyable] text, such as an export
@@ -325,8 +342,16 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
         ),
       ),
     );
+    final open = await tripTracking.listTripPage(
+      const TripQuery(
+        owner: _owner,
+        limit: 1,
+        statuses: <TripStatus>{TripStatus.suspended},
+      ),
+    );
     if (!mounted) return;
     setState(() {
+      _openTrip = open.items.firstOrNull;
       _history.value = _history.value.copyWith(
         tripMode: true,
         trips: append
@@ -346,66 +371,45 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
       ? _refreshTrips(append: append)
       : _refreshTracks(append: append);
 
+  /// Asks for whatever recording still needs, in one go; true when a route
+  /// can start. The setup card names what is still missing after a refusal.
   Future<bool> _ensureReady() async {
     final tracking = _tracking!;
-    final readiness = await tracking.checkReadiness();
+    final readiness = await tracking.prepareToRecord(
+      explainBackground: _explainBackground,
+    );
     if (readiness.canStart) return true;
-    switch (readiness.nextAction) {
-      case TrackingReadinessAction.explainBackgroundLocation:
-        if (!mounted) return false;
-        final accepted =
-            await showDialog<bool>(
-              context: context,
-              builder: (context) => AlertDialog(
-                title: const Text('Allow background location'),
-                content: const Text(
-                  'Always location access is required so an active route can '
-                  'continue while the screen is locked or another app is open.',
-                ),
-                actions: <Widget>[
-                  TextButton(
-                    onPressed: () => Navigator.pop(context, false),
-                    child: const Text('Not now'),
-                  ),
-                  FilledButton(
-                    onPressed: () => Navigator.pop(context, true),
-                    child: const Text('Continue'),
-                  ),
-                ],
-              ),
-            ) ??
-            false;
-        if (accepted) {
-          await tracking.acknowledgeReadinessEducation(
-            readiness.issues.first.code,
-          );
-          _showMessage('Tap Start again to request Always access.');
-        }
-        return false;
-      case TrackingReadinessAction.requestForegroundLocation:
-      case TrackingReadinessAction.requestBackgroundLocation:
-      case TrackingReadinessAction.requestNotification:
-      case TrackingReadinessAction.requestActivityRecognition:
-        return (await tracking.requestNextPermission()).canStart;
-      case TrackingReadinessAction.enableLocationServices:
-        await tracking.openSettings(
-          TrackingSettingsDestination.locationServices,
-        );
-        return false;
-      case TrackingReadinessAction.enablePreciseLocation:
-      case TrackingReadinessAction.openAppSettings:
-        await tracking.openSettings(TrackingSettingsDestination.application);
-        return false;
-      case TrackingReadinessAction.none:
-        return true;
-      case TrackingReadinessAction.unsupported:
-      case TrackingReadinessAction.unknown:
-        throw const TrackingNotReadyException(
-          code: 'tracking_not_ready',
-          message: 'This device cannot satisfy the tracking prerequisites.',
-        );
-    }
+    final step = SetupStep.of(readiness);
+    if (!mounted || step == null || !readiness.needsSettings) return false;
+    final open = await confirmAction(
+      context,
+      icon: step.icon,
+      title: step.title,
+      message: step.reason,
+      action: 'Open settings',
+      cancel: 'Not now',
+    );
+    if (open) await tracking.openSetupSettings();
+    return false;
   }
+
+  /// Both stores require this explanation before the background permission.
+  Future<bool> _explainBackground() async =>
+      mounted &&
+      await confirmAction(
+        context,
+        icon: Icons.my_location_rounded,
+        title: 'Allow background location',
+        message:
+            'This app records your location while a route is active, also when '
+            'the screen is locked or another app is open. Choose '
+            '"${Theme.of(context).platform == TargetPlatform.iOS ? 'Always' : 'Allow all the time'}" '
+            'in the next step. Nothing is recorded while no route is active.',
+        action: 'Continue',
+        cancel: 'Not now',
+      );
+
+  Future<void> _setUp() => _run(_ensureReady);
 
   Future<void> _start() => _run(() async {
     if (!await _ensureReady() || !mounted) return;
@@ -456,48 +460,49 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
     return findOpenTrip(tracking as MultiDayTripController, _owner, trackId);
   }
 
-  Future<void> _endDay() => _run(() async {
+  Future<void> _endDay() async {
     final tracking = _tracking;
     if (tracking is! MultiDayTripController) return;
-    await (tracking as MultiDayTripController).endCurrentDay(
-      reason: 'overnight',
+    final trip = await _currentTrip();
+    if (trip == null || !mounted) return;
+    final day = trip.legCount;
+    final confirmed = await confirmAction(
+      context,
+      icon: Icons.bedtime_outlined,
+      title: 'End day $day?',
+      message:
+          'Recording stops and day $day is closed. The Trip stays open: start '
+          'day ${day + 1} when you go on, or complete the Trip. For a short '
+          'break, use Pause.',
+      action: 'End day $day',
     );
-    await _refreshHistory();
-  });
+    if (!confirmed) return;
+    await _run(() async {
+      await (tracking as MultiDayTripController).endCurrentDay(
+        reason: 'overnight',
+      );
+      await _refreshHistory();
+    });
+  }
 
   Future<void> _complete() async {
     final tracking = _tracking;
     if (tracking is MultiDayTripController) {
-      final tripTracking = tracking as MultiDayTripController;
-      final trip = await _currentTrip();
+      final trip = _waitingTrip ?? await _currentTrip();
       if (trip == null || !mounted) return;
-      final confirmed =
-          await showDialog<bool>(
-            context: context,
-            builder: (context) => AlertDialog(
-              icon: const Icon(Icons.flag_rounded),
-              title: const Text('Complete the whole Trip?'),
-              content: const Text(
-                'This closes the current day and marks the multi-day Trip as '
-                'finished. You can deliberately continue it later, but the '
-                'app will ask for confirmation.',
-              ),
-              actions: <Widget>[
-                TextButton(
-                  onPressed: () => Navigator.pop(context, false),
-                  child: const Text('Cancel'),
-                ),
-                FilledButton(
-                  onPressed: () => Navigator.pop(context, true),
-                  child: const Text('Complete Trip'),
-                ),
-              ],
-            ),
-          ) ??
-          false;
+      final confirmed = await confirmAction(
+        context,
+        icon: Icons.flag_rounded,
+        title: 'Complete the whole Trip?',
+        message:
+            '${_waitingTrip == null ? 'Recording stops and the' : 'The'} Trip '
+            'is marked as finished. You can still continue it later from the '
+            'history.',
+        action: 'Complete Trip',
+      );
       if (!confirmed) return;
       return _run(() async {
-        await tripTracking.completeTrip(
+        await (tracking as MultiDayTripController).completeTrip(
           trip.id,
           reason: 'example_trip_completed',
         );
@@ -510,35 +515,21 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
     });
   }
 
+  /// The open Trip to continue or complete; null while a route is open.
+  Trip? get _waitingTrip => _session?.currentTrack == null ? _openTrip : null;
+
   Future<void> _resolveOwnerConflict() async {
     final token = _session?.blockerRecoveryToken;
     if (token == null) return;
-    final confirmed =
-        await showDialog<bool>(
-          context: context,
-          builder: (context) => AlertDialog(
-            icon: const Icon(Icons.manage_accounts_outlined),
-            title: const Text('Pause another owner’s route?'),
-            content: const Text(
-              'A route started for a different owner is still collecting '
-              'locations on this device. Continuing will stop its local '
-              'background capture and preserve the route as paused. No '
-              'recorded points will be deleted.',
-            ),
-            actions: <Widget>[
-              TextButton(
-                onPressed: () => Navigator.pop(context, false),
-                child: const Text('Cancel'),
-              ),
-              FilledButton.icon(
-                onPressed: () => Navigator.pop(context, true),
-                icon: const Icon(Icons.pause_rounded),
-                label: const Text('Pause route'),
-              ),
-            ],
-          ),
-        ) ??
-        false;
+    final confirmed = await confirmAction(
+      context,
+      icon: Icons.manage_accounts_outlined,
+      title: 'Pause another owner’s route?',
+      message:
+          'A route started for a different account is still recording on this '
+          'phone. It is paused and kept; no recorded points are deleted.',
+      action: 'Pause route',
+    );
     if (!confirmed) return;
     await _run(() async {
       await _tracking!.resolveOwnerConflict(
@@ -575,27 +566,16 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
   }
 
   Future<void> _deleteTrack(Track track) async {
-    final confirmed =
-        await showDialog<bool>(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: const Text('Delete recorded route?'),
-            content: const Text(
-              'This removes its segments and points from the local database.',
-            ),
-            actions: <Widget>[
-              TextButton(
-                onPressed: () => Navigator.pop(context, false),
-                child: const Text('Cancel'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(context, true),
-                child: const Text('Delete'),
-              ),
-            ],
-          ),
-        ) ??
-        false;
+    final confirmed = await confirmAction(
+      context,
+      icon: Icons.delete_forever_outlined,
+      title: 'Delete recorded route?',
+      message:
+          '"${track.routeId ?? 'This route'}" is removed from this phone for '
+          'good. Exported files stay.',
+      action: 'Delete',
+      destructive: true,
+    );
     if (!confirmed) return;
     await _run(() async {
       await _tracking!.deleteTrack(track.id);
@@ -606,6 +586,8 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
   Future<void> _exportTrip(String tripId, TrackExportFormat format) async {
     final index = _trips.indexWhere((item) => item.trip.id == tripId);
     final routeName = index < 0 ? tripId : _trips[index].trip.routeId ?? tripId;
+    final completed =
+        index < 0 || _trips[index].trip.status == TripStatus.completed;
     final name = await showDialog<String>(
       context: context,
       builder: (_) =>
@@ -618,6 +600,8 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
         tripId: tripId,
         format: format,
         fileName: name,
+        // A Trip between two days exports the days so far.
+        options: TrackExportOptions(allowIncompleteTrackSnapshot: !completed),
       );
       _showMessage(
         'Exported ${result.pointCount} Trip points to ${result.path}',
@@ -645,6 +629,7 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
         format: TrackExportFormat.geoJson,
         fileName: name,
         options: const TrackExportOptions(
+          allowIncompleteTrackSnapshot: true,
           includeGeoJsonPointFeatures: true,
           includeRejectedPoints: true,
           includeDiagnosticProperties: true,
@@ -701,38 +686,23 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
   }
 
   Future<void> _continueTrip(Trip trip) async {
-    if (!await _ensureReady() || !mounted) return;
-    var confirmed = true;
-    if (trip.status == TripStatus.completed) {
-      confirmed =
-          await showDialog<bool>(
-            context: context,
-            builder: (context) => AlertDialog(
-              icon: const Icon(Icons.add_road_rounded),
-              title: const Text('Continue completed Trip?'),
-              content: const Text(
-                'A new day will be appended to this existing Trip. Its '
-                'lifecycle revision will change, while earlier legs remain '
-                'immutable.',
-              ),
-              actions: <Widget>[
-                TextButton(
-                  onPressed: () => Navigator.pop(context, false),
-                  child: const Text('Cancel'),
-                ),
-                FilledButton(
-                  onPressed: () => Navigator.pop(context, true),
-                  child: const Text('Continue Trip'),
-                ),
-              ],
-            ),
-          ) ??
-          false;
+    final completed = trip.status == TripStatus.completed;
+    final day = trip.legCount + 1;
+    if (completed &&
+        !await confirmAction(
+          context,
+          icon: Icons.add_road_rounded,
+          title: 'Continue completed Trip?',
+          message:
+              'Day $day is added to this Trip and recording starts. The days '
+              'so far do not change.',
+          action: 'Continue Trip',
+        )) {
+      return;
     }
-    if (!confirmed) return;
     await _run(() async {
-      final tracking = _tracking! as MultiDayTripController;
-      await tracking.continueTrip(
+      if (!await _ensureReady()) return;
+      await (_tracking! as MultiDayTripController).continueTrip(
         trip.id,
         config: TrackingConfig(
           accuracy: _accuracy,
@@ -740,36 +710,24 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
           motionFusionMode: _motionFusionMode,
           mockLocationPolicy: MockLocationPolicy.flag,
         ),
-        confirmCompletedTripContinuation: trip.status == TripStatus.completed,
+        confirmCompletedTripContinuation: completed,
       );
       await _refreshHistory();
     });
   }
 
   Future<void> _deleteTrip(Trip trip) async {
-    final confirmed =
-        await showDialog<bool>(
-          context: context,
-          builder: (context) => AlertDialog(
-            icon: const Icon(Icons.delete_forever_outlined),
-            title: const Text('Delete the whole Trip?'),
-            content: Text(
-              'This permanently removes all ${trip.legCount} day legs, '
-              'points, gap evidence, and local Trip records.',
-            ),
-            actions: <Widget>[
-              TextButton(
-                onPressed: () => Navigator.pop(context, false),
-                child: const Text('Cancel'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(context, true),
-                child: const Text('Delete Trip'),
-              ),
-            ],
-          ),
-        ) ??
-        false;
+    final confirmed = await confirmAction(
+      context,
+      icon: Icons.delete_forever_outlined,
+      title: 'Delete the whole Trip?',
+      message:
+          '"${trip.routeId ?? 'This Trip'}" with '
+          '${trip.legCount == 1 ? 'its day' : 'all ${trip.legCount} days'} is '
+          'removed from this phone for good. Exported files stay.',
+      action: 'Delete Trip',
+      destructive: true,
+    );
     if (!confirmed) return;
     await _run(() async {
       await (_tracking! as MultiDayTripController).deleteTrip(trip.id);
@@ -777,25 +735,98 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
     });
   }
 
-  Future<void> _showDiagnostics() => _run(() async {
-    final tracking = _tracking;
-    if (tracking is! TrackingDiagnosticsController) return;
-    final doctor = await (tracking as TrackingDiagnosticsController)
-        .runSetupDoctor();
-    final failures = doctor.findings
-        .where((finding) => finding.applicable && !finding.passed)
-        .map((finding) => finding.code)
-        .join(', ');
-    _showMessage(
-      doctor.passed
-          ? 'Setup doctor: all applicable checks passed.'
-          : 'Setup doctor findings: $failures',
-      error: !doctor.passed,
+  Future<void> _checkSetup() async {
+    TrackingDoctorReport? report;
+    await _run(() async {
+      final tracking = _tracking;
+      if (tracking is! TrackingDiagnosticsController) return;
+      report = await (tracking as TrackingDiagnosticsController)
+          .runSetupDoctor();
+    });
+    if (report == null || !mounted) return;
+    final action = await showDialog<SetupCheckAction>(
+      context: context,
+      builder: (_) => SetupCheckDialog(report: report!),
     );
-  });
+    switch (action) {
+      case SetupCheckAction.setUp:
+        await _setUp();
+      case SetupCheckAction.batterySettings:
+        await _openBatteryOptimizationSettings();
+      case null:
+    }
+  }
+
+  /// How many finished Trips or routes the next Start would delete with
+  /// [TrackRecordRetentionPolicy.keepLatestOnly]; null when unknown.
+  Future<int?> _finishedCount() async {
+    final tracking = _tracking;
+    if (tracking == null) return null;
+    int? count;
+    await _run(() async {
+      var found = 0;
+      String? cursor;
+      do {
+        if (tracking is MultiDayTripController) {
+          final page = await (tracking as MultiDayTripController).listTripPage(
+            TripQuery(
+              owner: _owner,
+              limit: 100,
+              cursor: cursor,
+              statuses: const <TripStatus>{
+                TripStatus.completed,
+                TripStatus.failed,
+              },
+            ),
+          );
+          found += page.items.length;
+          cursor = page.nextCursor;
+        } else {
+          final page = await tracking.listTrackPage(
+            TrackQuery(
+              limit: 100,
+              cursor: cursor,
+              statuses: const <TrackStatus>{
+                TrackStatus.completed,
+                TrackStatus.failed,
+              },
+            ),
+          );
+          found += page.items.length;
+          cursor = page.nextCursor;
+        }
+      } while (cursor != null);
+      count = found;
+    });
+    return count;
+  }
 
   Future<void> _changeRetention(TrackRecordRetentionPolicy value) async {
     if (value == _retention || _session?.currentTrack != null) return;
+    if (value == TrackRecordRetentionPolicy.keepLatestOnly) {
+      final finished = await _finishedCount();
+      if (!mounted || finished == null) return;
+      final confirmed = await confirmAction(
+        context,
+        icon: Icons.auto_delete_outlined,
+        title: 'Keep only the latest route?',
+        message: switch (finished) {
+          0 =>
+            'From now on, each new route deletes the finished ones on this '
+                'phone for good.',
+          1 =>
+            'The next time you start, your finished route is deleted from '
+                'this phone for good. Export it first to keep it.',
+          _ =>
+            'The next time you start, all $finished finished routes are '
+                'deleted from this phone for good. Export the ones you want '
+                'to keep first.',
+        },
+        action: 'Keep only the latest',
+        destructive: true,
+      );
+      if (!confirmed || !mounted) return;
+    }
     setState(() {
       _retention = value;
       _busy = true;
@@ -808,31 +839,18 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
     setState(() => _accuracy = value);
     if (value != TrackingAccuracy.precised || !mounted) return;
 
-    final openSettings =
-        await showDialog<bool>(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: const Text('Precised tracking uses more battery'),
-            content: const Text(
-              'For the densest Android location updates, exclude this app '
-              'from battery optimization and choose Unrestricted or No '
-              'restrictions if your device provides that option. Setting '
-              'names vary by manufacturer. This is optional and increases '
-              'battery use.',
-            ),
-            actions: <Widget>[
-              TextButton(
-                onPressed: () => Navigator.pop(context, false),
-                child: const Text('Not now'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(context, true),
-                child: const Text('Open battery settings'),
-              ),
-            ],
-          ),
-        ) ??
-        false;
+    final openSettings = await confirmAction(
+      context,
+      icon: Icons.battery_alert_outlined,
+      title: 'Precised tracking uses more battery',
+      message:
+          'For the densest Android location updates, exclude this app from '
+          'battery optimization and choose Unrestricted or No restrictions if '
+          'your phone offers it. The names differ by manufacturer. This is '
+          'optional and uses more battery.',
+      action: 'Open battery settings',
+      cancel: 'Not now',
+    );
     if (openSettings && mounted) await _openBatteryOptimizationSettings();
   }
 
@@ -901,6 +919,7 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
         trips: history.trips,
         hasMore: history.hasMore,
         showDiagnostics: _recordsDiagnostics,
+        openTrackId: _session?.currentTrack?.id,
         onLoadMore: busy ? null : () => _refreshTrips(append: true),
         onViewMap: busy ? null : _openTripMap,
         onContinue: busy ? null : _continueTrip,
@@ -934,13 +953,20 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
     final canConfigure = !_busy && _session?.currentTrack == null;
     final hasOwnerConflict = _session?.blockerCode == 'owner_scope_conflict';
     final settingsEnabled = !_busy && tracking != null;
+    final needsSetup = actions?.needsSetup == true;
+    final setupStep = needsSetup ? SetupStep.of(_session!.readiness) : null;
+    final hasOpenRoute = _session?.currentTrack != null;
+    final waitingTrip = tripMode ? _waitingTrip : null;
+    final canStart =
+        !_busy &&
+        (actions?.canStartNew == true || (needsSetup && !hasOpenRoute));
     return Scaffold(
       appBar: AppBar(
         title: const Text('Location tracker'),
         actions: <Widget>[
           IconButton(
-            tooltip: 'Setup doctor',
-            onPressed: settingsEnabled ? _showDiagnostics : null,
+            tooltip: 'Check setup',
+            onPressed: settingsEnabled ? _checkSetup : null,
             icon: const Icon(Icons.health_and_safety_outlined),
           ),
           PopupMenuButton<TrackingSettingsDestination>(
@@ -958,7 +984,7 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
                   title: Text('App settings'),
                 ),
               ),
-              if (_accuracy == TrackingAccuracy.precised)
+              if (Theme.of(context).platform == TargetPlatform.android)
                 const PopupMenuItem(
                   value: TrackingSettingsDestination.batteryOptimization,
                   child: ListTile(
@@ -979,69 +1005,95 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
       ),
       // Everything fits on one screen; it scrolls only when it cannot, on
       // a very small screen or with large text.
-      body: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 900),
-            child: LayoutBuilder(
-              builder: (context, constraints) => SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      body: _openError != null
+          ? _OpenFailed(
+              message: friendlyMessage(
+                _openError!,
+                showCode: _recordsDiagnostics,
+              ),
+              onRetry: () => unawaited(_openController()),
+            )
+          : SafeArea(
+              child: Center(
                 child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    minHeight: math.max(0, constraints.maxHeight - 24),
-                  ),
-                  // A min-size column takes at least the screen's height
-                  // and spreads its free space between the groups.
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: <Widget>[
-                          TrackingStatusCard(
-                            session: _session,
-                            showDiagnostics: _recordsDiagnostics,
-                          ),
-                          if (hasOwnerConflict) ...<Widget>[
-                            const SizedBox(height: 8),
-                            OwnerConflictCard(
-                              onResolve: _busy ? null : _resolveOwnerConflict,
+                  constraints: const BoxConstraints(maxWidth: 900),
+                  child: LayoutBuilder(
+                    builder: (context, constraints) => SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          minHeight: math.max(0, constraints.maxHeight - 24),
+                        ),
+                        // A min-size column takes at least the screen's height
+                        // and spreads its free space between the groups.
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: <Widget>[
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: <Widget>[
+                                if (setupStep != null) ...<Widget>[
+                                  SetupCard(
+                                    step: setupStep,
+                                    onAction: _busy ? null : _setUp,
+                                  ),
+                                  const SizedBox(height: 8),
+                                ],
+                                if (waitingTrip != null) ...<Widget>[
+                                  OpenTripCard(
+                                    trip: waitingTrip,
+                                    onStartNewTrip: canStart ? _start : null,
+                                  ),
+                                  const SizedBox(height: 8),
+                                ],
+                                TrackingStatusCard(
+                                  session: _session,
+                                  showDiagnostics: _recordsDiagnostics,
+                                ),
+                                if (hasOwnerConflict) ...<Widget>[
+                                  const SizedBox(height: 8),
+                                  OwnerConflictCard(
+                                    onResolve: _busy
+                                        ? null
+                                        : _resolveOwnerConflict,
+                                  ),
+                                ],
+                                const SizedBox(height: 24),
+                                TrackingConfigurationControls(
+                                  retention: _retention,
+                                  accuracy: _accuracy,
+                                  captureIntent: _captureIntent,
+                                  routePresentation: _routePresentation,
+                                  motionFusionMode: _motionFusionMode,
+                                  enabled: canConfigure,
+                                  onRetentionChanged: _changeRetention,
+                                  onAccuracyChanged: _changeAccuracy,
+                                  onCaptureIntentChanged: (value) =>
+                                      setState(() => _captureIntent = value),
+                                  onRoutePresentationChanged: (value) =>
+                                      setState(
+                                        () => _routePresentation = value,
+                                      ),
+                                  onMotionFusionModeChanged: (value) =>
+                                      setState(() => _motionFusionMode = value),
+                                ),
+                                const SizedBox(height: 24),
+                              ],
+                            ),
+                            RecordedHistoryTile(
+                              history: _history.value,
+                              onTap: tracking == null ? null : _openHistory,
                             ),
                           ],
-                          const SizedBox(height: 24),
-                          TrackingConfigurationControls(
-                            retention: _retention,
-                            accuracy: _accuracy,
-                            captureIntent: _captureIntent,
-                            routePresentation: _routePresentation,
-                            motionFusionMode: _motionFusionMode,
-                            enabled: canConfigure,
-                            onRetentionChanged: _changeRetention,
-                            onAccuracyChanged: _changeAccuracy,
-                            onCaptureIntentChanged: (value) =>
-                                setState(() => _captureIntent = value),
-                            onRoutePresentationChanged: (value) =>
-                                setState(() => _routePresentation = value),
-                            onMotionFusionModeChanged: (value) =>
-                                setState(() => _motionFusionMode = value),
-                          ),
-                          const SizedBox(height: 24),
-                        ],
+                        ),
                       ),
-                      RecordedHistoryTile(
-                        history: _history.value,
-                        onTap: tracking == null ? null : _openHistory,
-                      ),
-                    ],
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
-        ),
-      ),
       bottomNavigationBar: SafeArea(
         top: false,
         child: Center(
@@ -1051,12 +1103,21 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
               child: TrackingActionPanel(
-                canStart: !_busy && actions?.canStartNew == true,
+                canStart: canStart,
                 canPause: !_busy && actions?.canPause == true,
-                canResume: !_busy && actions?.canResume == true,
-                canComplete: !_busy && actions?.canComplete == true,
-                canEndDay: tripMode && !_busy && actions?.canComplete == true,
+                // Resume asks for what is missing before it resumes.
+                canResume:
+                    !_busy &&
+                    (actions?.canResume == true ||
+                        (needsSetup && hasOpenRoute)),
+                canComplete:
+                    !_busy &&
+                    (actions?.canComplete == true || waitingTrip != null),
+                // A paused day ends after Resume, or with the Trip.
+                canEndDay: tripMode && !_busy && actions?.canPause == true,
                 tripMode: tripMode,
+                nextDay: waitingTrip == null ? null : waitingTrip.legCount + 1,
+                onStartNextDay: () => _continueTrip(waitingTrip!),
                 onStart: _start,
                 onPause: _pause,
                 onResume: _resume,
@@ -1065,6 +1126,39 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The home page when the route database or the phone's recorder could not
+/// be opened.
+class _OpenFailed extends StatelessWidget {
+  const _OpenFailed({required this.message, required this.onRetry});
+
+  final String message;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          children: <Widget>[
+            Icon(Icons.error_outline, size: 40, color: theme.colorScheme.error),
+            const SizedBox(height: 12),
+            Text(
+              'The app could not get ready',
+              style: theme.textTheme.titleMedium,
+            ),
+            const SizedBox(height: 6),
+            Text(message, textAlign: TextAlign.center),
+            const SizedBox(height: 16),
+            FilledButton.tonal(onPressed: onRetry, child: const Text('Retry')),
+          ],
         ),
       ),
     );

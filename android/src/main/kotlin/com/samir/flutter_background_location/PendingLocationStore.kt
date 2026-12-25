@@ -2,7 +2,10 @@ package com.samir.flutter_background_location
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
+import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteDatabaseCorruptException
 import java.io.Closeable
 import java.io.File
 import java.util.concurrent.ArrayBlockingQueue
@@ -76,7 +79,17 @@ internal class PendingLocationStore(context: Context) : Closeable {
             databaseFile.absolutePath,
             null,
             SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.CREATE_IF_NECESSARY,
+            keepDamagedFile,
         )
+        try {
+            prepare()
+        } catch (error: Exception) {
+            runCatching { database.close() }
+            throw error
+        }
+    }
+
+    private fun prepare() {
         database.enableWriteAheadLogging()
         database.execSQL("PRAGMA auto_vacuum = INCREMENTAL")
         database.execSQL(
@@ -295,12 +308,89 @@ internal class PendingLocationStore(context: Context) : Closeable {
             database.endTransaction()
         }
         counters.recordDelete(deleted, deletedLength)
+        // A damaged copy may still hold fixes of this route.
+        JournalRecovery.deleteDamaged(databaseFile)
         // Erasing a route's evidence also shrinks the files.
         if (counters.rows == 0) {
             reclaimFreePagesIfEmpty(force = true)
             stats(performMaintenance = true)
         }
         return deleted
+    }
+
+    /**
+     * Copies the fixes still readable in [damaged] into this journal, with
+     * their sequence, and returns how many. Reading stops at the first
+     * unreadable page.
+     */
+    @Synchronized
+    fun salvageFrom(damaged: File): Int {
+        if (!damaged.exists()) return 0
+        val columns = arrayOf(
+            COLUMN_EVENT_ID,
+            COLUMN_TRACK_ID,
+            COLUMN_CAPTURED_AT,
+            COLUMN_PAYLOAD,
+            COLUMN_CREATED_AT,
+            COLUMN_JOURNAL_SEQUENCE,
+        )
+        var salvaged = 0
+        runCatching {
+            SQLiteDatabase.openDatabase(
+                damaged.absolutePath,
+                null,
+                SQLiteDatabase.OPEN_READWRITE,
+                keepDamagedFile,
+            ).use { source ->
+                // Android reads rows ahead in large windows, so one damaged page
+                // fails every row around it, unless it is stepped around.
+                DamagedTableReader.readAround(1L, highestRowId(source)) { range ->
+                    source.query(
+                        TABLE_PENDING_LOCATIONS,
+                        columns,
+                        "rowid BETWEEN ? AND ?",
+                        arrayOf("${range.first}", "${range.last}"),
+                        null,
+                        null,
+                        "rowid",
+                    ).use { rows ->
+                        while (salvaged < MAX_PENDING_ROWS && rows.moveToNext()) {
+                            if (copyRow(rows)) salvaged += 1
+                        }
+                    }
+                }
+            }
+        }
+        loadCounters()
+        return salvaged
+    }
+
+    /** The last row's page can be the damaged one; no journal comes near 2^20. */
+    private fun highestRowId(source: SQLiteDatabase): Long = runCatching {
+        source.rawQuery("SELECT max(rowid) FROM $TABLE_PENDING_LOCATIONS", null).use {
+            if (it.moveToFirst()) it.getLong(0) else 0L
+        }
+    }.getOrDefault(1L shl 20)
+
+    /** Copies one row of a damaged journal, unless it is there already. */
+    private fun copyRow(row: Cursor): Boolean {
+        val payload = row.getString(3)
+        // A payload that no longer parses would fail every read.
+        if (runCatching { decode(payload) }.isFailure) return false
+        val values = ContentValues().apply {
+            put(COLUMN_EVENT_ID, row.getString(0))
+            put(COLUMN_TRACK_ID, row.getString(1))
+            put(COLUMN_CAPTURED_AT, row.getLong(2))
+            put(COLUMN_PAYLOAD, payload)
+            put(COLUMN_CREATED_AT, row.getLong(4))
+            put(COLUMN_JOURNAL_SEQUENCE, row.getLong(5))
+        }
+        return database.insertWithOnConflict(
+            TABLE_PENDING_LOCATIONS,
+            null,
+            values,
+            SQLiteDatabase.CONFLICT_IGNORE,
+        ) != -1L
     }
 
     /** Unacknowledged rows, from the in-memory counter. */
@@ -347,6 +437,8 @@ internal class PendingLocationStore(context: Context) : Closeable {
             "integrityCheck" to integrity,
             "integrityCheckSkipped" to integrityTrusted,
             "stats" to stats(performMaintenance).toMap(),
+            "damagedJournalSetAsideAt" to JournalRecovery.damagedFile(databaseFile)
+                .lastModified().takeIf { it > 0L },
             "usableSpaceBytes" to (databaseFile.parentFile?.usableSpace ?: databaseFile.usableSpace),
         )
     }
@@ -519,6 +611,9 @@ internal class PendingLocationStore(context: Context) : Closeable {
 
         fun databaseFile(context: Context): File = File(context.noBackupFilesDir, DATABASE_NAME)
 
+        /** Android's default handler deletes a damaged database; see [JournalRecovery]. */
+        private val keepDamagedFile = DatabaseErrorHandler { }
+
         private const val TABLE_PENDING_LOCATIONS = "pending_locations"
         private const val COLUMN_EVENT_ID = "event_id"
         private const val COLUMN_TRACK_ID = "track_id"
@@ -590,7 +685,15 @@ internal object PendingLocationCoordinator {
         return try {
             executor.execute {
                 try {
-                    onSuccess(action(storeFor(appContext)))
+                    val value = try {
+                        action(storeFor(appContext))
+                    } catch (error: SQLiteDatabaseCorruptException) {
+                        // Every read and write would fail from here on, and
+                        // with it every opening of the app.
+                        replaceDamaged(appContext)
+                        action(storeFor(appContext))
+                    }
+                    onSuccess(value)
                 } catch (error: Exception) {
                     // Whatever failed, the next start checks the file again.
                     checkCache.forget()
@@ -604,14 +707,62 @@ internal object PendingLocationCoordinator {
     }
 
     /**
+     * Journals one fix; [onStored] tells whether it was new. A failed write is
+     * retried on a reopened file ([JournalRetryPolicy]) while later fixes wait
+     * behind it, so their order holds.
+     */
+    fun enqueue(
+        context: Context,
+        event: Map<String, Any?>,
+        onFailure: (Exception) -> Unit,
+        onStored: (Boolean) -> Unit,
+    ): Boolean {
+        val appContext = context.applicationContext
+        return try {
+            executor.execute {
+                var attempt = 0
+                while (true) {
+                    val stored = try {
+                        storeFor(appContext).enqueue(event)
+                    } catch (error: Exception) {
+                        checkCache.forget()
+                        val delay = JournalRetryPolicy.delayMs(++attempt)
+                            ?.takeIf { JournalRetryPolicy.isRetryable(error) }
+                        if (delay == null) {
+                            onFailure(error)
+                            return@execute
+                        }
+                        if (error is SQLiteDatabaseCorruptException) {
+                            runCatching { replaceDamaged(appContext) }
+                        } else {
+                            closeStore()
+                        }
+                        Thread.sleep(delay)
+                        continue
+                    }
+                    onStored(stored)
+                    return@execute
+                }
+            }
+            true
+        } catch (_: RejectedExecutionException) {
+            false
+        }
+    }
+
+    /**
      * [trustVerifiedFile]: capture start may skip the full integrity scan of a
      * file this process verified and closed unchanged (REL-05 B9). Host
      * diagnostics leave it false and always scan.
+     *
+     * [repairDamaged]: capture start replaces a damaged journal instead of
+     * refusing every route from then on; host diagnostics only report it.
      */
     fun diagnose(
         context: Context,
         performMaintenance: Boolean = false,
         trustVerifiedFile: Boolean = false,
+        repairDamaged: Boolean = false,
         onDiagnostic: (Map<String, Any?>) -> Unit,
     ): Boolean {
         val appContext = context.applicationContext
@@ -622,9 +773,18 @@ internal object PendingLocationCoordinator {
                         checkCache.canSkip(
                             JournalFileIdentity.of(PendingLocationStore.databaseFile(appContext)),
                         )
-                    storeFor(appContext).diagnostic(performMaintenance, integrityTrusted = trusted).also {
-                        if (it["healthy"] == true) checkCache.markVerified() else checkCache.forget()
+                    var checked = try {
+                        storeFor(appContext).diagnostic(performMaintenance, integrityTrusted = trusted)
+                    } catch (error: SQLiteDatabaseCorruptException) {
+                        if (!repairDamaged) throw error
+                        null
                     }
+                    if (repairDamaged && checked?.get("healthy") != true) {
+                        replaceDamaged(appContext)
+                        checked = storeFor(appContext).diagnostic(performMaintenance)
+                    }
+                    if (checked?.get("healthy") == true) checkCache.markVerified() else checkCache.forget()
+                    checked!!
                 } catch (error: Exception) {
                     checkCache.forget()
                     failureDiagnostic(error)
@@ -664,8 +824,28 @@ internal object PendingLocationCoordinator {
             store ?: PendingLocationStore(context).also {
                 store = it
                 checkCache.onOpened()
+                JournalRecovery.deleteExpired(
+                    PendingLocationStore.databaseFile(context),
+                    System.currentTimeMillis(),
+                )
             }
         }
+
+    private fun closeStore() = synchronized(lock) {
+        runCatching { store?.close() }
+        store = null
+    }
+
+    /** Sets the damaged journal aside and moves its readable fixes to a new one. */
+    private fun replaceDamaged(context: Context) {
+        checkCache.forget()
+        closeStore()
+        val file = PendingLocationStore.databaseFile(context)
+        if (!JournalRecovery.setAside(file)) {
+            throw IllegalStateException("The damaged native journal could not be set aside.")
+        }
+        storeFor(context).salvageFrom(JournalRecovery.damagedFile(file))
+    }
 
     private fun failureDiagnostic(error: Exception): Map<String, Any?> = linkedMapOf(
         "platform" to "android",

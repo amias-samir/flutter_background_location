@@ -129,7 +129,7 @@ final class TrackingBatchUploader {
   }
 
   Future<void> _drain(String trackId) async {
-    while (true) {
+    while (!_disposed) {
       final track = await repository.getTrack(trackId);
       if (track == null) return;
       final scope = owner;

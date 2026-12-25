@@ -31,6 +31,31 @@ internal data class CaptureSessionEvidence(
  * Produces the same opaque event ID when Fused Location delivers one provider
  * fix through overlapping subscriptions, a batch flush, and getCurrentLocation.
  */
+/** When a fix was captured, on the phone's own clock. */
+internal object FixCaptureTime {
+    /**
+     * [receivedAtMs] less the fix's age on the steady clock.
+     *
+     * A provider may stamp fixes with satellite time and others with the
+     * phone's, and the phone's clock can change between capture and delivery:
+     * such a fix looked minutes old, or in the future, and was rejected. The
+     * steady clock says how old it really is. [providerTimeMs] is used only
+     * when the provider gives no steady time.
+     */
+    fun ofFix(
+        providerTimeMs: Long,
+        fixNanos: Long,
+        receivedAtMs: Long,
+        receivedNanos: Long,
+    ): Long {
+        val ageNanos = receivedNanos - fixNanos
+        if (fixNanos <= 0L || ageNanos < 0L) {
+            return providerTimeMs.takeIf { it > 0L } ?: receivedAtMs
+        }
+        return receivedAtMs - ageNanos / 1_000_000L
+    }
+}
+
 internal object NativeLocationFixIdentity {
     fun eventId(
         captureGenerationId: String,

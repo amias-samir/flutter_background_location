@@ -89,6 +89,11 @@ not counted.
 
 ### Permission sequence by Android version
 
+`prepareToRecord()` walks these steps from one tap and
+`openSetupSettings()` opens the right Settings page; see
+[Permissions](integration_guide.md#permissions). This is what happens
+underneath:
+
 1. Start the flow only after the user taps a visible Start/Enable Tracking
    control. The plugin requests `ACCESS_COARSE_LOCATION` and
    `ACCESS_FINE_LOCATION` together. On Android 12 and later the user must select
@@ -98,13 +103,15 @@ not counted.
 3. On Android 10, the plugin makes the separate background permission request;
    the system dialog can offer **Allow all the time**.
 4. On Android 11 and later, the runtime dialog cannot grant **Allow all the
-   time**. When `requiresSettings` is true, show an educational screen, call
-   `openAppSettings()`, and ask the user to choose Location → **Allow all the
-   time** and keep **Use precise location** enabled.
+   time**: the request opens the app's location settings, where the user
+   chooses **Allow all the time** and keeps **Use precise location** enabled.
+   Explain that first (`explainBackground`).
 5. On Android 13 and later, the user must also allow notifications so the
    foreground-service notification remains visible.
-6. After the app resumes from Settings, read permissions again. Enable Start
-   only when `state.canTrackInBackground` is true.
+6. After a second refusal, Android shows no more dialogs for that permission.
+   `readiness.needsSettings` is then true, and only Settings can grant it.
+7. When the app resumes from Settings, the session checks readiness again.
+   Enable Start from `session.allowedActions`.
 
 Android 11 and later ignore a combined foreground/background runtime request,
 which is why permission elevation must be incremental. Android 12 and later
@@ -172,24 +179,26 @@ package supports iOS 13 and later and checks the modern
 ### Required runtime state and permission sequence
 
 The plugin requires Location Services, **Precise Location**, and **Always**
-authorization before starting background tracking:
+authorization before starting background tracking. `prepareToRecord()` walks
+these steps from one tap; see [Permissions](integration_guide.md#permissions).
+This is what happens underneath:
 
-1. After an explicit user action, call `permissions(request: true)`. When the
-   status is not determined, iOS presents the When In Use prompt using
+1. When the status is not determined, iOS presents the When In Use prompt using
    `NSLocationWhenInUseUsageDescription`.
 2. The user must first choose **Allow While Using App**. **Allow Once** is not
    enough for elevation because iOS can ignore the immediate Always request
    after a temporary grant.
 3. Explain why the active route must continue with the screen locked or app in
-   the background. When `canRequestBackground` is true, call
-   `permissions(request: true)` again. The plugin calls
+   the background (`explainBackground`). The plugin then calls
    `requestAlwaysAuthorization()`.
 4. The user must choose **Change to Always Allow** when iOS presents the
    elevation prompt. The timing and wording of system prompts are controlled by
    iOS.
-5. If the user keeps When In Use, denies access, or disables Precise Location,
-   direct them to Settings and recheck when the app becomes active.
-6. Start or resume only when `state.canTrackInBackground` is true.
+5. iOS asks for Always only once. If the user keeps When In Use, denies
+   access, or disables Precise Location, `readiness.needsSettings` is true:
+   open Settings with `openSetupSettings()`. The session checks again when the
+   app becomes active.
+6. Start or resume from `session.allowedActions`.
 
 Do not loop permission requests or present an Always prompt without your own
 educational UI. Users can change authorization or Precise Location at any time,
@@ -222,8 +231,9 @@ active iOS manager continues collecting and journals fixes even if Flutter is
 temporarily suspended. The native manager is process-scoped, so rebuilding a
 Flutter engine or scene does not label the route interrupted.
 
-On Android, active tracking holds a short-scoped partial wake lock for the
-duration of native capture and releases it on Pause, End day, Complete, service
+On Android, active tracking holds a partial wake lock for as long as native
+capture runs, so the processor stays awake with the screen off. It is released
+on Pause, End day, Complete, service
 failure, interruption, or service destruction. Motion fusion prefers wake-up
 step, significant-motion, accelerometer, gyro, and rotation-vector sensors when
 the device provides them, which helps screen-off and pocketed routes keep fresh

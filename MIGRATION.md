@@ -1,5 +1,60 @@
 # Migration guide
 
+## From 1.x to 2.0
+
+Most apps change no code. The API of 1.x still works, stored routes are
+upgraded when the app first opens, and their points never change. Check these
+points:
+
+| What changed | What to do |
+|---|---|
+| Flutter 3.47 (Dart 3.13) or later is required | Upgrade Flutter |
+| Routes are left out of phone backups | Tell users, or set `TrackingConfiguration.includeRoutesInBackup: true` |
+| On Android the route database moves once to the no-backup folder | Nothing, unless your app opens the file itself: ask the package instead |
+| **Stop** in the Android notification ends the day of a multi-day Trip | Offer **Continue** and **Complete Trip** for `suspended` Trips; name the button with `androidNotificationStopLabel` |
+| Release builds record clean routes | To see gaps, quality events or rejected points in a release build, set `recordingDetail: RouteRecordingDetail.full` |
+| Stops are recorded: stays of five minutes or more | Change `TrackingConfig.minimumStopDuration` if your product needs another limit |
+| Exports contain stops and a route summary | Set `TrackExportOptions(includeStops: false)` if a reader of yours cannot handle them |
+| Export files are named after the route identifier | Pass `fileName` to keep your own names |
+
+**Distance.** Routes recorded by 1.x are decided again in the background under
+the current rules. The result is stored beside the recording and can be
+removed. Show `RouteSummary.displayDistanceMeters`; it is the corrected
+distance where there is one. `Track.distanceMeters` and uploads keep the
+recorded value.
+
+**Permissions.** Replace your permission code with one call from the Start
+button:
+
+```dart
+final readiness = await tracking.prepareToRecord(
+  explainBackground: () => showBackgroundLocationDialog(context),
+);
+if (readiness.canStart) {
+  await tracking.startNewTrack(request);
+} else if (readiness.needsSettings) {
+  await tracking.openSetupSettings();
+}
+```
+
+**Export, abort and erase.** The controller from `TrackingClient.open()` has
+them now, so you no longer build the services yourself:
+
+```dart
+final operation =
+    await (tracking as TrackingExportController).exportTrackV2(request);
+await (tracking as TrackingPrivacyController).abortCurrentTrack(
+  const AbortTrackRequest(reason: 'operator_cancelled'),
+);
+```
+
+**Tests.** `FakeTrackingTripController` in
+`flutter_background_location_tracker_testing.dart` replaces a hand-written
+fake for multi-day Trips.
+
+**Going back.** A database opened by 2.0 cannot be opened by 1.x. Export or
+upload the routes before you downgrade a test phone.
+
 ## Package rename
 
 Use `flutter_background_location_tracker` in `pubspec.yaml` and imports. The
@@ -78,13 +133,11 @@ streams are live event streams.
 
 ## Permissions
 
-Replace automatic `permissions(request: true)` flows with:
-
-1. `checkReadiness()` (read-only);
-2. show the UI for `nextAction`;
-3. call `requestNextPermission()` only from a visible user gesture;
-4. call `openSettings(...)` explicitly for Settings actions;
-5. recheck after returning to the app.
+Replace automatic `permissions(request: true)` flows with
+`prepareToRecord()`, called from a visible user gesture (see
+[From 1.x to 2.0](#from-1x-to-20)). For a screen of your own, combine
+`checkReadiness()` (read-only), `requestNextPermission()` and
+`openSetupSettings()`, one step per tap.
 
 ## History and exports
 

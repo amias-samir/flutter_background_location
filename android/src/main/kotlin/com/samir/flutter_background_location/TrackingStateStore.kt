@@ -9,9 +9,15 @@ import java.util.UUID
 import org.json.JSONException
 import org.json.JSONObject
 
-internal class TrackingStateStore(context: Context) {
-    private val appContext = context.applicationContext
-    private val preferences = appContext.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+internal class TrackingStateStore internal constructor(
+    private val appContext: Context,
+    private val preferences: SharedPreferences,
+) {
+    constructor(context: Context) : this(
+        context.applicationContext,
+        context.applicationContext.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE),
+    )
+
     @Volatile
     private var latestProviderCallbackAt =
         preferences.getLong(KEY_LAST_PROVIDER_CALLBACK_AT, 0L).takeIf { it > 0L }
@@ -181,7 +187,7 @@ internal class TrackingStateStore(context: Context) {
             .apply {
                 if (message == null) remove(KEY_MESSAGE) else putString(KEY_MESSAGE, message)
             }
-            .commitOrThrow("mark tracking state")
+            .persistWhenPossible()
     }
 
     /** Commits a new capture boundary before the first native request is installed. */
@@ -279,7 +285,7 @@ internal class TrackingStateStore(context: Context) {
         preferences.edit()
             .putLong(KEY_LAST_LOCATION_REQUEST_FAILURE_AT, timestamp)
             .putString(KEY_LAST_LOCATION_REQUEST_FAILURE, message)
-            .commitOrThrow("record location request failure")
+            .persistWhenPossible()
     }
 
     fun markStationaryExitProbeRequested(timestamp: Long = System.currentTimeMillis()) {
@@ -288,14 +294,14 @@ internal class TrackingStateStore(context: Context) {
             .remove(KEY_STATIONARY_EXIT_PROBE_COMPLETED_AT)
             .putString(KEY_STATIONARY_EXIT_PROBE_OUTCOME, PROBE_OUTCOME_PENDING)
             .remove(KEY_STATIONARY_EXIT_FLUSH_OUTCOME)
-            .commitOrThrow("record stationary-exit probe request")
+            .persistWhenPossible()
     }
 
     fun markStationaryExitFlushOutcome(outcome: String) {
         require(outcome.isNotBlank())
         preferences.edit()
             .putString(KEY_STATIONARY_EXIT_FLUSH_OUTCOME, outcome)
-            .commitOrThrow("record stationary-exit flush outcome")
+            .persistWhenPossible()
     }
 
     fun markStationaryExitProbeCompleted(
@@ -306,7 +312,7 @@ internal class TrackingStateStore(context: Context) {
         preferences.edit()
             .putLong(KEY_STATIONARY_EXIT_PROBE_COMPLETED_AT, timestamp)
             .putString(KEY_STATIONARY_EXIT_PROBE_OUTCOME, outcome)
-            .commitOrThrow("record stationary-exit probe outcome")
+            .persistWhenPossible()
     }
 
     fun updateConfiguration(configuration: TrackingConfiguration) {
@@ -380,14 +386,14 @@ internal class TrackingStateStore(context: Context) {
         preferences.edit()
             .putLong(KEY_ACTIVITY_RECOGNITION_GENERATION_COUNTER, generation)
             .putLong(KEY_ACTIVITY_RECOGNITION_GENERATION, generation)
-            .commitOrThrow("register activity recognition generation")
+            .persistWhenPossible()
         return generation
     }
 
     fun clearActivityRecognitionGeneration() {
         preferences.edit()
             .remove(KEY_ACTIVITY_RECOGNITION_GENERATION)
-            .commitOrThrow("clear activity recognition generation")
+            .persistWhenPossible()
     }
 
     fun acceptsActivityRecognitionEvent(trackId: String?, generation: Long): Boolean {
@@ -423,7 +429,7 @@ internal class TrackingStateStore(context: Context) {
         preferences.edit()
             .putBoolean(KEY_HEARTBEAT_CAPTURE_ACTIVE, false)
             .remove(KEY_SERVICE_HEARTBEAT_AT)
-            .commitOrThrow("mark service stopped")
+            .persistWhenPossible()
     }
 
     /**
@@ -610,6 +616,14 @@ internal class TrackingStateStore(context: Context) {
         TrackingEventBus.emitStatus(statusMap())
     }
 
+    /**
+     * For evidence and profile state that capture does not depend on. The
+     * value is current in memory at once and reaches disk when it can, so a
+     * full disk never throws into a capture callback.
+     */
+    private fun SharedPreferences.Editor.persistWhenPossible() = apply()
+
+    /** For lifecycle state that a restart acts on. */
     private fun SharedPreferences.Editor.commitOrThrow(operation: String) {
         if (!commit()) {
             throw IllegalStateException("Could not durably persist $operation.")

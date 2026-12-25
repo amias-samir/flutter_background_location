@@ -1,12 +1,12 @@
 # Integration guide
 
 The full integration path for a single-day `TrackingController`: streams,
-staged permissions, diagnostics, lifecycle commands, uploads, tests and
+permissions, diagnostics, lifecycle commands, uploads, tests and
 troubleshooting. Back to the [README](../README.md). Multi-day journeys are
 covered in [Multi-day Trips](multi_day_trips.md).
 
 - [Open the controller and listen](#open-the-controller-and-listen)
-- [Staged permissions](#staged-permissions)
+- [Permissions](#permissions)
 - [Diagnostics and setup doctor](#diagnostics-and-setup-doctor)
 - [Owner conflicts](#owner-conflicts)
 - [Start, pause, resume, and complete](#start-pause-resume-and-complete)
@@ -62,50 +62,87 @@ final sessionSubscription = tracking.sessionStream.listen((session) {
   pauseButton.enabled = session.allowedActions.canPause;
   resumeButton.enabled = session.allowedActions.canResume;
   completeButton.enabled = session.allowedActions.canComplete;
+  setupButton.visible = session.allowedActions.needsSetup;
 });
 ```
 
-## Staged permissions
+## Permissions
 
-Check readiness without prompting, then request only the next permission step
-from a user-initiated action. Return without starting until the normalized state
-confirms Always/background access:
+`prepareToRecord()` takes the user from a fresh install to a phone that can
+record. Call it from a tap, such as the Start button:
 
 ```dart
-Future<bool> preparePermissions() async {
-  final readiness = await tracking.checkReadiness();
+Future<bool> preparePermissions(BuildContext context) async {
+  final readiness = await tracking.prepareToRecord(
+    explainBackground: () async {
+      // Say why the app needs the location in the background. Google Play and
+      // the App Store require this before the permission is requested.
+      final agreed = await showBackgroundLocationDialog(context);
+      return agreed ?? false;
+    },
+  );
   if (readiness.canStart) return true;
-
-  switch (readiness.nextAction) {
-    case TrackingReadinessAction.requestForegroundLocation:
-    case TrackingReadinessAction.requestBackgroundLocation:
-    case TrackingReadinessAction.requestNotification:
-    case TrackingReadinessAction.requestActivityRecognition:
-      await tracking.requestNextPermission();
-      return false;
-    case TrackingReadinessAction.explainBackgroundLocation:
-      // Show your explanation first. On the user's next affirmative gesture:
-      await tracking.acknowledgeReadinessEducation(
-        'background_location_explanation_required',
-      );
-      return false;
-    case TrackingReadinessAction.openAppSettings:
-    case TrackingReadinessAction.enableLocationServices:
-    case TrackingReadinessAction.enablePreciseLocation:
-      await tracking.openSettings(TrackingSettingsDestination.application);
-      return false;
-    case TrackingReadinessAction.none:
-      return true;
-    case TrackingReadinessAction.unsupported:
-    case TrackingReadinessAction.unknown:
-      throw StateError('Background tracking is unavailable on this device.');
+  if (readiness.needsSettings) {
+    // No system dialog would appear any more. Say what is missing
+    // (readiness.nextAction), then on the user's tap:
+    await tracking.openSetupSettings();
   }
+  return false;
 }
 ```
 
-The older `permissions(request: true)` helper remains available for existing
-apps, but new integrations should prefer `checkReadiness()` plus
-`requestNextPermission()` so permission prompts stay staged and user-driven.
+- It asks for location, background location, notifications (Android 13 and
+  later) and activity, one system dialog at a time and in the order the
+  platform requires.
+- Each permission is asked at most once per call. After a refusal it returns,
+  and `readiness.nextAction` names what is missing.
+- When the user does not agree in `explainBackground`, nothing more is asked.
+- The activity permission is optional: a refusal never blocks recording. Pass
+  `askForActivity: false` to leave it out.
+- `readiness.needsSettings` is true once the platform shows no more dialogs,
+  such as after a second refusal on Android.
+
+The session checks readiness again when the user returns to the app, so a
+change made in Settings shows up by itself. While
+`session.allowedActions.needsSetup` is true, a missing permission or setting
+is the only thing that stops the user from starting or resuming: show a
+**Set up** button that calls `preparePermissions` instead of a disabled Start
+or Resume.
+
+### Your own setup screen
+
+For a screen with one row per permission, use the single steps.
+`checkReadiness()` never prompts, `requestNextPermission()` shows the next
+system dialog, and `openSetupSettings()` opens the right Settings page:
+
+```dart
+final readiness = await tracking.checkReadiness();
+switch (readiness.nextAction) {
+  case TrackingReadinessAction.none:
+    break; // Ready.
+  case TrackingReadinessAction.explainBackgroundLocation:
+    // Show your explanation. When the user agrees:
+    await tracking.acknowledgeReadinessEducation(
+      'background_location_explanation_required',
+    );
+  case TrackingReadinessAction.requestForegroundLocation:
+  case TrackingReadinessAction.requestBackgroundLocation:
+  case TrackingReadinessAction.requestNotification:
+  case TrackingReadinessAction.requestActivityRecognition:
+    await tracking.requestNextPermission();
+  case TrackingReadinessAction.openAppSettings:
+  case TrackingReadinessAction.enableLocationServices:
+  case TrackingReadinessAction.enablePreciseLocation:
+    await tracking.openSetupSettings();
+  case TrackingReadinessAction.unsupported:
+  case TrackingReadinessAction.unknown:
+    // This device cannot record in the background.
+    break;
+}
+```
+
+Do one step per tap. The older `permissions(request: true)` still works for
+existing apps.
 
 ## Diagnostics and setup doctor
 
@@ -127,9 +164,14 @@ final supportReport = await diagnostics.createSupportReport();
 // filenames, command tokens, and raw native exception payloads.
 ```
 
-If a readiness action needs the host to show its own explanation, do not open
-Settings or request another permission automatically. Let the user tap the next
-button.
+Each doctor finding has a `troubleshootingAnchor`: a heading in this guide,
+such as `#battery-optimization`, to link from your support screen.
+
+`currentHealth.issues` also reports storage repairs. `native_journal_repaired`
+means the phone's waiting fixes were damaged and the readable ones were kept.
+`route_database_replaced` means the route database itself was damaged when it
+opened: it was set aside on the phone for 30 days and a new one was started.
+Neither blocks recording.
 
 Read recorded-route summaries without loading every point (see
 [Route details](route_details.md) for the stored totals):
@@ -181,8 +223,8 @@ Start, pause, resume, and complete a track:
 ```dart
 String? activeTrackId;
 
-Future<void> startTrip() async {
-  if (!await preparePermissions()) return;
+Future<void> startTrip(BuildContext context) async {
+  if (!await preparePermissions(context)) return;
 
   try {
     final result = await tracking.startOrRecoverTrack(
@@ -201,12 +243,15 @@ Future<void> startTrip() async {
           mockLocationPolicy: MockLocationPolicy.flag,
           androidNotificationTitle: 'Trip recording is active',
           androidNotificationText: 'Tap to return to the app',
+          androidNotificationPauseLabel: 'Pause',
+          androidNotificationStopLabel: 'Finish',
         ),
       ),
     );
     activeTrackId = result.trackId;
   } on TrackingNotReadyException {
-    // Re-run preparePermissions() from the next user gesture.
+    // Something was revoked meanwhile. Run preparePermissions() again from
+    // the next tap.
     rethrow;
   } on TrackingConflictException {
     // A same-owner route is already active/resumable. Show Resume/Complete.
@@ -285,6 +330,12 @@ happens when location permission is revoked while recording. In each case the
 recorded points are kept and the route waits: show Resume and Complete, and
 call `resumeTrack()` (or `startOrRecoverTrack()`) once the cause is fixed. The
 package never completes a route because of an interruption.
+
+The Android notification has its own **Pause** and **Stop** buttons, which
+also work while the app is closed. Stop completes a single route.
+During a multi-day Trip it [ends the day](multi_day_trips.md#stop-in-the-android-notification).
+The session changes the same way as after a command from the app, so buttons
+driven by `allowedActions` stay right.
 
 `watchCurrentTrack()` emits the stored active, paused, or interrupted track and
 is useful for restoring UI state after an app restart:
@@ -399,6 +450,12 @@ fake supports deterministic ready → Start → point → Pause → Resume → C
 widget flows and records calls so tests can prove a readiness check did not
 prompt or start native capture. See `example/test/widget_test.dart`.
 
+`onSetupStep` plays the user during setup: it receives the step the app asked
+for and returns the readiness afterwards. Without it a request changes nothing,
+like a user who refuses. `FakeTrackingTripController` does the same for
+multi-day Trips. `example/test/setup_and_trip_flow_test.dart` uses both to go
+from a fresh install to recording.
+
 ### Provider, Riverpod, and Bloc
 
 Keep the controller application-scoped regardless of state framework. The
@@ -438,10 +495,33 @@ does not silently detach from a live session.
 
 ## Common issues
 
-### `TrackingPermissionException`
+### Location permissions
 
-Inspect `exception.state`. Check location services, precise location,
-notification permission, `requiresSettings`, and `canRequestBackground`.
+A `TrackingPermissionException` or `TrackingNotReadyException` means something
+recording needs is missing: Location Services, precise location, location
+**Allow all the time** (**Always** on iOS), or notifications on Android 13 and
+later. Call `prepareToRecord()` from a tap. When `needsSettings` is true, the
+user has to change it in Settings; `openSetupSettings()` opens the page.
+
+### Battery optimization
+
+Some Android phones stop background apps to save power, even with a
+foreground service. If routes are interrupted while the phone is locked, let
+the user open the setting with
+`openSettings(TrackingSettingsDestination.batteryOptimization)`. Recording does
+not require the exemption, so ask only when it helps.
+
+### Troubleshooting
+
+- **No route starts on iOS.** Compare the app with
+  [Platform setup](platform_setup.md): the `location` background mode and the
+  `Info.plist` texts are required.
+- **`google_play_services_unavailable`.** The Android phone has no Google Play
+  services, which the package needs for its location. The route is kept as
+  interrupted.
+- **The `native_journal` check fails.** The store of fixes waiting for Flutter
+  cannot be used, most often because the phone's storage is full. Free some
+  space, then resume the route.
 
 ### `tracking_already_active` or `already_tracking`
 

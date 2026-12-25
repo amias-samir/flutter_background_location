@@ -39,7 +39,12 @@ class RecordedTripsSection extends StatelessWidget {
     this.onExportDiagnostics,
     this.onExportCleaned,
     this.showDiagnostics = true,
+    this.openTrackId,
   });
+
+  /// The route open now, paused or interrupted: its Trip is suspended too,
+  /// but its day has not ended.
+  final String? openTrackId;
 
   /// Whether the cards show quality events and visible gaps and offer the
   /// diagnostic export. Off in a clean build ([RouteRecordingDetail.clean]),
@@ -92,17 +97,22 @@ class RecordedTripsSection extends StatelessWidget {
     final statusColor = switch (trip.status) {
       TripStatus.active => colors.primary,
       TripStatus.suspended => colors.tertiary,
-      TripStatus.completed => const Color(0xFF2E7D32),
+      TripStatus.completed => const Color(0xFF1B5E20),
       TripStatus.failed => colors.error,
     };
-    final canExport = trip.status == TripStatus.completed;
-    final canContinue = trip.isContinuable;
-    final canDelete = trip.status != TripStatus.active;
+    // Between two days, the days so far can be exported.
+    final dayEnded =
+        trip.status == TripStatus.suspended &&
+        trip.currentLegTrackId != openTrackId;
+    final canExport = trip.status == TripStatus.completed || dayEnded;
+    final canContinue = trip.status == TripStatus.completed || dayEnded;
+    final canDelete =
+        trip.status == TripStatus.completed || trip.status == TripStatus.failed;
     final canView = trip.acceptedPointCount > 0 && onViewMap != null;
     final totals = summary.totals;
     return RouteHistoryCard(
       title: trip.routeId ?? trip.id,
-      statusLabel: _statusLabel(trip.status),
+      statusLabel: _statusLabel(trip, dayEnded: dayEnded),
       statusColor: statusColor,
       when:
           '${recordedPeriod(trip.startedAt, trip.endedAt)} · '
@@ -130,7 +140,7 @@ class RecordedTripsSection extends StatelessWidget {
             Icons.add_road_rounded,
             trip.status == TripStatus.completed
                 ? 'Continue completed Trip'
-                : 'Start next day',
+                : 'Start day ${trip.legCount + 1}',
             canContinue && onContinue != null,
           ),
           const PopupMenuDivider(),
@@ -178,12 +188,14 @@ class RecordedTripsSection extends StatelessWidget {
     );
   }
 
-  static String _statusLabel(TripStatus status) => switch (status) {
-    TripStatus.active => 'Active',
-    TripStatus.suspended => 'Suspended',
-    TripStatus.completed => 'Completed',
-    TripStatus.failed => 'Failed',
-  };
+  static String _statusLabel(Trip trip, {required bool dayEnded}) =>
+      switch (trip.status) {
+        TripStatus.active => 'Recording',
+        TripStatus.suspended when dayEnded => 'Day ${trip.legCount} ended',
+        TripStatus.suspended => 'Paused',
+        TripStatus.completed => 'Completed',
+        TripStatus.failed => 'Failed',
+      };
 
   void _perform(RecordedTripAction action, Trip trip) {
     switch (action) {

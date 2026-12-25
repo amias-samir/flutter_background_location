@@ -21,6 +21,8 @@ void main() {
       ...const TrackingConfig(
         iosTerminationRecoveryMode:
             IosTerminationRecoveryMode.significantChange,
+        androidNotificationPauseLabel: 'Pause',
+        androidNotificationStopLabel: 'End day',
       ).toMap().keys,
     };
 

@@ -171,6 +171,33 @@ void main() {
     );
   });
 
+  test('completing a Trip later leaves the end of its last day', () async {
+    final harness = RepositoryHarness();
+    await harness.initialize();
+    final controller = await TrackingClient.openWithTrips(
+      owner: _owner,
+      repository: harness.repository,
+      trackerAdapter: FakeTrackerAdapter(),
+      exportFileWriter: FakeExportFileWriter(),
+      clock: () => harness.now,
+    );
+    addTearDown(controller.dispose);
+    final started = await controller.startTrip(
+      const TripStartRequest(routeId: 'two_days', dayLabel: 'Arrival'),
+    );
+    expect(started.leg.dayLabel, 'Arrival');
+    final ended = await controller.endCurrentDay();
+    final dayEnd = ended.leg.endedAt!;
+
+    harness.now = harness.now.add(const Duration(days: 2));
+    final completed = await controller.completeTrip(started.trip.id);
+
+    final leg = (await controller.loadTripBundle(started.trip.id)).legs.single;
+    expect(leg.endedAt, dayEnd);
+    expect(leg.dayLabel, 'Arrival');
+    expect(completed.trip.endedAt!.isAfter(dayEnd), isTrue);
+  });
+
   test('startup recovers a prepared Continue operation exactly once', () async {
     final harness = RepositoryHarness();
     await harness.initialize();

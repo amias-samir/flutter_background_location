@@ -38,6 +38,140 @@ void main() {
     await controller.dispose();
   });
 
+  test('public fake answers permission requests during setup', () async {
+    TrackingReadiness needs(TrackingReadinessAction? action) =>
+        TrackingReadiness(
+          revision: 1,
+          permissions: action == null
+              ? FakeTrackerAdapter.fullyReadyPermissionState
+              : TrackingPermissionFixtures.notDetermined,
+          capabilities: FakeTrackerAdapter.fullySupportedCapabilityReport,
+          issues: <TrackingReadinessIssue>[
+            if (action != null)
+              TrackingReadinessIssue(
+                code: action.name,
+                action: action,
+                blocking: true,
+              ),
+          ],
+          nextAction: action ?? TrackingReadinessAction.none,
+        );
+    final controller = FakeTrackingController(
+      owner: const TrackingOwner(userId: 'user', organizationId: 'org'),
+      readiness: needs(TrackingReadinessAction.requestForegroundLocation),
+    );
+    addTearDown(controller.dispose);
+
+    // Without answers a request changes nothing, like a user who refuses.
+    expect((await controller.requestNextPermission()).canStart, isFalse);
+
+    final asked = <TrackingReadinessAction>[];
+    controller.onSetupStep = (step) {
+      asked.add(step);
+      return needs(
+        step == TrackingReadinessAction.requestForegroundLocation
+            ? TrackingReadinessAction.requestNotification
+            : null,
+      );
+    };
+    expect((await controller.requestNextPermission()).canStart, isFalse);
+    expect((await controller.requestNextPermission()).canStart, isTrue);
+    expect(asked, <TrackingReadinessAction>[
+      TrackingReadinessAction.requestForegroundLocation,
+      TrackingReadinessAction.requestNotification,
+    ]);
+    expect(controller.currentSession.allowedActions.canStartNew, isTrue);
+  });
+
+  test('public Trip fake follows a journey over several days', () async {
+    var now = DateTime.utc(2026, 8, 25, 8);
+    const owner = TrackingOwner(userId: 'user', organizationId: 'org');
+    final controller =
+        FakeTrackingTripController(owner: owner, clock: () => now);
+    Matcher refuses(String code) => throwsA(
+          isA<TrackingException>().having((error) => error.code, 'code', code),
+        );
+    Future<List<TripStatus>> open() async => <TripStatus>[
+          for (final trip in (await controller.listTripPage(
+            const TripQuery(
+              owner: owner,
+              statuses: <TripStatus>{TripStatus.active, TripStatus.suspended},
+            ),
+          ))
+              .items)
+            trip.status,
+        ];
+
+    final first = await controller.startTrip(
+      const TripStartRequest(
+        routeId: 'valley',
+        routePresentation: MultiDayRoutePresentation.connectDailyLegs,
+      ),
+    );
+    final tripId = first.trip.id;
+    controller
+      ..emitPoint(latitude: 27.7, longitude: 85.3)
+      ..emitPoint(latitude: 27.701, longitude: 85.3);
+    expect(await open(), <TripStatus>[TripStatus.active]);
+    await controller.pauseCurrentTrack();
+    expect(await open(), <TripStatus>[TripStatus.suspended]);
+    await expectLater(controller.endCurrentDay(), refuses('trip_not_active'));
+    expect(
+      (await controller.continueTrip(tripId)).disposition,
+      TripContinueDisposition.resumedInterruptedLeg,
+    );
+
+    now = now.add(const Duration(hours: 9));
+    final ended = await controller.endCurrentDay();
+    expect(ended.trip.status, TripStatus.suspended);
+    expect(ended.trip.isContinuable, isTrue);
+    expect(controller.currentSession.allowedActions.canStartNew, isTrue);
+    await expectLater(
+      controller.deleteTrip(tripId),
+      refuses('trip_not_terminal'),
+    );
+
+    now = now.add(const Duration(hours: 15));
+    final second = await controller.continueTrip(tripId);
+    expect(second.disposition, TripContinueDisposition.createdLeg);
+    expect(second.leg.legNumber, 2);
+    expect(second.trip.routeId, first.trip.routeId);
+    controller
+      ..emitPoint(latitude: 27.702, longitude: 85.3)
+      ..emitPoint(latitude: 27.703, longitude: 85.3);
+    final completed = await controller.completeTrip(tripId);
+    expect(completed.trip.status, TripStatus.completed);
+    expect(completed.trip.acceptedPointCount, 4);
+    await expectLater(
+      controller.continueTrip(tripId),
+      refuses('completed_trip_confirmation_required'),
+    );
+
+    final report = await controller.assembleTripRouteGeometry(tripId);
+    expect(report.inferredConnectorCount, 1);
+    final export = await controller.exportTrip(
+      tripId: tripId,
+      format: TrackExportFormat.gpx,
+    );
+    expect(export.pointCount, 4);
+    await expectLater(
+      controller.deleteTrack(second.leg.trackId),
+      refuses('track_is_trip_leg'),
+    );
+    await controller.deleteTrip(tripId);
+    expect(await controller.getTrip(tripId), isNull);
+
+    // A route started on its own is a Trip of one day, as on a phone.
+    final single =
+        await controller.startNewTrack(const TrackStartRequest(owner: owner));
+    await controller.completeCurrentTrack();
+    expect(
+      (await controller.getTrip(single.trackId))!.status,
+      TripStatus.completed,
+    );
+    await controller.dispose();
+  });
+
   test('fake adapter records read-only readiness without prompting', () async {
     final adapter = FakeTrackerAdapter();
     await adapter.initialize();

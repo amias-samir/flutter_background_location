@@ -261,6 +261,18 @@ abstract interface class TripUploadOutboxRepository {
   );
 }
 
+/// Optional: tells a day of a multi-day Trip from a route started on its own,
+/// and names it.
+abstract interface class TripDayRepository {
+  /// The Trip [trackId] records a day of, when `startTrip` or `continueTrip`
+  /// started it. Null for a route started on its own, although every route
+  /// has a Trip row.
+  Future<String?> tripOfDay(String trackId);
+
+  /// Stores the host's name for the day [trackId] records.
+  Future<void> labelTripDay(String trackId, String label);
+}
+
 /// Optional destructive capability used by confirmed whole-Trip erasure.
 abstract interface class TripPrivacyRepository {
   Future<void> eraseTripForOwner(TrackingOwner owner, String tripId);

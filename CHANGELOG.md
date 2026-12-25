@@ -1,5 +1,70 @@
 ## 2.0.0
 
+- **Upgrading from 1.x:** see "From 1.x to 2.0" in `MIGRATION.md`. Flutter 3.47
+  (Dart 3.13) or later is required.
+- **From a fresh install to recording in one call.** `prepareToRecord()` asks
+  for every permission in the order the platform needs, from one tap, and
+  `openSetupSettings()` opens the page that fixes what is missing.
+  - `TrackingLifecycleActions.needsSetup` and `TrackingReadiness.needsSettings`
+    tell the UI what to show. Readiness refreshes when the user returns to the
+    app.
+  - Android notices when it will show no more dialogs for a permission and
+    sends the user to Settings instead. New issue codes:
+    `notification_permission_requires_settings` and
+    `activity_recognition_requires_settings`.
+- **More on the opened controller.** It implements `TrackingExportController`,
+  `TrackingManagedExportController` and `TrackingPrivacyController`, so a host
+  exports, aborts and erases without building the services itself.
+  `currentSession` is up to date when a command returns.
+- **Changed: the Android notification's Stop ends the day of a multi-day
+  Trip** and leaves the Trip open. It still completes a route started on its
+  own. `androidNotificationPauseLabel` and `androidNotificationStopLabel` name
+  the two buttons.
+- **Changed: routes are left out of phone backups** (Google and iCloud) unless
+  `TrackingConfiguration.includeRoutesInBackup` is set. On Android the
+  database moves once to the no-backup folder.
+- **Fixed: situations after which no route could be started.**
+  - After Stop in the notification, after switching accounts, after location
+    access was revoked, and on a phone restored from a backup.
+  - One outdated notification action, one failed Pause, or a declined Always
+    request on iOS no longer blocks every later command.
+  - A route that was interrupted before a reboot stays interrupted, and a
+    route the phone is still recording is taken over instead of stopped.
+  - iOS: a relaunch while the phone is locked keeps recording.
+- **Fixed: ways to lose recorded fixes or routes.**
+  - A damaged native journal or route database is set aside for 30 days
+    instead of being deleted or blocking the app, and the readable waiting
+    fixes are kept (`native_journal_repaired`, `route_database_replaced`).
+  - Fixes left over from one route are never stored in another one.
+  - A full phone storage no longer makes the Android service restart in a
+    loop, and one failed write or a silent provider no longer ends or stalls
+    a recording.
+  - A phone without Google Play services says so
+    (`google_play_services_unavailable`) instead of retrying for two minutes.
+  - Aborting a day of a multi-day Trip keeps the earlier days, completing a
+    Trip later keeps the end time of its last day, and
+    `TripStartRequest.dayLabel` is stored.
+- **More accurate stops and distance.**
+  - Indoor visits with few GPS fixes are recorded as stops, and a stop ends
+    when the phone was last seen there, not when the next fix arrives.
+  - A restart whose first fix is rejected no longer adds a straight line to
+    the distance.
+  - iOS: walks are no longer thinned when Core Motion reports no change, and
+    fixes older than the start of the recording are left out.
+  - The Medium preset samples as documented on both platforms.
+  - Fixes are ordered by a clock that cannot jump, so changing the phone's
+    time does not break a route.
+  - Without the activity permission, adaptive routes still find stops.
+  - Routes recorded by 1.0.0 get their stops too.
+  - A jump nobody can have travelled, as with jammed or simulated GPS, starts
+    a new segment, and the line across it does not count as distance.
+- **Faster first open after an upgrade.** Totals of older routes are computed
+  in the background, one route that fails no longer stops the others, and an
+  export interrupted by a crash no longer blocks clean-up.
+- `FakeTrackingTripController` in the testing library drives multi-day Trips in
+  widget tests, and `FakeTrackingController.onSetupStep` plays the user's
+  answers to permission requests.
+
 - Reliability fixes (no change to what is recorded or decided):
   - Android: a temporary Google Play services failure (an update, a lost
     connection) no longer ends the route. Location requests are retried for
@@ -290,8 +355,8 @@
     a tolerance but never narrows it. The stop hold radius is 25–60 m.
     Nothing inside it ends a stop; a pause ends inside it only on walking
     shown by both a Doppler speed and confirmed readings. A precise Doppler
-    standstill outranks lagging moving readings. A stay counts its two
-    minutes only over evidence, so a provider silence never becomes a stop
+    standstill outranks lagging moving readings. A stay counts its
+    minimum duration only over evidence, so a provider silence never becomes a stop
     on one phone and nothing on the other. Each fix is decided only from the
     evidence stored with it, so live, restarted, journal-drained and
     offline decisions agree.

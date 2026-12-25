@@ -1,0 +1,87 @@
+{
+  "note": "Lifecycle command lease shared by Kotlin and Swift NativeCommandCoordinator and the Dart test fake. A lease belongs to one Flutter engine, route and session token. The durable session is what the phone keeps across restarts; a live session is capturing now. A failed session that is not live has nothing left to protect, so another route may replace it. Paused and interrupted sessions are resumable and keep the lease until they are stopped. step op 'session' changes the durable session as native code would; 'expect' is ok, replayed or an error code.",
+  "scenarios": [
+    {
+      "name": "an idle phone grants a lease and repeats it to the same engine",
+      "session": {"trackId": null, "state": "idle", "token": null, "live": false},
+      "steps": [
+        {"op": "acquire", "engine": "e1", "trackId": "a", "token": "ta", "expect": "ok"},
+        {"op": "acquire", "engine": "e1", "trackId": "a", "token": "ta", "expect": "ok"},
+        {"op": "begin", "engine": "e1", "trackId": "a", "token": "ta", "commandId": "c1", "revision": 0, "expect": "ok"},
+        {"op": "complete", "expectRevision": 1},
+        {"op": "begin", "engine": "e1", "trackId": "a", "token": "ta", "commandId": "c1", "revision": 0, "expect": "replayed"},
+        {"op": "begin", "engine": "e1", "trackId": "a", "token": "ta", "commandId": "c2", "revision": 0, "expect": "native_command_revision_conflict"},
+        {"op": "begin", "engine": "e1", "trackId": "a", "token": "ta", "commandId": "c2", "revision": 1, "expect": "ok"},
+        {"op": "begin", "engine": "e1", "trackId": "a", "token": "ta", "commandId": "c3", "revision": 1, "expect": "native_command_in_progress"},
+        {"op": "fail"},
+        {"op": "begin", "engine": "e1", "trackId": "a", "token": "ta", "commandId": "c3", "revision": 1, "expect": "ok"}
+      ]
+    },
+    {
+      "name": "a held lease must be released before another route binds",
+      "session": {"trackId": null, "state": "idle", "token": null, "live": false},
+      "steps": [
+        {"op": "acquire", "engine": "e1", "trackId": "a", "token": "ta", "expect": "ok"},
+        {"op": "session", "trackId": "a", "state": "tracking", "live": true},
+        {"op": "session", "trackId": null, "state": "idle", "live": false},
+        {"op": "acquire", "engine": "e1", "trackId": "b", "token": "tb", "expect": "native_command_lease_conflict"},
+        {"op": "release", "engine": "e1"},
+        {"op": "acquire", "engine": "e1", "trackId": "b", "token": "tb", "expect": "ok"}
+      ]
+    },
+    {
+      "name": "another engine cannot take or use a lease",
+      "session": {"trackId": null, "state": "idle", "token": null, "live": false},
+      "steps": [
+        {"op": "acquire", "engine": "e1", "trackId": "a", "token": "ta", "expect": "ok"},
+        {"op": "acquire", "engine": "e2", "trackId": "a", "token": "ta", "expect": "native_command_lease_conflict"},
+        {"op": "begin", "engine": "e2", "trackId": "a", "token": "ta", "commandId": "c1", "revision": 0, "expect": "native_command_lease_conflict"},
+        {"op": "release", "engine": "e2"},
+        {"op": "acquire", "engine": "e2", "trackId": "a", "token": "ta", "expect": "native_command_lease_conflict"},
+        {"op": "release", "engine": "e1"},
+        {"op": "acquire", "engine": "e2", "trackId": "a", "token": "ta", "expect": "ok"}
+      ]
+    },
+    {
+      "name": "a paused route keeps the phone until it is stopped",
+      "session": {"trackId": "a", "state": "paused", "token": "ta", "live": false},
+      "steps": [
+        {"op": "acquire", "engine": "e1", "trackId": "b", "token": "tb", "expect": "native_command_lease_conflict"},
+        {"op": "acquire", "engine": "e1", "trackId": "a", "token": "ta", "expect": "ok"},
+        {"op": "session", "trackId": null, "state": "idle", "live": false},
+        {"op": "release", "engine": "e1"},
+        {"op": "acquire", "engine": "e1", "trackId": "b", "token": "tb", "expect": "ok"}
+      ]
+    },
+    {
+      "name": "an interrupted route keeps the phone until it is stopped",
+      "session": {"trackId": "a", "state": "interrupted", "token": "ta", "live": false},
+      "steps": [
+        {"op": "acquire", "engine": "e1", "trackId": "b", "token": "tb", "expect": "native_command_lease_conflict"}
+      ]
+    },
+    {
+      "name": "a failed route that is not capturing gives way to a new one",
+      "session": {"trackId": "a", "state": "failed", "token": "ta", "live": false},
+      "steps": [
+        {"op": "acquire", "engine": "e1", "trackId": "b", "token": "tb", "expect": "ok"},
+        {"op": "begin", "engine": "e1", "trackId": "b", "token": "tb", "commandId": "c1", "revision": 0, "expect": "ok"}
+      ]
+    },
+    {
+      "name": "a failed state never releases a live capture",
+      "session": {"trackId": "a", "state": "failed", "token": "ta", "live": true},
+      "steps": [
+        {"op": "acquire", "engine": "e1", "trackId": "b", "token": "tb", "expect": "native_command_lease_conflict"}
+      ]
+    },
+    {
+      "name": "a route with another session token is refused",
+      "session": {"trackId": "a", "state": "tracking", "token": "ta", "live": true},
+      "steps": [
+        {"op": "acquire", "engine": "e1", "trackId": "a", "token": "other", "expect": "native_command_lease_conflict"},
+        {"op": "acquire", "engine": "e1", "trackId": "", "token": "ta", "expect": "native_command_lease_invalid"}
+      ]
+    }
+  ]
+}

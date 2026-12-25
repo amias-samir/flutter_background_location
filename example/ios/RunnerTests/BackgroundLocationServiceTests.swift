@@ -56,4 +56,31 @@ final class BackgroundLocationServiceTests: XCTestCase {
     service.locationManager(CLLocationManager(), didFailWithError: CLError(.locationUnknown))
     XCTAssertEqual(service.stateMap()["state"] as? String, "paused")
   }
+
+  // IOS-1: `isProtectedDataAvailable` is false on every locked phone, also
+  // long after the first unlock, when the state is perfectly readable.
+  func testARelaunchWhileLockedRestoresTheRoute() {
+    defaults.set("paused", forKey: "flutter_background_location.lifecycle")
+    defaults.set("route-1", forKey: "flutter_background_location.track_id")
+    let service = BackgroundLocationService(
+      userDefaults: defaults, protectedDataAvailable: { false })
+    XCTAssertEqual(service.stateMap()["state"] as? String, "paused")
+    XCTAssertEqual(service.stateMap()["trackId"] as? String, "route-1")
+  }
+
+  // Before the first unlock after a boot nothing can be read; the state must
+  // be neither lost nor overwritten.
+  func testUnreadableStateIsRestoredOnceItCanBeRead() {
+    let service = BackgroundLocationService(
+      userDefaults: defaults, protectedDataAvailable: { false })
+    XCTAssertEqual(service.stateMap()["state"] as? String, "idle")
+    XCTAssertNil(defaults.object(forKey: "flutter_background_location.lifecycle"))
+
+    defaults.set("paused", forKey: "flutter_background_location.lifecycle")
+    defaults.set("route-1", forKey: "flutter_background_location.track_id")
+    let initialized = expectation(description: "initialized")
+    service.initialize { _ in initialized.fulfill() }
+    wait(for: [initialized], timeout: 10)
+    XCTAssertEqual(service.stateMap()["state"] as? String, "paused")
+  }
 }

@@ -6,15 +6,15 @@ import 'package:flutter_background_location_tracker_example/route_map_page.dart'
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maplibre_gl/maplibre_gl.dart' as maplibre;
 
-/// A two-point route with one stop, built without the package.
-RouteGeometry _route() {
+/// A two-point route with one stop, built without the package; a
+/// [roundTrip] comes back to its start.
+RouteGeometry _route({bool roundTrip = false}) {
   const start = maplibre.LatLng(0.5, 0.5);
   const end = maplibre.LatLng(0.5, 0.501);
+  final points = <maplibre.LatLng>[start, end, if (roundTrip) start];
   return RouteGeometry(
-    segments: const <List<maplibre.LatLng>>[
-      <maplibre.LatLng>[start, end],
-    ],
-    points: const <maplibre.LatLng>[start, end],
+    segments: <List<maplibre.LatLng>>[points],
+    points: points,
     gapMarkers: const <maplibre.LatLng>[maplibre.LatLng(0.5, 0.5005)],
     bounds: maplibre.LatLngBounds(southwest: start, northeast: end),
     center: const maplibre.LatLng(0.5, 0.5005),
@@ -193,6 +193,67 @@ void main() {
     expect(find.text('Route details are ready.'), findsNothing);
   });
 
+  group('the sheet', () {
+    Future<void> pumpPage(
+      WidgetTester tester, {
+      Size size = const Size(390, 844),
+    }) async {
+      tester.view
+        ..physicalSize = size * 3
+        ..devicePixelRatio = 3;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: RouteMapPage(
+            title: 'walk',
+            initialContinuity:
+                RouteGeometryContinuity.mergeAutomaticCallbackGaps,
+            loader: (_, _) async => RouteMapContent(route: _route()),
+            mapBuilder: (key, route, showDiagnostics, fitPadding) =>
+                const ColoredBox(color: Color(0xFFE0E0E0)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Finder stop() => find.text('12 min').hitTestable();
+
+    testWidgets('opens without a drag, and a tapped stop gives the map back', (
+      tester,
+    ) async {
+      await pumpPage(tester);
+      expect(stop(), findsNothing);
+
+      await tester.tap(find.byTooltip('Show or hide the route details'));
+      await tester.pumpAndSettle();
+      expect(stop(), findsOneWidget);
+
+      await tester.tap(stop());
+      await tester.pumpAndSettle();
+      expect(stop(), findsNothing, reason: 'the sheet is collapsed again');
+    });
+
+    testWidgets('reaches the stops on a phone held sideways', (tester) async {
+      await pumpPage(tester, size: const Size(740, 360));
+      await tester.tap(find.byTooltip('Show or hide the route details'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.text('12 min'), 80);
+      expect(tester.takeException(), isNull);
+      expect(stop(), findsOneWidget);
+    });
+
+    testWidgets('leaves the credit of the map in sight', (tester) async {
+      await pumpPage(tester);
+      final credit = find.textContaining('OpenStreetMap');
+      expect(credit.hitTestable(), findsOneWidget);
+      expect(
+        tester.getBottomLeft(credit).dy,
+        lessThan(tester.getTopLeft(find.byType(RouteMapHeader)).dy),
+      );
+    });
+  });
+
   group('map layers', () {
     test('the route is one feature collection of line strings', () {
       final lines = routeFeatureCollection(_route().segments);
@@ -240,6 +301,27 @@ void main() {
         'start': '#2e7d32',
         'end': '#c62828',
       });
+    });
+
+    test('the pins of a round trip stand side by side', () {
+      List<Object?> offsets(RouteGeometry route) => <Object?>[
+        for (final feature
+            in markerFeatureCollection(
+                  route,
+                  showDiagnostics: false,
+                )['features']
+                as List<Map<String, dynamic>>)
+          if (feature['id'] == 'start' || feature['id'] == 'end')
+            (feature['properties'] as Map)['offset'],
+      ];
+      expect(offsets(_route()), <List<double>>[
+        <double>[0, 0],
+        <double>[0, 0],
+      ]);
+      expect(offsets(_route(roundTrip: true)), <List<double>>[
+        <double>[-13, 0],
+        <double>[13, 0],
+      ]);
     });
 
     test('stop labels have a source of their own', () {

@@ -29,6 +29,7 @@ final class NativeTrackerAdapter
         NativeRecordingDetailAdapter,
         NativeTrackingHealthAdapter,
         TrackScopedNativeDataAdapter,
+        RouteBackupAdapter,
         CommandLeaseTrackerAdapter {
   NativeTrackerAdapter({
     MethodChannel? methodChannel,
@@ -569,6 +570,34 @@ final class NativeTrackerAdapter
       };
     }
   }
+
+  @override
+  Future<String> prepareRouteDatabase({
+    required String path,
+    required bool includeInBackup,
+  }) async {
+    if (!await _controlsRouteBackup()) return path;
+    return await _methodChannel.invokeMethod<String>(
+          'prepareRouteDatabase',
+          <String, Object?>{'path': path, 'includeInBackup': includeInBackup},
+        ) ??
+        path;
+  }
+
+  @override
+  Future<void> applyRouteDatabaseBackup({
+    required String path,
+    required bool includeInBackup,
+  }) async {
+    if (!await _controlsRouteBackup()) return;
+    await _methodChannel.invokeMethod<Object?>(
+      'applyRouteDatabaseBackup',
+      <String, Object?>{'path': path, 'includeInBackup': includeInBackup},
+    );
+  }
+
+  Future<bool> _controlsRouteBackup() async => (await protocolInfo())
+      .supports(NativeTrackingCapabilities.routeBackupControl);
 
   @override
   Future<int> clearNativeTrackData(String trackId) async {

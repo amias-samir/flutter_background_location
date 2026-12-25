@@ -1,0 +1,99 @@
+import Foundation
+
+/// The copy of a SQLite file that could no longer be read, kept beside the new
+/// file that replaced it: what it holds may still be recovered by hand.
+struct DamagedDatabaseCopy {
+  /// How long the copy is kept.
+  static let lifetime: TimeInterval = 30 * 24 * 60 * 60
+
+  // SQLite finds a database's logs by name, so they move together.
+  private static let fileSuffixes = ["", "-wal", "-journal"]
+  /// Beside the copy: when it was set aside, as text. File timestamps are a
+  /// required-reason API, so they are not read.
+  private static let noteSuffix = ".set-aside"
+
+  /// The file in use, not the copy.
+  let database: URL
+  var fileManager = FileManager.default
+
+  var url: URL { sibling(database, ".damaged") }
+
+  private func sibling(_ url: URL, _ suffix: String) -> URL {
+    url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent + suffix)
+  }
+
+  /// When the copy was set aside; nil without one.
+  func date() -> Date? {
+    guard fileManager.fileExists(atPath: url.path) else { return nil }
+    if let text = try? String(contentsOf: sibling(url, Self.noteSuffix), encoding: .utf8),
+      let seconds = TimeInterval(text)
+    {
+      return Date(timeIntervalSince1970: seconds)
+    }
+    // The note could not be written then; the age counts from now.
+    return writeNote()
+  }
+
+  @discardableResult
+  private func writeNote() -> Date {
+    let now = Date()
+    try? Data(String(now.timeIntervalSince1970).utf8).write(
+      to: sibling(url, Self.noteSuffix),
+      options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+    )
+    return now
+  }
+
+  /// Moves the database and its logs aside, replacing an older copy. The
+  /// database must be closed.
+  func setAside() throws {
+    delete()
+    // Shared memory only indexes the log and is rebuilt from it.
+    try? fileManager.removeItem(at: sibling(database, "-shm"))
+    for suffix in Self.fileSuffixes {
+      let source = sibling(database, suffix)
+      guard fileManager.fileExists(atPath: source.path) else { continue }
+      try fileManager.moveItem(at: source, to: sibling(url, suffix))
+    }
+    writeNote()
+  }
+
+  func delete() {
+    for suffix in Self.fileSuffixes + ["-shm", Self.noteSuffix] {
+      try? fileManager.removeItem(at: sibling(url, suffix))
+    }
+  }
+
+  func deleteWhenExpired() {
+    if let date = date(), Date().timeIntervalSince(date) > Self.lifetime { delete() }
+  }
+}
+
+/// Reads the rows of a damaged table around the pages nobody can read.
+enum DamagedTableReader {
+  // Enough to step around many damaged pages; a table whose root is damaged
+  // fails everywhere and must not keep the caller waiting.
+  private static let maximumFailures = 2_000
+
+  /// Calls `read` for the row IDs in `rows`, in order. A range that throws is
+  /// halved until the rows that cannot be read stand alone, so `read` can see
+  /// a row twice.
+  static func readAround(
+    _ rows: ClosedRange<Int64>,
+    read: (ClosedRange<Int64>) throws -> Void
+  ) {
+    var waiting = [rows]
+    var failures = 0
+    while failures < maximumFailures, let range = waiting.popLast() {
+      do {
+        try read(range)
+      } catch {
+        failures += 1
+        guard range.lowerBound < range.upperBound else { continue }
+        let middle = range.lowerBound + (range.upperBound - range.lowerBound) / 2
+        waiting.append(middle + 1...range.upperBound)
+        waiting.append(range.lowerBound...middle)
+      }
+    }
+  }
+}

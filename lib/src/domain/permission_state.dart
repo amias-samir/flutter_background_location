@@ -28,6 +28,8 @@ final class TrackingPermissionState {
     this.notificationGranted = true,
     this.requiresSettings = false,
     this.canRequestBackground = false,
+    this.notificationRequiresSettings = false,
+    this.activityRequiresSettings = false,
     this.message,
   });
 
@@ -54,6 +56,13 @@ final class TrackingPermissionState {
 
   /// Whether the platform can still show a background-location prompt.
   final bool canRequestBackground;
+
+  /// Whether the notification permission was denied for good, so a request
+  /// would show nothing.
+  final bool notificationRequiresSettings;
+
+  /// Whether the motion/activity permission was denied for good.
+  final bool activityRequiresSettings;
 
   /// Optional platform guidance suitable for display to the user.
   final String? message;
@@ -96,6 +105,10 @@ final class TrackingPermissionState {
       notificationGranted: map['notificationGranted'] as bool? ?? true,
       requiresSettings: map['requiresSettings'] as bool? ?? false,
       canRequestBackground: map['canRequestBackground'] as bool? ?? false,
+      notificationRequiresSettings:
+          map['notificationRequiresSettings'] as bool? ?? false,
+      activityRequiresSettings:
+          map['activityRequiresSettings'] as bool? ?? false,
       message: map['message'] as String?,
     );
   }

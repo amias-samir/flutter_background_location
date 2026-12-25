@@ -1,6 +1,13 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import 'route_totals.dart';
+
+/// Whether the user reads with text so large that side-by-side layouts no
+/// longer fit a phone.
+bool usesLargeText(BuildContext context) =>
+    MediaQuery.textScalerOf(context).scale(10) > 13;
 
 /// A figure over its label: "1.49 km" over "Distance", with an optional
 /// [note] below ("recorded 1.78 km").
@@ -53,7 +60,7 @@ class StatTile extends StatelessWidget {
             Flexible(
               child: Text(
                 label,
-                maxLines: 1,
+                maxLines: usesLargeText(context) ? 2 : 1,
                 overflow: TextOverflow.ellipsis,
                 style: muted,
               ),
@@ -72,7 +79,7 @@ class StatTile extends StatelessWidget {
   }
 }
 
-/// [children] in rows of [columns] equal cells.
+/// [children] in rows of [columns] equal cells, fewer with large text.
 class StatGrid extends StatelessWidget {
   const StatGrid({
     super.key,
@@ -93,6 +100,9 @@ class StatGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final columns = usesLargeText(context)
+        ? math.max(1, math.min(2, this.columns - 1))
+        : this.columns;
     final rows = <Widget>[];
     for (var start = 0; start < children.length; start += columns) {
       final cells = children.skip(start).take(columns).toList();
@@ -464,8 +474,8 @@ List<String> routeHistoryDetails(
 }) => <String>[
   ?totals?.stepsText,
   if (totals != null && showDiagnostics)
-    '${totals.qualityEventCount} quality event(s) • '
-        '${totals.visibleGapCount} visible gap(s)',
+    '${countOf(totals.qualityEventCount, 'quality event')} • '
+        '${countOf(totals.visibleGapCount, 'visible gap')}',
 ];
 
 /// A history overflow-menu entry; [destructive] ones are drawn in red.
@@ -480,14 +490,14 @@ PopupMenuItem<T> historyMenuItem<T>(
   enabled: enabled,
   child: Row(
     children: <Widget>[
-      Icon(icon, color: destructive ? Colors.red : null),
+      Icon(icon, color: destructive ? const Color(0xFFB3261E) : null),
       const SizedBox(width: 12),
       Flexible(
         child: Text(
           label,
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
-          style: destructive ? const TextStyle(color: Colors.red) : null,
+          style: destructive ? const TextStyle(color: Color(0xFFB3261E)) : null,
         ),
       ),
     ],

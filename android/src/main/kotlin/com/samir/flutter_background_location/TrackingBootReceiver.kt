@@ -22,6 +22,7 @@ class TrackingBootReceiver : BroadcastReceiver() {
         val decision = TrackingServiceLifecycle.bootRestore(
             trackingEnabled = store.trackingEnabled,
             isPaused = store.isPaused,
+            isInterrupted = store.state == TrackingStateStore.STATE_INTERRUPTED,
             hasTrackId = store.activeTrackId != null,
             sdkInt = Build.VERSION.SDK_INT,
             hasForegroundLocation = granted(context, Manifest.permission.ACCESS_FINE_LOCATION) ||

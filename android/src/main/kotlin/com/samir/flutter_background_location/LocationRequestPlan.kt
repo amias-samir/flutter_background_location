@@ -9,8 +9,8 @@ import com.google.android.gms.location.Priority
  * only turns it into a `LocationRequest`.
  *
  * Sampling policy 1 is the request routes used before policy 2. Policy 2
- * (`samplingPolicyVersion` 2) changes only the high-accuracy moving profile
- * with an interval above one second: an unfiltered 1 Hz stream, sampled to
+ * (`samplingPolicyVersion` 2) changes only the moving profile of the High and
+ * Precised presets with an interval above one second: an unfiltered 1 Hz stream, sampled to
  * one fix per interval or a turn whatever the distance moved, so walking,
  * standing and driving all record at the interval. The stationary profile and
  * the balanced and low-power accuracies keep policy 1.

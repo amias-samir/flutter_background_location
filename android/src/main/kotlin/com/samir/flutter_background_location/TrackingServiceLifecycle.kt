@@ -34,12 +34,14 @@ internal object TrackingServiceLifecycle {
     fun bootRestore(
         trackingEnabled: Boolean,
         isPaused: Boolean,
+        isInterrupted: Boolean,
         hasTrackId: Boolean,
         sdkInt: Int,
         hasForegroundLocation: Boolean,
         hasBackgroundLocation: Boolean,
     ): BootRestore {
-        if (!trackingEnabled || isPaused || !hasTrackId) return BootRestore.SKIP
+        // An interrupted route waits for the user to resume it.
+        if (!trackingEnabled || isPaused || isInterrupted || !hasTrackId) return BootRestore.SKIP
         if (!hasForegroundLocation) return BootRestore.INTERRUPT
         if (sdkInt >= API_Q && !hasBackgroundLocation) return BootRestore.INTERRUPT
         return BootRestore.RESTORE
@@ -91,4 +93,57 @@ internal object ProviderRetryPolicy {
 
     /** Delay before retry number [attempt] (from 1), or null when exhausted. */
     fun delayMs(attempt: Int): Long? = delaysMs.getOrNull(attempt - 1)
+
+    /** Status message of a route a phone without Google Play services cannot record. */
+    const val PLAY_SERVICES_UNAVAILABLE = "google_play_services_unavailable"
+
+    /**
+     * `ConnectionResult` codes of a phone where Google Play services is
+     * missing, disabled or not genuine. No retry can help there; an update in
+     * progress is temporary.
+     */
+    private val missingPlayServices = setOf(
+        1, // SERVICE_MISSING
+        3, // SERVICE_DISABLED
+        9, // SERVICE_INVALID
+    )
+
+    fun isPlayServicesMissing(connectionResult: Int): Boolean =
+        connectionResult in missingPlayServices
+}
+
+/**
+ * Notices a location request that stopped delivering without an error, as
+ * happens when Play services restarts and loses it. It is asked for again
+ * after a long silence, then ever less often: a phone indoors is silent for
+ * good reasons.
+ */
+internal class ProviderSilenceWatch {
+    private var quietSinceMs = 0L
+    private var attempts = 0
+
+    /** Capture started, or the provider delivered. */
+    @Synchronized
+    fun reset(nowMs: Long) {
+        quietSinceMs = nowMs
+        attempts = 0
+    }
+
+    /** Whether to request locations again now; counts as an attempt when so. */
+    @Synchronized
+    fun shouldRequestAgain(nowMs: Long, expectedIntervalMs: Long): Boolean {
+        val first = maxOf(FIRST_WAIT_MS, expectedIntervalMs * EXPECTED_INTERVALS)
+        val wait = minOf(first shl minOf(attempts, MAX_DOUBLINGS), maxOf(first, MAX_WAIT_MS))
+        if (nowMs - quietSinceMs < wait) return false
+        quietSinceMs = nowMs
+        attempts += 1
+        return true
+    }
+
+    companion object {
+        const val FIRST_WAIT_MS = 5L * 60L * 1_000L
+        const val MAX_WAIT_MS = 60L * 60L * 1_000L
+        private const val EXPECTED_INTERVALS = 10L
+        private const val MAX_DOUBLINGS = 10
+    }
 }

@@ -19,6 +19,7 @@ final class TrackingPrivacyService implements TrackingPrivacyController {
     required this.tracker,
     required this.owner,
     this.managedExports,
+    this.onCaptureStopped,
     String Function()? operationIdGenerator,
   }) : _operationIdGenerator =
             operationIdGenerator ?? (() => const Uuid().v4());
@@ -27,6 +28,11 @@ final class TrackingPrivacyService implements TrackingPrivacyController {
   final TrackerAdapter tracker;
   final TrackingOwner owner;
   final TrackingManagedExportController? managedExports;
+
+  /// Runs once the phone was told to stop and before the route changes, so
+  /// fixes still on their way are stored first. The controller returned by
+  /// `TrackingClient.open` sets it.
+  final Future<void> Function()? onCaptureStopped;
   final String Function() _operationIdGenerator;
 
   OwnerScopedTrackRepository get _ownerStore {
@@ -330,6 +336,13 @@ final class TrackingPrivacyService implements TrackingPrivacyController {
       );
     }
     await tracker.stop(trackId: track.id, reason: reason);
+    await onCaptureStopped?.call();
+    // The stopped route's lease would refuse the next route.
+    final adapter = tracker;
+    if (adapter is CommandLeaseTrackerAdapter) {
+      await (adapter as CommandLeaseTrackerAdapter)
+          .releaseCommandLease(trackId: track.id);
+    }
   }
 
   Future<String> _clearNativeTrack(String trackId) async {

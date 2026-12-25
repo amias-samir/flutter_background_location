@@ -9,6 +9,7 @@ import '../domain/track_geodesy.dart';
 import '../domain/track_point.dart';
 import '../domain/track_segment.dart';
 import '../domain/track_stop.dart';
+import '../domain/track_stop_places.dart';
 import '../domain/tracking_config.dart';
 import '../domain/tracking_configuration_epoch.dart';
 import '../domain/tracking_error.dart';
@@ -94,15 +95,21 @@ final class RouteDetailService {
     };
     final config = track.config;
     // A long route's replay runs off the UI isolate.
-    final review = await Isolate.run(
-      () => const RouteReviewer().review(
+    final review = await Isolate.run(() {
+      final review = const RouteReviewer().review(
         trackId: trackId,
         points: points,
         segments: segments,
         epochs: epochsById,
         fallbackConfig: config,
-      ),
-    );
+      );
+      // An explicit capture intent keeps no stays while it records, so its
+      // stops come from the offline stay rule, reviewed or not.
+      return config.captureIntent == RouteCaptureIntent.adaptive
+          ? review
+          : review
+              .withStops(TrackStopPlaces.merge(deriveStops(bundle, config)));
+    });
     await reviews.storeRouteReview(review);
   }
 
@@ -120,20 +127,13 @@ final class RouteDetailService {
     final store = repository;
     if (store is! RouteReviewRepository) return;
     final reviews = store as RouteReviewRepository;
-    final seen = <String>{};
-    while (true) {
-      final pending = (await reviews.tracksAwaitingReview(
-        limit: batch,
-        owner: owner,
-      ))
-          .where(seen.add)
-          .toList();
-      if (pending.isEmpty) return;
-      for (final trackId in pending) {
-        await beforeEach?.call();
-        await ensureReviewed(trackId);
-      }
-    }
+    await _backfill(
+      batch: batch,
+      awaiting: (limit) =>
+          reviews.tracksAwaitingReview(limit: limit, owner: owner),
+      beforeEach: beforeEach,
+      prepare: ensureReviewed,
+    );
   }
 
   /// Derives stops for completed routes still waiting for them, oldest
@@ -146,18 +146,47 @@ final class RouteDetailService {
     final store = repository;
     if (store is! RouteSummaryRepository) return;
     final summaries = store as RouteSummaryRepository;
-    final seen = <String>{};
+    await _backfill(
+      batch: batch,
+      awaiting: (limit) =>
+          summaries.tracksAwaitingStops(limit: limit, owner: owner),
+      beforeEach: beforeEach,
+      prepare: ensureStops,
+    );
+  }
+
+  /// Runs [prepare] once for every route [awaiting] lists, oldest first. A
+  /// route that fails stays listed and is passed over, so it never holds
+  /// back the routes behind it; its next read reports what is wrong.
+  static Future<void> _backfill({
+    required int batch,
+    required Future<List<String>> Function(int limit) awaiting,
+    required Future<void> Function()? beforeEach,
+    required Future<void> Function(String trackId) prepare,
+  }) async {
+    final tried = <String>{};
+    // Tried routes still at the front of the list.
+    var stuck = 0;
     while (true) {
-      final pending = (await summaries.tracksAwaitingStops(
-        limit: batch,
-        owner: owner,
-      ))
-          .where(seen.add)
-          .toList();
-      if (pending.isEmpty) return;
+      final limit = batch + stuck;
+      final listed = await awaiting(limit);
+      final pending = <String>[
+        for (final trackId in listed)
+          if (!tried.contains(trackId)) trackId,
+      ];
+      stuck = listed.length - pending.length;
+      if (pending.isEmpty) {
+        if (listed.length < limit) return;
+        continue;
+      }
       for (final trackId in pending) {
         await beforeEach?.call();
-        await ensureStops(trackId);
+        tried.add(trackId);
+        try {
+          await prepare(trackId);
+        } on Object {
+          // Passed over; a closed database ends the pass at the next list.
+        }
       }
     }
   }

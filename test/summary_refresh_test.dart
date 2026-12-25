@@ -6,6 +6,8 @@ import 'package:flutter_background_location_tracker/src/storage/sqlite_track_rep
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import 'statement_log.dart';
+
 // FLT-23: a finished route's summary written under an older definition is
 // refreshed after the open (or first on read), not before it returns; a
 // route that can still record is refreshed before.
@@ -82,11 +84,102 @@ void main() {
       RouteSummaryStore.summaryVersion,
       reason: 'a route that can still record is current before the open ends',
     );
-    // close() waits for the background pass.
+    await reopened.backgroundSummaryRefresh;
     await reopened.close();
     final finished = await row('finished');
     expect(finished['summary_version'], RouteSummaryStore.summaryVersion);
     expect(finished['stop_count'], 0);
+  });
+
+  // DAT-1: the first open after an upgrade from 1.0.0 (schema 14) finds
+  // finished routes with no summary at all.
+  Future<void> removeSummaries() async {
+    final database = await raw();
+    await database.delete('track_summaries');
+    await database.close();
+  }
+
+  test('finished routes with no summary wait for the background too', () async {
+    final log = StatementLog();
+    final first = open();
+    await first.initialize();
+    for (var i = 0; i < 5; i += 1) {
+      await record(first, 'finished-$i', finish: true);
+    }
+    await record(first, 'recording', finish: false);
+    await first.close();
+    await removeSummaries();
+
+    final reopened = SqliteTrackRepository(
+      path: path,
+      databaseFactoryOverride: log.factory(),
+      singleInstance: false,
+    );
+    await reopened.initialize();
+    // MAX(speed) reads every fix of a route: once, for the active one.
+    expect(
+      log.statements.where((s) => s.$1.contains('MAX(speed)')).length,
+      1,
+      reason: 'the open never recalculates the finished history',
+    );
+    await reopened.backgroundSummaryRefresh;
+    await reopened.close();
+    for (var i = 0; i < 5; i += 1) {
+      final finished = await row('finished-$i');
+      expect(finished['summary_version'], RouteSummaryStore.summaryVersion);
+      expect(finished['stops_source'], TrackStopSource.recorded);
+    }
+  });
+
+  test('a Trip read before the background pass has its legs refreshed first',
+      () async {
+    final first = open();
+    await first.initialize();
+    // Many routes ahead of it in the background pass.
+    for (var i = 0; i < 40; i += 1) {
+      await record(first, 'earlier-$i', finish: true);
+    }
+    await record(first, 'finished', finish: true);
+    await first.close();
+    final database = await raw();
+    final tripId = (await database.query(
+      'trip_legs',
+      where: "track_id = 'finished'",
+    ))
+        .single['trip_id']!;
+    await database.close();
+    await makeStale();
+
+    final reopened = open();
+    await reopened.initialize();
+    final summary = await reopened.tripSummary(tripId as String);
+    expect(summary!.stopCount, 0, reason: 'never the stale 99');
+    await reopened.close();
+  });
+
+  test('one unreadable route does not end the background pass', () async {
+    final first = open();
+    await first.initialize();
+    await record(first, 'broken', finish: true);
+    await record(first, 'later', finish: true);
+    await first.close();
+    await makeStale();
+    final database = await raw();
+    await database.execute('DROP TRIGGER trg_tracking_config_epochs_immutable');
+    await database.rawUpdate(
+      "UPDATE tracking_configuration_epochs SET resolved_configuration_json = '{' "
+      "WHERE track_id = 'broken'",
+    );
+    await database.close();
+
+    final reopened = open();
+    await reopened.initialize();
+    await reopened.backgroundSummaryRefresh;
+    await reopened.close();
+    expect(
+      (await row('later'))['summary_version'],
+      RouteSummaryStore.summaryVersion,
+    );
   });
 
   test('reading a stale finished summary refreshes it first', () async {

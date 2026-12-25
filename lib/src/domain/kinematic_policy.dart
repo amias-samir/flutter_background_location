@@ -67,6 +67,12 @@ abstract final class KinematicPolicy {
   /// Ceiling of every speed bound, in m/s.
   static const double maximumSpeedMetersPerSecond = 70;
 
+  /// Speed, in m/s, nothing a phone travels in reaches; airliners stay below
+  /// 370. A confirmed position further away than this allows was not travelled
+  /// to: one of the two places was never real, as after a jammed or simulated
+  /// position.
+  static const double impossibleSpeedMetersPerSecond = 400;
+
   /// Shortest silence after which the next far fix must prove itself.
   static const minimumReacquisitionSilence = Duration(seconds: 20);
 
@@ -159,6 +165,16 @@ abstract final class KinematicPolicy {
                   secondSigmaMeters * secondSigmaMeters,
             ),
       );
+
+  /// Whether [distanceMeters] in [elapsed] can't have been travelled at all.
+  static bool impossible({
+    required double distanceMeters,
+    required double uncertainty,
+    required Duration elapsed,
+  }) =>
+      distanceMeters - uncertainty >
+      impossibleSpeedMetersPerSecond *
+          math.max(1, elapsed.inMilliseconds / 1000);
 
   /// Speed bound, in m/s, a precise Doppler speed vouches for; null when the
   /// speed is not precise.

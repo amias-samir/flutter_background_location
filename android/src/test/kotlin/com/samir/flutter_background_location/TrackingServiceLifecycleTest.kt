@@ -47,6 +47,7 @@ class BootRestoreDecisionTest {
     private fun decide(
         trackingEnabled: Boolean = true,
         isPaused: Boolean = false,
+        isInterrupted: Boolean = false,
         hasTrackId: Boolean = true,
         sdkInt: Int = 34,
         foreground: Boolean = true,
@@ -54,6 +55,7 @@ class BootRestoreDecisionTest {
     ) = TrackingServiceLifecycle.bootRestore(
         trackingEnabled = trackingEnabled,
         isPaused = isPaused,
+        isInterrupted = isInterrupted,
         hasTrackId = hasTrackId,
         sdkInt = sdkInt,
         hasForegroundLocation = foreground,
@@ -69,6 +71,7 @@ class BootRestoreDecisionTest {
         )
         org.junit.Assert.assertEquals(TrackingServiceLifecycle.BootRestore.SKIP, decide(isPaused = true))
         org.junit.Assert.assertEquals(TrackingServiceLifecycle.BootRestore.SKIP, decide(hasTrackId = false))
+        org.junit.Assert.assertEquals(TrackingServiceLifecycle.BootRestore.SKIP, decide(isInterrupted = true))
     }
 
     @Test
@@ -93,6 +96,12 @@ class BootRestoreDecisionTest {
 }
 
 class ProviderRetryPolicyTest {
+    @Test
+    fun `missing play services is told apart from an update`() {
+        for (code in listOf(1, 3, 9)) assertTrue(ProviderRetryPolicy.isPlayServicesMissing(code))
+        for (code in listOf(0, 2, 18)) assertFalse(ProviderRetryPolicy.isPlayServicesMissing(code))
+    }
+
     @Test
     fun `play services updates and binder failures are retried`() {
         assertTrue(ProviderRetryPolicy.isTransient(statusCode = 18, securityFailure = false))

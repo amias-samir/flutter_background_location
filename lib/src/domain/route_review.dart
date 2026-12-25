@@ -25,7 +25,10 @@ final class RouteReview {
 
   /// Version of the review rules: quality policy 5, continuity policy 4 and
   /// step rule 1. A higher version reviews routes again.
-  static const int version = 1;
+  ///
+  /// Version 2: indoor stays without satellite fixes, stays the phone was
+  /// silent through, and stops of routes recorded under motion policy 1.
+  static const int version = 2;
 
   /// Derived-geometry algorithm of a review's run.
   static const algorithm = DerivedGeometryAlgorithm.routeQualityReview;
@@ -56,6 +59,18 @@ final class RouteReview {
   /// Measured length of [keptPoints] within segments.
   final double correctedDistanceMeters;
   final List<ReviewedStepGeneration> stepGenerations;
+
+  /// This review with [stops] instead of its own.
+  RouteReview withStops(List<TrackStop> stops) => RouteReview(
+        trackId: trackId,
+        sourceMaximumSequence: sourceMaximumSequence,
+        keptPoints: keptPoints,
+        stops: List<TrackStop>.unmodifiable(stops),
+        qualityRuns: qualityRuns,
+        gaps: gaps,
+        correctedDistanceMeters: correctedDistanceMeters,
+        stepGenerations: stepGenerations,
+      );
 
   /// When the first capture generation's step counter stopped counting while
   /// the device was still walking; null when every count is complete.

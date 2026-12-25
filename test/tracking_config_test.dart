@@ -180,6 +180,28 @@ void main() {
     expect(restored.toMap()['desiredAccuracy'], 'precised');
   });
 
+  test('notification button labels are optional and round-trip', () {
+    const defaults = TrackingConfig();
+    expect(defaults.toMap(), isNot(contains('notificationPauseLabel')));
+    expect(defaults.toMap(), isNot(contains('notificationStopLabel')));
+
+    const labelled = TrackingConfig(
+      androidNotificationPauseLabel: 'Pausieren',
+      androidNotificationStopLabel: 'Tag beenden',
+    );
+    final restored = TrackingConfig.fromJson(labelled.toJson());
+    expect(restored.androidNotificationPauseLabel, 'Pausieren');
+    expect(restored.androidNotificationStopLabel, 'Tag beenden');
+    expect(
+      restored.copyWith(androidNotificationTitle: 'x').toMap(),
+      containsPair('notificationStopLabel', 'Tag beenden'),
+    );
+    expect(
+      const TrackingConfig(androidNotificationStopLabel: ' ').validate,
+      throwsA(isA<TrackingConfigurationException>()),
+    );
+  });
+
   test('iOS termination recovery is explicit and round-trips', () {
     const defaultConfig = TrackingConfig();
     const recoveryConfig = TrackingConfig(

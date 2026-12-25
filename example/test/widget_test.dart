@@ -115,7 +115,7 @@ void main() {
     await tester.tap(start);
     await tester.pump(const Duration(milliseconds: 400));
 
-    expect(find.text('Route ID'), findsOneWidget);
+    expect(find.text('Name this route'), findsOneWidget);
     final startTracking = find.descendant(
       of: find.byType(AlertDialog),
       matching: find.widgetWithText(FilledButton, 'Start'),
@@ -668,7 +668,7 @@ void main() {
         ],
       ),
     );
-    expect(routeHeadline(route), '2 points • 0 stop(s) • 1 drawable part(s)');
+    expect(routeHeadline(route), '2 points • 0 stops • 1 part');
     expect(routeStats(null, cleaned: true), isEmpty);
 
     final totals = RouteTotals.ofRoute(
@@ -719,8 +719,8 @@ void main() {
     );
     expect(
       routeHeadline(withTotals),
-      '2 points • 3 stop(s) • 1 drawable part(s) • 4 quality event(s) • '
-      '1 visible gap(s)',
+      '2 points • 3 stops • 1 part • 4 quality events • '
+      '1 visible gap',
       reason: 'the stop count is the stored one',
     );
   });
@@ -796,7 +796,7 @@ void main() {
     expect(find.text('Moving'), findsOneWidget, reason: 'one card has totals');
     expect(find.text('1 h 35 min'), findsOneWidget);
     expect(find.text('4321 steps'), findsOneWidget);
-    expect(find.text('3 quality event(s) • 1 visible gap(s)'), findsOneWidget);
+    expect(find.text('3 quality events • 1 visible gap'), findsOneWidget);
   });
 
   testWidgets('a clean build leaves quality events and gaps off Trip cards', (

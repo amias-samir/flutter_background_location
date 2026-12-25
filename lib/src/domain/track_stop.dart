@@ -135,12 +135,16 @@ final class TrackStopExtend extends TrackStopChange {
 }
 
 /// Closes the current stop. With [departure], the accompanying fix is the
-/// accepted departure and its time ends the stop; otherwise the stop ends at
-/// its last held fix.
+/// accepted departure and its time ends the stop, unless [endedAt] says the
+/// stop ended earlier, during a silence; otherwise the stop ends at its last
+/// held fix.
 final class TrackStopClose extends TrackStopChange {
-  const TrackStopClose({required this.departure});
+  const TrackStopClose({required this.departure, this.endedAt});
 
   final bool departure;
+
+  /// When the evidence shows the stop ended, if before the departure fix.
+  final DateTime? endedAt;
 }
 
 /// Records a whole stop that ended at the accompanying accepted fix, the
@@ -157,6 +161,7 @@ final class TrackStopRecord extends TrackStopChange {
     required this.lastSeenAt,
     required this.evidenceCount,
     required this.qualityPolicyVersion,
+    this.endedAt,
     this.firstSequence,
     this.lastSequence,
     this.arrivalPointId,
@@ -171,6 +176,9 @@ final class TrackStopRecord extends TrackStopChange {
 
   /// Capture time of the newest fix held during the stay.
   final DateTime lastSeenAt;
+
+  /// When the evidence shows the stay ended, if before the departure fix.
+  final DateTime? endedAt;
 
   /// Fixes held during the stay.
   final int evidenceCount;

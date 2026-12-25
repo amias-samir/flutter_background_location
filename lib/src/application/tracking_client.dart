@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:io' show File;
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show kDebugMode;
@@ -35,6 +36,7 @@ import '../domain/tracking_configuration_epoch.dart';
 import '../domain/tracking_continuity.dart';
 import '../domain/tracking_error.dart';
 import '../domain/tracking_health.dart';
+import '../domain/tracking_privacy.dart';
 import '../domain/tracking_readiness.dart';
 import '../domain/tracking_quality.dart';
 import '../domain/tracking_session_snapshot.dart';
@@ -60,6 +62,7 @@ import 'motion_gate.dart';
 import 'route_decision_engine.dart';
 import 'derived_geometry_service.dart';
 import 'route_geometry_assembler.dart';
+import 'tracking_privacy_service.dart';
 import 'upload_threshold.dart';
 
 /// Low-level route tracking contract implemented by [TrackingClient].
@@ -367,9 +370,12 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
 
   final TrackerAdapter _tracker;
   TrackRepository? _repository;
+
+  /// Whether this client opened the package's own database.
+  bool _ownsRepository = false;
   ExportFileWriter? _exportFileWriter;
   final TrackUploader? _uploader;
-  final TrackingOwner? _uploadOwner;
+  TrackingOwner? _uploadOwner;
   final DateTime Function() _clock;
 
   final StreamController<TrackerStatus> _statusController =
@@ -464,6 +470,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
   final List<LocationSample> _initializationLocations = <LocationSample>[];
   final Set<String> _acknowledgedReadinessEducation = <String>{};
   TrackingReadiness? _latestReadiness;
+  AppLifecycleListener? _appLifecycle;
   TrackingSessionSnapshot? _currentSession;
   TrackingHealthSnapshot? _currentHealth;
   TrackPoint? _latestPoint;
@@ -588,10 +595,8 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     _ensureNotDisposed();
     WidgetsFlutterBinding.ensureInitialized();
     if (_repository == null) {
-      final databasesPath = await getDatabasesPath();
-      _repository = SqliteTrackRepository(
-        path: path_util.join(databasesPath, configuration.databaseName),
-      );
+      _ownsRepository = true;
+      _repository = SqliteTrackRepository(path: await _routeDatabasePath());
     }
     final store = _store;
     if (store is RecordingDetailRepository) {
@@ -600,6 +605,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
         ..recordsDiagnosticHealthEvents = recordsDiagnostics;
     }
     await _store.initialize();
+    await _applyRouteBackup(store);
     // The repository emits the current track after every change, so the
     // snapshot can use it instead of querying it again.
     _currentTrackSubscription = _store.currentTrackStream.listen((track) {
@@ -616,19 +622,8 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
       repository: _store,
       fileWriter: _exportFileWriter!,
     );
-    if (_uploader != null) {
-      _batchUploader = TrackingBatchUploader(
-        repository: _store,
-        uploader: _uploader,
-        maximumPointCount: configuration.maximumUploadBatchPointCount,
-        maximumEncodedBytes: configuration.maximumUploadBatchBytes,
-        leaseDuration: configuration.uploadLeaseDuration,
-        initialBackoff: configuration.uploadInitialBackoff,
-        maximumBackoff: configuration.uploadMaximumBackoff,
-        clock: _clock,
-        owner: _uploadOwner,
-      );
-    }
+    _batchUploader = _createBatchUploader();
+    _appLifecycle = AppLifecycleListener(onResume: _refreshReadiness);
 
     _locationSubscription = _tracker.locationStream.listen(
       _enqueueLocation,
@@ -637,7 +632,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
           TrackerStatus(
             lifecycle: TrackerLifecycle.failed,
             trackId: _currentStatus.trackId,
-            message: 'Location stream failed: $error',
+            message: 'Location stream failed (${error.runtimeType}).',
           ),
         );
       },
@@ -662,7 +657,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
           TrackerStatus(
             lifecycle: TrackerLifecycle.failed,
             trackId: _currentStatus.trackId,
-            message: 'Native tracker failed: $error',
+            message: 'Native tracker failed (${error.runtimeType}).',
           ),
         );
       },
@@ -698,6 +693,82 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     unawaited(_triggerAllUploads());
   }
 
+  /// Where the route database is, after moving it out of the phone's backup
+  /// or back in when the host's choice differs from where it lies.
+  Future<String> _routeDatabasePath() async {
+    final path =
+        path_util.join(await getDatabasesPath(), configuration.databaseName);
+    final tracker = _tracker as Object;
+    if (tracker is! RouteBackupAdapter) return path;
+    try {
+      return await tracker.prepareRouteDatabase(
+        path: path,
+        includeInBackup: configuration.includeRoutesInBackup,
+      );
+    } on Object {
+      return path;
+    }
+  }
+
+  /// Whether native code set a damaged route database aside in the last 30
+  /// days; the copy lies beside the new one.
+  Future<bool> _replacedDamagedDatabase() async {
+    final store = _store;
+    return store is SqliteTrackRepository &&
+        await File('${store.path}.damaged').exists();
+  }
+
+  Future<void> _applyRouteBackup(TrackRepository store) async {
+    final tracker = _tracker as Object;
+    // A repository the host made is the host's to back up.
+    if (!_ownsRepository ||
+        store is! SqliteTrackRepository ||
+        tracker is! RouteBackupAdapter) {
+      return;
+    }
+    try {
+      await tracker.applyRouteDatabaseBackup(
+        path: store.path,
+        includeInBackup: configuration.includeRoutesInBackup,
+      );
+    } on Object catch (error) {
+      // Recording matters more; the next open tries again.
+      await _safeHealthEvent(
+        type: 'route_backup_choice_not_applied',
+        details: <String, Object?>{'errorType': error.runtimeType.toString()},
+      );
+    }
+  }
+
+  TrackingBatchUploader? _createBatchUploader() {
+    final uploader = _uploader;
+    if (uploader == null) return null;
+    return TrackingBatchUploader(
+      repository: _store,
+      uploader: uploader,
+      maximumPointCount: configuration.maximumUploadBatchPointCount,
+      maximumEncodedBytes: configuration.maximumUploadBatchBytes,
+      leaseDuration: configuration.uploadLeaseDuration,
+      initialBackoff: configuration.uploadInitialBackoff,
+      maximumBackoff: configuration.uploadMaximumBackoff,
+      clock: _clock,
+      owner: _uploadOwner,
+    );
+  }
+
+  /// Uploads [owner]'s routes from now on. The previous owner's unsent work
+  /// stays in the outbox until that owner returns; a request already on its
+  /// way finishes, but no further one starts.
+  void _bindOwner(TrackingOwner owner) {
+    _uploadOwner = owner;
+    final previous = _batchUploader;
+    if (previous == null) return;
+    unawaited(previous.dispose());
+    _batchUploader = _createBatchUploader();
+    _startUploadRecoveryLoop();
+    unawaited(_triggerAllUploads());
+  }
+
   Future<void> _reconcile() async {
     final active = await _store.findActiveTrack();
     final paused = await _store.findLatestPausedTrack();
@@ -706,6 +777,11 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
       final state = await _tracker.runtimeState();
       final orphanId = state.trackId;
       if (orphanId != null) {
+        final orphan = await _store.getTrack(orphanId);
+        if (orphan != null && _canAdopt(orphan)) {
+          await _adoptRunningTrack(orphan);
+          return;
+        }
         await _tracker.stop(trackId: orphanId, reason: 'orphan_native_session');
       }
       _emitStatus(
@@ -790,6 +866,37 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     }
   }
 
+  /// Whether a route the phone is recording by itself, for example after the
+  /// system restarted the service once Dart had closed the route, is this
+  /// client's own interrupted route. Another owner's route is stopped
+  /// instead; it stays resumable for that owner.
+  bool _canAdopt(Track track) {
+    final owner = _uploadOwner;
+    return track.status == TrackStatus.interrupted &&
+        (owner == null || owner.owns(track));
+  }
+
+  /// Continues [track] in a new segment, as a resume does, without touching
+  /// the native capture that is already running for it.
+  Future<void> _adoptRunningTrack(Track track) async {
+    final prepared = await _store.prepareResume(track.id);
+    await _store.markTrackActive(track.id);
+    _motionGate = MotionGate(prepared.config);
+    _scheduleBatchUploads(track.id, prepared.config);
+    await _safeHealthEvent(
+      trackId: track.id,
+      type: 'native_session_adopted',
+      details: const <String, Object?>{},
+    );
+    _emitStatus(
+      TrackerStatus(
+        lifecycle: TrackerLifecycle.tracking,
+        trackId: track.id,
+        lastPointAt: track.lastPointAt,
+      ),
+    );
+  }
+
   @override
   Future<TrackingCapabilityReport> capabilities() async {
     await initialize();
@@ -809,6 +916,13 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     final readiness = _readinessFrom(permission, capability);
     unawaited(_publishSessionSnapshot());
     return readiness;
+  }
+
+  /// The user may come back from system settings: nothing tells the app what
+  /// changed there.
+  void _refreshReadiness() {
+    if (!_initialized || _disposed) return;
+    unawaited(checkReadiness().then<void>((_) {}, onError: (Object _) {}));
   }
 
   Future<TrackingReadiness> acknowledgeReadinessEducation(
@@ -847,7 +961,9 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
         expectedReadinessRevision: readiness.revision,
       );
       final capability = _capabilityReport ?? await _tracker.capabilities();
-      return _readinessFrom(permission, capability);
+      final updated = _readinessFrom(permission, capability);
+      unawaited(_publishSessionSnapshot());
+      return updated;
     } on TrackingPermissionStepException {
       rethrow;
     } on TrackingException {
@@ -946,8 +1062,12 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
       );
     } else if (!permission.notificationGranted) {
       add(
-        'notification_permission_required',
-        TrackingReadinessAction.requestNotification,
+        permission.notificationRequiresSettings
+            ? 'notification_permission_requires_settings'
+            : 'notification_permission_required',
+        permission.notificationRequiresSettings
+            ? TrackingReadinessAction.openAppSettings
+            : TrackingReadinessAction.requestNotification,
         blocking: true,
         message: permission.message,
       );
@@ -956,8 +1076,12 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     if (capability.activityRecognition &&
         !permission.activityRecognitionGranted) {
       add(
-        'activity_recognition_recommended',
-        TrackingReadinessAction.requestActivityRecognition,
+        permission.activityRequiresSettings
+            ? 'activity_recognition_requires_settings'
+            : 'activity_recognition_recommended',
+        permission.activityRequiresSettings
+            ? TrackingReadinessAction.openAppSettings
+            : TrackingReadinessAction.requestActivityRecognition,
         blocking: false,
       );
     }
@@ -1044,7 +1168,6 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
             : TrackStartDisposition.resumedPaused;
         await _resumeTrack(
           paused.id,
-          requestPermission: false,
           precheckedReadiness: readiness,
         );
         return TrackStartResult(
@@ -1091,7 +1214,6 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
           : TrackStartDisposition.resumedPaused;
       await _resumeTrack(
         paused.id,
-        requestPermission: false,
         precheckedReadiness: readiness,
       );
       return TrackStartResult(
@@ -1113,11 +1235,8 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     await initialize();
     final selectedConfig = config ?? configuration.defaultTrackingConfig;
     selectedConfig.validate(context: 'TrackingConfig');
+    final permission = await _requestTrackingPermission();
     return _serializeCommand(() async {
-      final permission = await _tracker.permissions(request: true);
-      if (!permission.canTrackInBackground) {
-        throw TrackingPermissionException(permission);
-      }
       final active = await _store.findActiveTrack();
       if (active != null) {
         final nativeRunning = await _tracker.isRunning();
@@ -1152,7 +1271,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
       }
       final paused = await _store.findLatestPausedTrack();
       if (paused != null) {
-        await _resumeTrack(paused.id);
+        await _resumeTrack(paused.id, permission: permission);
         return paused.id;
       }
       final result = await _createAndStartTrack(
@@ -1259,12 +1378,28 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
   @override
   Future<void> resumeTrack(String trackId) async {
     await initialize();
-    await _serializeCommand(() => _resumeTrack(trackId));
+    final permission = await _requestTrackingPermission(orThrow: false);
+    await _serializeCommand(
+      () => _resumeTrack(trackId, permission: permission),
+    );
+  }
+
+  /// Asks for what is missing before a command runs, never inside one: the
+  /// system prompt can stay open for as long as the user likes, and a pause
+  /// or stop must not wait behind it.
+  Future<TrackingPermissionState> _requestTrackingPermission({
+    bool orThrow = true,
+  }) async {
+    final permission = await _tracker.permissions(request: true);
+    if (orThrow && !permission.canTrackInBackground) {
+      throw TrackingPermissionException(permission);
+    }
+    return permission;
   }
 
   Future<void> _resumeTrack(
     String trackId, {
-    bool requestPermission = true,
+    TrackingPermissionState? permission,
     TrackingReadiness? precheckedReadiness,
   }) async {
     final existing = await _store.getTrack(trackId);
@@ -1290,8 +1425,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
         reason: 'resume_found_inactive_native_runner',
       );
     }
-    if (requestPermission) {
-      final permission = await _tracker.permissions(request: true);
+    if (permission != null) {
       if (!permission.canTrackInBackground) {
         throw TrackingPermissionException(permission);
       }
@@ -1488,13 +1622,74 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
       // Preserve their legacy behavior instead of inventing a non-durable one.
       return;
     }
+    await _releaseLeftoverNativeSession(leaseAdapter, nextTrackId: trackId);
     await leaseAdapter.acquireCommandLease(
       trackId: trackId,
       sessionControlToken: token,
     );
+    _leasedTrackId = trackId;
+  }
+
+  /// The route this client last bound the native command lease to.
+  String? _leasedTrackId;
+
+  /// Frees the phone from a route it still holds but no longer records, so
+  /// [nextTrackId] can bind.
+  ///
+  /// The phone keeps a paused route's session and lease, for example after an
+  /// account switch, and may keep one whose stop never finished. The database
+  /// owns those routes: a paused or interrupted one stays resumable, because
+  /// resuming starts a new native session. A route the phone is capturing, or
+  /// the database still calls active, is never touched; binding then reports
+  /// the conflict.
+  Future<void> _releaseLeftoverNativeSession(
+    CommandLeaseTrackerAdapter adapter, {
+    required String nextTrackId,
+  }) async {
+    if (await _tracker.isRunning()) return;
+    final leased = _leasedTrackId;
+    if (leased != null && leased != nextTrackId) {
+      await _releaseNativeCommandLease(leased);
+    }
+    final heldTrackId = (await _tracker.runtimeState()).trackId;
+    if (heldTrackId == null || heldTrackId == nextTrackId) return;
+    final held = await _store.getTrack(heldTrackId);
+    if (held == null) {
+      // The database never had this route or has lost it. That is every
+      // phone restored from a backup, which brings the native session back
+      // but not the routes. There is nothing to keep, and no token to bind.
+      await _tracker.stop(
+        trackId: heldTrackId,
+        reason: 'native_session_released',
+      );
+      await _waitUntilNativeStopped();
+      return;
+    }
+    final token = held.sessionControlToken;
+    if (token == null || token.isEmpty) return;
+    if (held.status == TrackStatus.active ||
+        held.status == TrackStatus.starting ||
+        held.status == TrackStatus.stopping) {
+      return;
+    }
+    await adapter.acquireCommandLease(
+      trackId: heldTrackId,
+      sessionControlToken: token,
+    );
+    try {
+      if (!held.isTerminal) await _recordFinalSteps(heldTrackId);
+      await _tracker.stop(
+        trackId: heldTrackId,
+        reason: 'native_session_released',
+      );
+      await _waitUntilNativeStopped();
+    } finally {
+      await adapter.releaseCommandLease(trackId: heldTrackId);
+    }
   }
 
   Future<void> _releaseNativeCommandLease(String trackId) async {
+    if (_leasedTrackId == trackId) _leasedTrackId = null;
     final adapter = _tracker;
     if (adapter is CommandLeaseTrackerAdapter) {
       await (adapter as CommandLeaseTrackerAdapter)
@@ -1587,6 +1782,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
         if (stage == TrackingConfigurationUpdateStage.pending) {
           await _recordFinalSteps(track.id);
           await _tracker.pause(trackId: track.id);
+          await _waitUntilNativeStopped();
           await epochStore.markConfigurationUpdateStage(
             operationId: operation.id,
             stage: TrackingConfigurationUpdateStage.producerFenced,
@@ -1779,7 +1975,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     if (command == null) return;
     var track = await _store.getTrack(command.trackId);
     if (track == null ||
-        track.status == TrackStatus.completed ||
+        track.isTerminal ||
         (command.type == TrackCommandType.pause &&
             track.status == TrackStatus.paused)) {
       await _store.clearPendingLifecycleCommand(command.id);
@@ -2061,11 +2257,17 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
       final action = await adapter.pendingUserAction();
       if (action == null) return;
       var track = await _store.getTrack(action.trackId);
-      if (track == null) {
-        throw StateError(
-          'Native ${action.action.name} action references unknown track '
-          '${action.trackId}.',
+      if (track == null || _isObsolete(action, track)) {
+        // The route was deleted, aborted or interrupted since the tap. The
+        // phone has stopped capturing already, so nothing is left to apply;
+        // failing here would fail every later open too.
+        await adapter.acknowledgePendingUserAction(action.actionId);
+        await _safeHealthEvent(
+          trackId: track?.id,
+          type: 'native_user_action_obsolete',
+          details: <String, Object?>{'action': action.action.name},
         );
+        return;
       }
       if (track.status == TrackStatus.starting) {
         await _store.markTrackActive(track.id);
@@ -2074,11 +2276,6 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
 
       if (action.action == NativeUserActionType.pause) {
         if (track.status != TrackStatus.paused) {
-          if (track.status != TrackStatus.active) {
-            throw StateError(
-              'Cannot apply native pause in ${track.status.name}.',
-            );
-          }
           _acceptingLocations = false;
           await _pointTail;
           await _drainPendingNativeLocations(trackId: track.id);
@@ -2106,12 +2303,11 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
             await _drainPendingNativeLocations(trackId: track.id);
             await _recordFinalSteps(track.id);
           }
-          await _store.completeTrack(
-            track.id,
-            reason: action.reason,
-            operationId: 'native:${action.actionId}',
-          );
+          await _completeFromNotification(track, action);
         }
+        // The notification stopped native capture without a command of ours,
+        // so the lease that started the route is still held.
+        await _releaseNativeCommandLease(track.id);
         _cancelBatchUploads(track.id);
         final batchUploader = _batchUploader;
         if (batchUploader != null) {
@@ -2124,6 +2320,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
         }
       }
       await adapter.acknowledgePendingUserAction(action.actionId);
+      _onNativeUserAction?.call(track, action.action);
     });
     _nativeUserActionRecovery = recovery;
     try {
@@ -2134,6 +2331,51 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
       }
     }
   }
+
+  /// Tells the opened controller that the notification changed a route.
+  void Function(Track track, NativeUserActionType action)? _onNativeUserAction;
+
+  /// Stop in the notification completes a route, but only ends the day of a
+  /// Trip: the Trip stays open for the next one.
+  Future<void> _completeFromNotification(
+    Track track,
+    PendingNativeUserAction action,
+  ) async {
+    final operationId = 'native:${action.actionId}';
+    final store = _store;
+    final tripId = store is TripDayRepository
+        ? await (store as TripDayRepository).tripOfDay(track.id)
+        : null;
+    if (tripId == null || store is! TripRepository) {
+      await store.completeTrack(
+        track.id,
+        reason: action.reason,
+        operationId: operationId,
+      );
+      return;
+    }
+    await (store as TripRepository).suspendTripAfterLegCompletion(
+      owner: TrackingOwner(
+        userId: track.userId,
+        organizationId: track.organizationId,
+      ),
+      tripId: tripId,
+      trackId: track.id,
+      reason: action.reason,
+      operationId: operationId,
+    );
+  }
+
+  /// Whether [action] can no longer change [track]. Completing a completed
+  /// route again, or pausing a paused one, still finishes what the first
+  /// attempt left undone.
+  static bool _isObsolete(PendingNativeUserAction action, Track track) =>
+      switch (action.action) {
+        NativeUserActionType.stop => track.status == TrackStatus.failed,
+        NativeUserActionType.pause => track.status != TrackStatus.starting &&
+            track.status != TrackStatus.active &&
+            track.status != TrackStatus.paused,
+      };
 
   void _schedulePendingNativeUserActionRecovery() {
     unawaited(
@@ -2194,29 +2436,48 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
   Future<void> _pumpPoints() async {
     try {
       while (_pointInbox.isNotEmpty) {
-        final limit = pointBatchLimitOverride ??
-            (_drainAcknowledgements != null
-                ? _drainBatchLimit
-                : _liveBatchLimit);
-        final batch = _takeBatch(limit);
-        if (batch.length >= 2 && _batchEligible(batch)) {
-          final stored = await _ingestBatch(batch);
-          if (stored < 0) {
-            // Rolled back: the same fixes again, one by one, first in line.
-            for (final sample in batch) {
-              await _processLocationGuarded(sample);
-            }
-          } else if (stored < batch.length) {
-            _pointInbox.insertAll(0, batch.sublist(stored));
-            await _processLocationGuarded(_pointInbox.removeAt(0));
-          }
-        } else {
-          _pointInbox.insertAll(0, batch.sublist(1));
-          await _processLocationGuarded(batch.first);
+        try {
+          await _pumpNextBatch();
+        } on Object catch (error) {
+          // Never leave the point tail failed: every later fix, pause and
+          // completion waits on it. A fix that was not stored is still in
+          // the native journal; decisions restart from the stored tail.
+          _decisionEngine = null;
+          _policyEpoch = null;
+          unawaited(
+            _safeHealthEvent(
+              trackId: _currentStatus.trackId,
+              type: 'location_batch_failed',
+              details: <String, Object?>{
+                'errorType': error.runtimeType.toString(),
+              },
+            ),
+          );
         }
       }
     } finally {
       _pointPumpScheduled = false;
+    }
+  }
+
+  Future<void> _pumpNextBatch() async {
+    final limit = pointBatchLimitOverride ??
+        (_drainAcknowledgements != null ? _drainBatchLimit : _liveBatchLimit);
+    final batch = _takeBatch(limit);
+    if (batch.length >= 2 && _batchEligible(batch)) {
+      final stored = await _ingestBatch(batch);
+      if (stored < 0) {
+        // Rolled back: the same fixes again, one by one, first in line.
+        for (final sample in batch) {
+          await _processLocationGuarded(sample);
+        }
+      } else if (stored < batch.length) {
+        _pointInbox.insertAll(0, batch.sublist(stored));
+        await _processLocationGuarded(_pointInbox.removeAt(0));
+      }
+    } else {
+      _pointInbox.insertAll(0, batch.sublist(1));
+      await _processLocationGuarded(batch.first);
     }
   }
 
@@ -2468,22 +2729,17 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     }
     final sourceTrackId = sample.trackId;
     if (sourceTrackId != null && sourceTrackId != track.id) {
-      final point = await _quarantineMismatchedLocation(
-        track: track,
+      final settled = await _setAsideForeignLocation(
+        sourceTrackId: sourceTrackId,
         sample: sample,
       );
       await _safeHealthEvent(
         trackId: track.id,
         type: 'location_track_mismatch',
-        details: <String, Object?>{
-          'sourceTrackId': sourceTrackId,
-          'activeTrackId': track.id,
-          'eventId': sample.eventId,
-          'quarantined': point != null,
-        },
+        details: <String, Object?>{'setAside': settled},
       );
       final eventId = sample.eventId;
-      if (eventId != null && point != null) {
+      if (eventId != null && settled) {
         await _acknowledgeCommitted(eventId, trackId: track.id);
       }
       return;
@@ -2600,6 +2856,8 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
           TrackingPolicyVersions.continuityPolicy,
       policyEpoch: policyEpoch,
       stayExplainsGap: step?.stayExplainsGap,
+      clockMovedBack: step?.clockMovedBack ?? false,
+      impossibleJump: step?.impossibleJump ?? false,
     );
     final capturedMotionState =
         sample.capturedMotionState ?? _motionGate?.state ?? MotionState.unknown;
@@ -3436,6 +3694,8 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     required int continuityPolicyVersion,
     required TrackingConfigurationEpoch? policyEpoch,
     bool? stayExplainsGap,
+    bool clockMovedBack = false,
+    bool impossibleJump = false,
   }) =>
       ContinuityGapDetector.detect(
         config: track.config,
@@ -3451,6 +3711,8 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
         fallbackSamplingProfile:
             (_batchStatus ?? _currentStatus).samplingProfile,
         stayExplainsGap: stayExplainsGap,
+        clockMovedBack: clockMovedBack,
+        impossibleJump: impossibleJump,
       );
 
   /// Quality policy 5's decision engine for [track]'s segment [segmentId],
@@ -3496,32 +3758,26 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     return engine;
   }
 
-  Future<TrackPoint?> _quarantineMismatchedLocation({
-    required Track track,
+  /// Keeps a fix that belongs to another route out of the current one, whose
+  /// owner may be someone else. Its evidence is committed to
+  /// `quarantined_native_events` under the route that captured it, and is
+  /// deleted with that route. Returns whether the native journal may drop it.
+  Future<bool> _setAsideForeignLocation({
+    required String sourceTrackId,
     required LocationSample sample,
   }) async {
-    final segmentId = track.currentSegmentId;
-    if (segmentId == null) return null;
-    final capturedActivity = sample.capturedActivity ??
-        _recentActivityFor(sample.capturedAt) ??
-        const ActivitySnapshot.unknown();
-    final capturedMotionState =
-        sample.capturedMotionState ?? _motionGate?.state ?? MotionState.unknown;
-    final point = await _store.appendPoint(
-      PointWriteRequest(
-        trackId: track.id,
-        sample: sample,
-        activity: capturedActivity,
-        motionState: capturedMotionState,
-        accepted: false,
-        qualityFlags: TrackPointQualityFlag.nativeTrackMismatch,
-        rejectionReason: 'native_track_mismatch',
-      ),
+    // Nothing of an erased route may be kept.
+    if (await _store.getTrack(sourceTrackId) == null) return true;
+    final store = _store;
+    final eventId = sample.eventId;
+    if (store is! SqliteTrackRepository || eventId == null) return false;
+    return store.quarantineNativeEvent(
+      trackId: sourceTrackId,
+      eventId: eventId,
+      errorType: 'native_track_mismatch',
+      failureCount: 1,
+      payload: _quarantinePayload(sample),
     );
-    if (!_pointController.isClosed) _pointController.add(point);
-    _latestPoint = point;
-    unawaited(_publishSessionSnapshot());
-    return point;
   }
 
   void _handleActivity(ActivitySnapshot activity) {
@@ -3690,7 +3946,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
       _serializeCommand(() async {
         final track = await _store.getTrack(trackId);
         if (track == null ||
-            track.status == TrackStatus.completed ||
+            track.isTerminal ||
             track.status == TrackStatus.paused ||
             track.status == TrackStatus.interrupted) {
           return;
@@ -3721,8 +3977,11 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
   void _emitStatus(TrackerStatus status) {
     _currentStatus = status;
     if (!_statusController.isClosed) _statusController.add(status);
-    unawaited(_publishSessionSnapshot());
+    _sessionPublication = _publishSessionSnapshot();
   }
+
+  /// The session snapshot the newest status is published with; never fails.
+  Future<void> _sessionPublication = Future<void>.value();
 
   /// Publishes the session snapshot. [knownTrack] carries a current track
   /// the caller already has (possibly none); otherwise it is queried.
@@ -4220,6 +4479,53 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     );
   }
 
+  /// Runs [action], which aborts or erases [track], as a lifecycle command:
+  /// the phone accepts it, no fix is stored behind it, and the session says
+  /// what is left.
+  Future<T> _endCaptureWith<T>(
+    Track? track,
+    Future<T> Function() action,
+  ) =>
+      _serializeCommand(() async {
+        if (track == null || track.isTerminal) {
+          await _pointTail;
+          return action();
+        }
+        final accepting = _acceptingLocations;
+        if (_currentStatus.trackId == track.id) _acceptingLocations = false;
+        try {
+          await _bindNativeCommandLease(track.id);
+          final result = await action();
+          _clearFixAcquisition();
+          _cancelBatchUploads(track.id);
+          if (await _store.findActiveTrack() == null) {
+            _emitStatus(const TrackerStatus(lifecycle: TrackerLifecycle.idle));
+          }
+          return result;
+        } on Object {
+          final current = await _store.getTrack(track.id);
+          if (current != null &&
+              current.status == TrackStatus.active &&
+              !await _tracker.isRunning()) {
+            // The phone stopped before the action failed. Say so, instead of
+            // showing a route that no longer records.
+            await _store.interruptTrack(
+              track.id,
+              reason: 'privacy_action_incomplete',
+            );
+            _clearFixAcquisition();
+            _emitStatus(TrackerStatus(
+              lifecycle: TrackerLifecycle.interrupted,
+              trackId: track.id,
+              lastPointAt: current.lastPointAt,
+            ));
+          } else {
+            _acceptingLocations = accepting;
+          }
+          rethrow;
+        }
+      });
+
   Future<T> _serializeCommand<T>(Future<T> Function() action) async {
     final previous = _commandTail;
     final completer = Completer<void>();
@@ -4229,6 +4535,8 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
       return await action();
     } finally {
       completer.complete();
+      // The caller reads the session next, so it has to be current.
+      await _sessionPublication;
     }
   }
 
@@ -4312,6 +4620,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     await _serializeCommand(() async {
       await _pointTail;
       await _store.deleteTrack(trackId);
+      await _clearNativeTrackData(trackId);
     });
   }
 
@@ -4319,6 +4628,18 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
   Future<TrackBundle> loadTrackBundle(String trackId) async {
     await initialize();
     return _store.loadTrackBundle(trackId);
+  }
+
+  /// Removes what the phone still keeps of a deleted route. Best effort: a
+  /// fix left behind is dropped when the journal is next read.
+  Future<void> _clearNativeTrackData(String trackId) async {
+    final tracker = _tracker as Object;
+    if (tracker is! TrackScopedNativeDataAdapter) return;
+    try {
+      await tracker.clearNativeTrackData(trackId);
+    } on Object {
+      // The route is already gone from the database.
+    }
   }
 
   Future<LocationSample?> getLastNativeLocation() async {
@@ -4411,6 +4732,20 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
         const TrackingHealthIssue(
           code: 'native_journal_unhealthy',
           blocking: true,
+        ),
+      if (journal['damagedJournalSetAsideAt'] != null)
+        const TrackingHealthIssue(
+          code: 'native_journal_repaired',
+          blocking: false,
+          message: 'A damaged native journal was replaced. Its readable fixes '
+              'were kept; the damaged copy is deleted after 30 days.',
+        ),
+      if (_ownsRepository && await _replacedDamagedDatabase())
+        const TrackingHealthIssue(
+          code: 'route_database_replaced',
+          blocking: false,
+          message: 'The route database was damaged and a new one was started. '
+              'The damaged file is kept on the phone for 30 days.',
         ),
       if (pendingEvents != null && pendingEvents >= 8000)
         const TrackingHealthIssue(
@@ -4517,16 +4852,22 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     if (_disposed) throw StateError('TrackingClient is disposed.');
   }
 
-  Future<void> dispose() async {
-    if (_disposed) return;
+  /// Throws while a route is being recorded; nothing is closed then.
+  Future<void> _requireDisposable() async {
     if (_initialized && await _tracker.isRunning()) {
       throw StateError('Pause or complete the active track before dispose().');
     }
+  }
+
+  Future<void> dispose() async {
+    if (_disposed) return;
+    await _requireDisposable();
     _disposed = true;
     _batchUploadTimer?.cancel();
     _uploadRecoveryTimer?.cancel();
     _firstFixTimer?.cancel();
     _healthWatchdogTimer?.cancel();
+    _appLifecycle?.dispose();
     await _locationSubscription?.cancel();
     await _activitySubscription?.cancel();
     await _nativeStatusSubscription?.cancel();
@@ -4553,7 +4894,10 @@ final class _OwnerBoundTrackingController
         TrackingQualityController,
         TrackingStopController,
         TrackingSummaryController,
-        TrackingMapController {
+        TrackingMapController,
+        TrackingExportController,
+        TrackingManagedExportController,
+        TrackingPrivacyController {
   _OwnerBoundTrackingController(this._client, this._owner) {
     _sessionSubscription = _client.sessionStream.listen(
       (snapshot) {
@@ -4564,6 +4908,21 @@ final class _OwnerBoundTrackingController
     );
     final initial = _client.currentSession;
     if (initial != null) _sessions.add(_sanitize(initial));
+    _client._onNativeUserAction = _afterNativeUserAction;
+  }
+
+  /// Does what the matching button of the host would have done after
+  /// [action]: refresh lists and prepare the finished route's details.
+  void _afterNativeUserAction(Track track, NativeUserActionType action) {
+    if (_disposed || !_owner.owns(track)) return;
+    if (action == NativeUserActionType.stop) {
+      scheduleBackfill();
+      _enqueuePreparation(<String>[track.id]);
+    }
+    _history.add(TrackHistoryEvent(
+      kind: TrackHistoryChangeKind.updated,
+      trackId: track.id,
+    ));
   }
 
   final TrackingClient _client;
@@ -4610,11 +4969,13 @@ final class _OwnerBoundTrackingController
   @override
   TrackingSessionSnapshot get currentSession {
     final current = _snapshot;
-    if (current != null) return current;
     final source = _client.currentSession;
     if (source == null) {
+      if (current != null) return current;
       throw StateError('The owner-bound controller is not initialized.');
     }
+    // The stream delivers a snapshot a moment after it was published.
+    if (current != null && current.revision >= source.revision) return current;
     return _sanitize(source);
   }
 
@@ -4755,6 +5116,7 @@ final class _OwnerBoundTrackingController
       await _client.pauseTrack(trackId: active.id, reason: 'owner_switched');
     }
     _owner = next;
+    _client._bindOwner(next);
     final source = _client.currentSession;
     if (source != null && !_sessions.isClosed) _sessions.add(_sanitize(source));
     return OwnerSwitchResult(previous: previous, current: next);
@@ -4873,13 +5235,21 @@ final class _OwnerBoundTrackingController
           trackResult.track.config.captureIntent,
       reason: 'trip_started',
     );
+    final label = request.dayLabel;
+    final days = _tripStore;
+    if (label != null && days is TripDayRepository) {
+      await (days as TripDayRepository)
+          .labelTripDay(trackResult.trackId, label);
+    }
     await _tripStore.markTripOperationStage(
       operationRecordId: prepared.operation.id,
       stage: TripOperationStage.completed,
     );
+    final bundle =
+        await _tripStore.loadTripBundleForOwner(_owner, prepared.trip.id);
     return TripStartResult(
-      trip: (await _tripStore.getTripForOwner(_owner, prepared.trip.id))!,
-      leg: prepared.leg,
+      trip: bundle.trip,
+      leg: bundle.legs.firstWhere((leg) => leg.trackId == prepared.leg.trackId),
     );
   }
 
@@ -4979,7 +5349,6 @@ final class _OwnerBoundTrackingController
             initialStatus == TrackStatus.paused) {
           await _client._resumeTrack(
             prepared.track.id,
-            requestPermission: false,
             precheckedReadiness: readiness,
           );
         } else {
@@ -5153,7 +5522,7 @@ final class _OwnerBoundTrackingController
       _client
           ._emitStatus(const TrackerStatus(lifecycle: TrackerLifecycle.idle));
       final batchUploader = _client._batchUploader;
-      if (batchUploader != null) {
+      if (batchUploader != null && track.status != TrackStatus.failed) {
         await batchUploader.enqueueCompletion(track.id);
         unawaited(_client._finishUpload(track.id, batchUploader));
       }
@@ -5255,11 +5624,7 @@ final class _OwnerBoundTrackingController
 
     // Managed snapshots and native journal entries live outside the Trip
     // relational cascade, so remove them before the irreversible DB delete.
-    final managedExports = TrackExportServiceV2(
-      repository: _client._store,
-      owner: _owner,
-      directoryName: _client.configuration.exportDirectoryName,
-    );
+    final managedExports = _exporter;
     for (final leg in bundle.legs) {
       if (_client._store is ManagedExportRepository) {
         final exports = await managedExports.listManagedExports(leg.trackId);
@@ -5279,6 +5644,124 @@ final class _OwnerBoundTrackingController
     _history.add(
       TrackHistoryEvent(kind: TrackHistoryChangeKind.deleted),
     );
+  }
+
+  /// The V2 exporter bound to the current owner.
+  TrackExportServiceV2 get _exporter {
+    final owner = _owner;
+    return TrackExportServiceV2(
+      repository: _client._store,
+      owner: owner,
+      directoryName: _client.configuration.exportDirectoryName,
+      isOwnerScopeCurrent: () => !_disposed && _sameOwner(owner, _owner),
+    );
+  }
+
+  @override
+  Future<TrackExportOperation> exportTrackV2(TrackExportRequest request) async {
+    await _client.initialize();
+    await _client._pointTail;
+    return _exporter.exportTrackV2(
+      TrackExportRequest(
+        trackId: request.trackId,
+        format: request.format,
+        fileName: request.fileName,
+        options: _client._exportOptions(request.options),
+      ),
+    );
+  }
+
+  @override
+  Future<PreparedTrackShareFile> prepareExportForSharing(
+    TrackExportResultV2 result,
+  ) async {
+    await _client.initialize();
+    return _exporter.prepareExportForSharing(result);
+  }
+
+  @override
+  Future<List<ManagedTrackExport>> listManagedExports(String trackId) async {
+    await _client.initialize();
+    return _exporter.listManagedExports(trackId);
+  }
+
+  @override
+  Future<ManagedExportDeletionReport> deleteManagedExport(
+    String exportId,
+  ) async {
+    await _client.initialize();
+    return _exporter.deleteManagedExport(exportId);
+  }
+
+  TrackingPrivacyService get _privacy => TrackingPrivacyService(
+        repository: _client._store,
+        tracker: _client._tracker,
+        owner: _owner,
+        managedExports:
+            _client._store is ManagedExportRepository ? _exporter : null,
+        onCaptureStopped: () async {
+          await _client._waitUntilNativeStopped();
+          await _client._pointTail;
+        },
+      );
+
+  @override
+  TrackingPrivacyActions privacyActionsFor(Track? selectedTrack) =>
+      _privacy.privacyActionsFor(selectedTrack);
+
+  @override
+  Future<TrackTerminalActionReport> abortCurrentTrack(
+    AbortTrackRequest request,
+  ) async {
+    await _client.initialize();
+    final store = _client._store;
+    final track = store is OwnerScopedTrackRepository
+        ? await (store as OwnerScopedTrackRepository)
+                .findActiveTrackForOwner(_owner) ??
+            await (store as OwnerScopedTrackRepository)
+                .findLatestPausedTrackForOwner(_owner)
+        : null;
+    final report = await _client._endCaptureWith(
+      track,
+      () => _privacy.abortCurrentTrack(request),
+    );
+    _history.add(TrackHistoryEvent(
+      kind: TrackHistoryChangeKind.updated,
+      trackId: track?.id,
+    ));
+    return report;
+  }
+
+  @override
+  Future<TrackDeletionReport> deleteRecordedTrack(
+    DeleteTrackRequest request,
+  ) async {
+    await _client.initialize();
+    final report = await _client._endCaptureWith(
+      null,
+      () => _privacy.deleteRecordedTrack(request),
+    );
+    _history.add(TrackHistoryEvent(
+      kind: TrackHistoryChangeKind.deleted,
+      trackId: request.trackId,
+    ));
+    return report;
+  }
+
+  @override
+  Future<TrackErasureReport> eraseTrackEverywhere(
+    EraseTrackRequest request,
+  ) async {
+    await _client.initialize();
+    final report = await _client._endCaptureWith(
+      request.confirmed ? await _ownedTrack(request.trackId) : null,
+      () => _privacy.eraseTrackEverywhere(request),
+    );
+    _history.add(TrackHistoryEvent(
+      kind: TrackHistoryChangeKind.deleted,
+      trackId: request.trackId,
+    ));
+    return report;
   }
 
   @override
@@ -5924,6 +6407,8 @@ final class _OwnerBoundTrackingController
 
   @override
   Future<void> dispose() async {
+    if (_disposed) return;
+    await _client._requireDisposable();
     _disposed = true;
     _preparationQueue.clear();
     await _preparation;
