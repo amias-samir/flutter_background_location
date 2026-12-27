@@ -55,17 +55,17 @@ abstract final class ContinuityGapDetector {
             sample.nativeReceivedAt == null
         ? null
         : sample.nativeReceivedAt!.difference(previousRaw!.nativeReceivedAt!);
-    // Continuity policy 4 or later, for a gap no stay explains: whether the
-    // capture restarted since the last fix that tells where the route was: its
-    // last point, or a fix at the stay that followed it, which shows the phone
-    // stayed there, restart or not. The first fixes after a restart are often
-    // too poor to keep, and compared with one of those the restart is
+    // Continuity policy 4 or later: whether the capture restarted since the
+    // last fix that tells where the route was: its last point, or a fix at the
+    // stay that followed it, which shows the phone stayed there, restart or
+    // not. The first fixes after a restart are often too poor to keep, or far
+    // from the place of a stay, and compared with one of those the restart is
     // invisible: the route then ran straight across it.
     final fourOrLater = TrackingPolicyVersions.resolveContinuityPolicy(
           continuityPolicyVersion,
         ) >=
         4;
-    final captureReference = fourOrLater && stayExplainsGap == false
+    final captureReference = fourOrLater && stayExplainsGap != null
         ? heldAtPlace ?? previousAccepted
         : previousRaw;
     final generationChanged = captureReference?.captureGenerationId != null &&

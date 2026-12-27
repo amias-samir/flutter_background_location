@@ -213,7 +213,7 @@
   - Indoor visits with few GPS fixes are recorded as stops, and a stop ends
     when the phone was last seen there, not when the next fix arrives.
   - A restart whose first fix is rejected no longer adds a straight line to
-    the distance.
+    the distance, also when the phone seemed to rest just then.
   - iOS: walks are no longer thinned when Core Motion reports no change, and
     fixes older than the start of the recording are left out.
   - The Medium preset samples as documented on both platforms.

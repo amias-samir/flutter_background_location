@@ -21,6 +21,7 @@ LocationSample _fix(
   String generation = 'generation-1',
   String? blockedBy,
   bool still = false,
+  bool saysStill = false,
 }) {
   final at = simulatedStart.add(Duration(seconds: second));
   return LocationSample(
@@ -30,11 +31,11 @@ LocationSample _fix(
     horizontalAccuracy: accuracy,
     verticalAccuracy: 3,
     speed: still ? 0.1 : speed,
-    speedAccuracy: 0.3,
+    speedAccuracy: saysStill ? null : 0.3,
     provider: 'fused',
     trackId: 'track',
     capturedActivity: ActivitySnapshot(
-      type: still
+      type: still || saysStill
           ? TrackingActivityType.stationary
           : TrackingActivityType.inVehicle,
       confidence: 95,
@@ -228,6 +229,34 @@ void main() {
         route.gaps.values.map((gap) => gap.cause).toSet(),
         <TrackingGapCause>{TrackingGapCause.expectedStationarySuppression},
       );
+    });
+
+    test('a stay no fix of the new capture was at does not hide the restart',
+        () {
+      // Android 7 on the way: it says still and no accuracy of its speeds, so
+      // the first fixes after the restart are held back, all of them far from
+      // the last route point.
+      final route = RouteRecorder(startedAt: simulatedStart);
+      for (var second = 0; second <= 15; second += 5) {
+        route.add(
+            _fix(second, east: second * 12, accuracy: 20, saysStill: true));
+      }
+      final before = route.distanceMeters;
+      for (var second = 30; second <= 130; second += 5) {
+        route.add(_fix(second,
+            east: second * 12,
+            accuracy: 20,
+            saysStill: true,
+            generation: 'generation-2',
+            blockedBy: second == 30 ? _blocked : null));
+      }
+      expect(route.points[4].accepted, isFalse);
+      expect(route.splits, <TrackingGapCause>[
+        TrackingGapCause.permissionOrServiceLoss,
+      ]);
+      expect(
+          route.gaps.values.first.excludeConnectorFromMeasuredDistance, isTrue);
+      expect(before, closeTo(180, 1));
     });
 
     test('a departure with the first fix after it splits as for any restart',

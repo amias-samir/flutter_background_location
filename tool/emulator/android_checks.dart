@@ -93,9 +93,13 @@ Future<void> _hiddenApp(_Phone phone) async {
   if (hidden < 12 || hidden > 40) {
     throw _Failure('hidden, the longest wait for a fix was $hidden s');
   }
-  // Those of Android 12's image lose all but one position of a batch, and the
-  // app must have noticed by now.
-  await isWhole('hidden');
+  // Those of Android 12's image lose all but one position of a batch. The app
+  // notices after two batches, and the check looks at the last four fixes.
+  await phone.until(
+    'hidden, the route is whole',
+    (app) => (app['recentGap']! as int) <= 12,
+    seconds: 45,
+  );
   await phone.launch();
   await phone.untilAsked(holdBack: 5);
   await Future<void>.delayed(const Duration(seconds: 15));
@@ -162,6 +166,7 @@ Future<void> _locationSwitch(_Phone phone) async {
   _expect('canPause', waiting['canPause'], true);
   _expect('canComplete', waiting['canComplete'], true);
   await phone.untilNotification('Not recording');
+  await phone.ridesOn();
   await phone.setLocation(on: true);
   await phone.recordsOn(from: waiting, segments: 2);
 }
@@ -236,6 +241,7 @@ Future<void> _killedWhileWaiting(_Phone phone) async {
   await phone.kill();
   await phone.untilServiceIsBack();
   await phone.untilNotification('Not recording');
+  await phone.ridesOn();
   await phone.setLocation(on: true);
   await phone.untilNotification('Moving');
   await phone.launch();
@@ -252,10 +258,11 @@ Future<void> _killedBeforeWaiting(_Phone phone) async {
   await Future<void>.delayed(const Duration(seconds: 15));
   await phone.setLocation(on: false);
   await phone.untilNotification('Not recording');
+  await phone.ridesOn();
   await phone.setLocation(on: true);
   await phone.untilNotification('Moving');
   await phone.launch();
-  await phone.recordsOn(from: before, segments: 3);
+  await phone.recordsOnAfterRestart(from: before, captures: 3);
 }
 
 /// Killed again and again: Android waits longer each time before it starts the
@@ -399,7 +406,8 @@ Future<void> main(List<String> arguments) async {
       failed += 1;
       stdout
         ..writeln('FAILED   $name (${time.elapsed.inSeconds} s): $error')
-        ..writeln('  the app shows ${jsonEncode(await phone.state())}');
+        ..writeln('  the app shows ${jsonEncode(await phone.state())}')
+        ..writeln('  ${await phone.howItRuns()}');
       await phone.install();
     }
   }
@@ -675,15 +683,50 @@ final class _Phone {
     }
   }
 
-  Future<_State> until(String what, bool Function(_State app) test) async {
+  Future<_State> until(
+    String what,
+    bool Function(_State app) test, {
+    int seconds = 120,
+  }) async {
     late _State seen;
-    await _wait(what, () async {
-      final app = await state();
-      if (app == null || !test(app)) return false;
-      seen = app;
-      return true;
-    });
+    await _wait(
+      what,
+      () async {
+        final app = await state();
+        if (app == null || !test(app)) return false;
+        seen = app;
+        return true;
+      },
+      seconds: seconds,
+    );
     return seen;
+  }
+
+  /// What tells a waiting app from one that no longer runs: the state it wrote
+  /// last stays there.
+  Future<String> howItRuns() async {
+    final id = await pid();
+    final written = (await state())?['writtenAt'] as int?;
+    final now = int.tryParse(await shell('date +%s'));
+    final granted = RegExp(r'permission\.ACCESS_(\w+)_LOCATION: granted=(\w+)')
+        .allMatches(await shell('dumpsys package $_package'))
+        .map((match) => '${match.group(1)} ${match.group(2)}')
+        .toSet();
+    final ends = RegExp(
+      r'reason=\d+ \(([^)]*)\).*?description=([^\n]*?) state=',
+      dotAll: true,
+    )
+        .allMatches(await shell('dumpsys activity exit-info $_package'))
+        .take(3)
+        .map((end) => '${end.group(1)}: ${end.group(2)}');
+    return <String>[
+      'process $id, service ${await service()}, state written '
+          '${written == null || now == null ? '?' : now - written} s ago',
+      'permissions: ${granted.join(', ')}',
+      'ended before by: ${ends.join('; ')}',
+      await shell('logcat -d -b crash -t 25'),
+      if (id != null) await shell('logcat -d --pid=$id -t 40'),
+    ].join('\n  ');
   }
 
   Future<_State> untilWaiting() => until(
@@ -691,11 +734,15 @@ final class _Phone {
         (app) => app['blocker'] == 'location_services_disabled',
       );
 
-  Future<void> _wait(String what, Future<bool> Function() test) async {
+  Future<void> _wait(
+    String what,
+    Future<bool> Function() test, {
+    int seconds = 120,
+  }) async {
     final limit = Stopwatch()..start();
     while (!await test()) {
-      if (limit.elapsed.inSeconds >= 120) {
-        throw _Failure('$what: not within two minutes');
+      if (limit.elapsed.inSeconds >= seconds) {
+        throw _Failure('$what: not within $seconds s');
       }
       await Future<void>.delayed(const Duration(milliseconds: 500));
     }
@@ -759,14 +806,24 @@ final class _Phone {
     return app;
   }
 
-  /// The same with a new capture, which begins a part of its own. Only when
-  /// the phone seemed to stand still, so that a fix was held back, may the
-  /// route go on in the same one: shaken like this, an emulator sometimes
-  /// seems to.
-  Future<void> recordsOnAfterRestart({required _State from}) async {
-    final app = await recordsOn(from: from, captures: 2);
-    if (app['held'] == 0) _expect('segments', app['segments'], 2);
+  /// The same after the app was killed, which makes a new capture and so a new
+  /// part. Android is back within seconds, and shaken like this an emulator
+  /// sometimes seems to lie still: a first fix near the last one was then held
+  /// back as one of a stop, which rightly goes on in the same part.
+  Future<void> recordsOnAfterRestart({
+    required _State from,
+    int captures = 2,
+  }) async {
+    final app = await recordsOn(from: from, captures: captures);
+    final parts = app['segments']! as int;
+    if (parts == captures) return;
+    if (app['held'] == 0 || parts != captures - 1) {
+      throw _Failure('segments is $parts instead of $captures');
+    }
   }
+
+  /// Rides far enough that no fix can be at the place of the last one.
+  Future<void> ridesOn() => Future<void>.delayed(const Duration(seconds: 12));
 
   Future<void> completeRoute() async {
     await setLocation(on: true);

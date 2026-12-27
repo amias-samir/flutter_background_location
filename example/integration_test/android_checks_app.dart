@@ -44,6 +44,7 @@ Future<void> main() async {
     }
     final values = <String, Object?>{
       'pid': pid,
+      'writtenAt': DateTime.now().millisecondsSinceEpoch ~/ 1000,
       'openedMs': openedMs,
       'command': done,
       'error': error,
@@ -90,6 +91,18 @@ int _longestGap(TrackBundle? bundle, int count) {
   return longest;
 }
 
+/// How many fixes were held back for each reason, and with which activity.
+Map<String, int> _heldBecause(TrackBundle? bundle) {
+  final reasons = <String, int>{};
+  if (bundle == null) return reasons;
+  for (final point in bundle.segments.expand((part) => part.points)) {
+    if (point.accepted) continue;
+    final reason = '${point.rejectionReason}/${point.activityType.name}';
+    reasons[reason] = (reasons[reason] ?? 0) + 1;
+  }
+  return reasons;
+}
+
 Future<Map<String, Object?>> _seen(TrackingController tracking) async {
   final session = tracking.currentSession;
   final actions = session.allowedActions;
@@ -118,6 +131,7 @@ Future<Map<String, Object?>> _seen(TrackingController tracking) async {
         .length,
     'recentGap': _longestGap(bundle, 4),
     'held': route?.rejectedPointCount,
+    'heldBecause': _heldBecause(bundle),
     'captures': <String?>{
       if (bundle != null)
         for (final part in bundle.segments)

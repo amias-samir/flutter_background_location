@@ -62,6 +62,7 @@ TrackingContinuityDecision? _detect(
   required TrackPoint raw,
   int policy = 4,
   bool? stay = false,
+  TrackPoint? atPlace,
 }) =>
     ContinuityGapDetector.detect(
       config: const TrackingConfig(),
@@ -82,6 +83,7 @@ TrackingContinuityDecision? _detect(
       fallbackLifecycle: TrackerLifecycle.tracking,
       fallbackSamplingProfile: SamplingProfile.moving,
       stayExplainsGap: stay,
+      heldAtPlace: atPlace,
     );
 
 void main() {
@@ -118,17 +120,37 @@ void main() {
   test('a restart during a stay at one place keeps the segment decisions', () {
     // Held fixes of the new capture came before this one, at the same place:
     // the stay, not a straight line, explains the gap.
+    final held = _point(2, 180,
+        accepted: false,
+        generation: 'generation-2',
+        rejectionReason: 'stationary_hold');
     final decision = _detect(
       _sample(190),
       accepted: before,
-      raw: _point(2, 180,
-          accepted: false,
-          generation: 'generation-2',
-          rejectionReason: 'stationary_hold'),
+      raw: held,
       stay: true,
+      atPlace: held,
     );
     expect(decision!.treatment, TrackingGapTreatment.retainCurrentSegment);
     expect(decision.cause, TrackingGapCause.expectedStationarySuppression);
+  });
+
+  test('a stay the new capture never saw does not hide the restart', () {
+    // The phone was already on its way when the new capture began, and its
+    // first fixes were held back as errors at the place it had left.
+    final decision = _detect(
+      _sample(190),
+      accepted: before,
+      raw: _point(3, 180,
+          accepted: false,
+          generation: 'generation-2',
+          rejectionReason: 'stationary_outlier'),
+      stay: true,
+      atPlace:
+          _point(2, 60, accepted: false, rejectionReason: 'stationary_hold'),
+    );
+    expect(decision!.treatment, TrackingGapTreatment.startNewSegment);
+    expect(decision.cause, TrackingGapCause.nativeInterruption);
   });
 
   test('older continuity policies decide as they recorded', () {
