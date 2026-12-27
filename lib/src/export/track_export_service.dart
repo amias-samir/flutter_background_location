@@ -5,7 +5,6 @@ import 'dart:isolate';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as path_util;
 import 'package:uuid/uuid.dart';
-import 'package:xml/xml.dart';
 
 import '../application/route_geometry_assembler.dart';
 import '../domain/activity_snapshot.dart';
@@ -22,6 +21,7 @@ import 'export_files.dart';
 import 'export_folder.dart';
 import 'export_stops.dart';
 import 'export_summary.dart';
+import 'xml_document_builder.dart';
 
 abstract interface class ExportFileWriter {
   Future<String> write({
@@ -443,7 +443,7 @@ final class TrackExportService {
     final segmentPoints = report.parts
         .map((part) => part.points.where(_hasValidCoordinate).toList())
         .toList(growable: false);
-    final builder = XmlBuilder();
+    final builder = XmlDocumentBuilder();
     builder.processing('xml', 'version="1.0" encoding="UTF-8"');
     builder.element(
       'kml',
@@ -582,19 +582,20 @@ final class TrackExportService {
     final segmentPoints = report.parts
         .map((part) => part.points.where(_hasValidCoordinate).toList())
         .toList(growable: false);
-    final builder = XmlBuilder();
+    final builder = XmlDocumentBuilder();
     builder.processing('xml', 'version="1.0" encoding="UTF-8"');
     builder.element(
       'gpx',
       attributes: <String, String>{
-        'version': '1.1',
-        'creator': 'flutter_background_location',
+        // Namespaces first: every version of the xml package keeps this order.
         'xmlns': 'http://www.topografix.com/GPX/1/1',
         'xmlns:fbl':
             'https://github.com/flutter-background-location/extensions/1',
+        'xmlns:xsi': 'http://www.w3.org/2001/XMLSchema-instance',
+        'version': '1.1',
+        'creator': 'flutter_background_location',
         'xsi:schemaLocation': 'http://www.topografix.com/GPX/1/1 '
             'http://www.topografix.com/GPX/1/1/gpx.xsd',
-        'xmlns:xsi': 'http://www.w3.org/2001/XMLSchema-instance',
       },
       nest: () {
         builder.element('metadata', nest: () {
@@ -823,7 +824,7 @@ final class TrackExportService {
       };
 
   static void _kmlExtendedData(
-    XmlBuilder builder,
+    XmlDocumentBuilder builder,
     int segmentNumber,
     List<TrackPoint> points,
   ) {

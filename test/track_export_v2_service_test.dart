@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path_provider/path_provider.dart';
 
 import 'test_support.dart';
 
@@ -39,6 +40,22 @@ void main() {
     await harness.repository.completeTrack(trackId, reason: 'finished');
     return trackId;
   }
+
+  test('without a folder for exports there is nothing unfinished', () async {
+    // What a phone, a Mac and Linux say when they have none.
+    for (final error in <Object>[
+      MissingPlatformDirectoryException('none'),
+      MissingPluginException(),
+      UnsupportedError('macOS only'),
+    ]) {
+      await TrackExportServiceV2(
+        repository: harness.repository,
+        owner: TrackingOwner.local,
+        useAndroidNativeDestination: false,
+        exportDirectoryProvider: () async => throw error,
+      ).deleteUnfinished();
+    }
+  });
 
   test('S1-02 local V2 export is inventoried, collision-safe, and shareable',
       () async {

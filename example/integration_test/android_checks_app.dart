@@ -76,11 +76,13 @@ Future<void> _run(TrackingController tracking, String command) async {
   }
 }
 
-/// The longest time between two fixes of the newest part, in seconds.
-int _longestGap(TrackBundle? bundle) {
+/// The longest time between two of the last [count] fixes of the newest part,
+/// in seconds.
+int _longestGap(TrackBundle? bundle, int count) {
   var longest = 0;
   DateTime? before;
-  for (final point in bundle?.segments.lastOrNull?.points ?? <TrackPoint>[]) {
+  final points = bundle?.segments.lastOrNull?.points ?? <TrackPoint>[];
+  for (final point in points.skip(max(0, points.length - count))) {
     final at = point.capturedAt;
     if (before != null) longest = max(longest, at.difference(before).inSeconds);
     before = at;
@@ -114,7 +116,13 @@ Future<Map<String, Object?>> _seen(TrackingController tracking) async {
         .expand((part) => part.points)
         .expand((point) => point.activityReadings)
         .length,
-    'longestGap': _longestGap(bundle),
+    'recentGap': _longestGap(bundle, 4),
+    'held': route?.rejectedPointCount,
+    'captures': <String?>{
+      if (bundle != null)
+        for (final part in bundle.segments)
+          for (final point in part.points) point.captureGenerationId,
+    }.length,
     'newestFixAt': switch (route?.lastPointAt) {
       final time? => time.millisecondsSinceEpoch ~/ 1000,
       null => null,

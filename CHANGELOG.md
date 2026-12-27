@@ -159,6 +159,10 @@
     that wakes up too late is noticed, and is kept awake as before.
   - Android: while the app is hidden, fixes on the move arrive in batches of
     30 seconds. Pause, End day and opening the app fetch the waiting ones.
+    With Play services that lose positions this way, the recording goes back
+    to single ones.
+  - Fixed: Android phones with old Play services (seen with versions of 2020
+    and 2021) kept GPS at the full rate for the whole route, also at stops.
   - iOS: `high` uses the accuracy Apple recommends for apps that run on
     battery; `precised` keeps the one for navigation.
   - **Changed:** uploads have one trigger instead of two, and go every five

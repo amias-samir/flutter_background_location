@@ -218,7 +218,9 @@ class ServiceTestCase: XCTestCase {
       stepCounter: StepCounter(source: steps, permitted: { true }),
       notificationCenter: center,
       clock: clock,
-      protectedDataAvailable: unlocked
+      protectedDataAvailable: unlocked,
+      // The simulator's own app may still be starting, which looks the same.
+      isCovered: { false }
     )
     observer = StatusObserver()
     service.addObserver(observer)

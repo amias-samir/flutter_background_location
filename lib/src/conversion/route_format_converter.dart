@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:xml/xml.dart';
 
 import '../domain/export_models.dart';
+import '../export/xml_document_builder.dart';
 
 /// Converts route content between GeoJSON, GPX, and KML.
 ///
@@ -373,13 +374,13 @@ final class RouteFormatConverter {
   }
 
   static String _writeGpx(_RouteDocument route) {
-    final builder = XmlBuilder();
+    final builder = XmlDocumentBuilder();
     builder
       ..processing('xml', 'version="1.0" encoding="UTF-8"')
       ..element('gpx', attributes: {
+        'xmlns': 'http://www.topografix.com/GPX/1/1',
         'version': '1.1',
         'creator': 'flutter_background_location_tracker',
-        'xmlns': 'http://www.topografix.com/GPX/1/1',
       }, nest: () {
         builder.element('metadata', nest: () {
           if (route.name != null) builder.element('name', nest: route.name);
@@ -413,7 +414,7 @@ final class RouteFormatConverter {
   }
 
   static String _writeKml(_RouteDocument route) {
-    final builder = XmlBuilder();
+    final builder = XmlDocumentBuilder();
     builder
       ..processing('xml', 'version="1.0" encoding="UTF-8"')
       ..element('kml', attributes: {

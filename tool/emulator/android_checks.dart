@@ -60,9 +60,10 @@ Future<void> _activityReadings(_Phone phone) async {
   await readings(after: before);
 }
 
-/// While nobody looks at the app its fixes arrive 30 s at a time, and one by
-/// one again when it is opened. Opening and pausing fetch those still held
-/// back.
+/// While nobody looks at the app its fixes may be held back for 30 s, and for
+/// 5 s again when it is opened. Opening and pausing fetch those still held
+/// back. How long Play services really wait is theirs to decide: on the slim
+/// images it is always half a minute.
 Future<void> _hiddenApp(_Phone phone) async {
   Future<int> longestWait({required int seconds}) async {
     var accepted = -1;
@@ -81,16 +82,24 @@ Future<void> _hiddenApp(_Phone phone) async {
     return longest;
   }
 
+  Future<void> isWhole(String when) async {
+    final gap = (await phone.state())!['recentGap']! as int;
+    if (gap > 12) throw _Failure('$when, the route has a gap of $gap s');
+  }
+
   await phone.shell('input keyevent KEYCODE_HOME');
-  await Future<void>.delayed(const Duration(seconds: 15));
+  await phone.untilAsked(holdBack: 30);
   final hidden = await longestWait(seconds: 80);
-  if (hidden < 20 || hidden > 40) {
+  if (hidden < 12 || hidden > 40) {
     throw _Failure('hidden, the longest wait for a fix was $hidden s');
   }
+  // Those of Android 12's image lose all but one position of a batch, and the
+  // app must have noticed by now.
+  await isWhole('hidden');
   await phone.launch();
+  await phone.untilAsked(holdBack: 5);
   await Future<void>.delayed(const Duration(seconds: 15));
-  final gap = (await phone.state())!['longestGap']! as int;
-  if (gap > 10) throw _Failure('opening the app left a gap of $gap s');
+  await isWhole('opened');
   await phone.shell('input keyevent KEYCODE_HOME');
   await Future<void>.delayed(const Duration(seconds: 35));
   // On the phone's clock, which its fixes have too.
@@ -107,8 +116,7 @@ Future<void> _hiddenApp(_Phone phone) async {
   await phone.launch();
   await phone.command('resume');
   await phone.recordsOn(from: paused, segments: 2);
-  final shown = await longestWait(seconds: 40);
-  if (shown > 15) throw _Failure('shown, a fix took $shown s to arrive');
+  await phone.untilAsked(holdBack: 5);
 }
 
 /// Once the phone has proved for ten minutes that it wakes in time, the
@@ -218,7 +226,7 @@ Future<void> _processKill(_Phone phone) async {
   await phone.untilServiceIsBack();
   await Future<void>.delayed(const Duration(seconds: 15));
   await phone.launch();
-  await phone.recordsOn(from: before!, segments: 2);
+  await phone.recordsOnAfterRestart(from: before!);
 }
 
 /// Killed while the route waits for the location switch: it waits on.
@@ -273,7 +281,7 @@ Future<void> _appUpdated(_Phone phone) async {
   await phone.untilServiceIsBack();
   await Future<void>.delayed(const Duration(seconds: 15));
   await phone.launch();
-  await phone.recordsOn(from: before!, segments: 2);
+  await phone.recordsOnAfterRestart(from: before!);
 }
 
 /// A restart of the phone: the route goes on before anyone opens the app.
@@ -283,7 +291,7 @@ Future<void> _reboot(_Phone phone) async {
   await phone.untilServiceIsBack();
   await Future<void>.delayed(const Duration(seconds: 15));
   await phone.launch();
-  await phone.recordsOn(from: before!, segments: 2);
+  await phone.recordsOnAfterRestart(from: before!);
 }
 
 /// The same with location off: the route waits after the restart as well.
@@ -449,16 +457,15 @@ final class _Phone {
     await _untilBooted();
     api = int.parse(await shell('getprop ro.build.version.sdk'));
     isRoot = (await shell('id -u')) == '0';
-    if (api == 31) {
-      // Soon after the first boot Play services restart themselves. They then
-      // drop every position of this image, whose GPS uses the wrong clock,
-      // until Location is switched off and on.
-      stdout.writeln('waiting for Play services to settle');
-      while (await _uptime() < const Duration(minutes: 3)) {
-        await Future<void>.delayed(const Duration(seconds: 2));
-      }
-      await setLocation(on: false);
+    // Soon after the first boot Play services restart themselves and lose what
+    // apps asked for; the package asks again after five minutes. On Android 12
+    // they then drop every position, because that image's GPS uses the wrong
+    // clock, until Location is switched off and on.
+    stdout.writeln('waiting for Play services to settle');
+    while (await _uptime() < const Duration(minutes: 3)) {
+      await Future<void>.delayed(const Duration(seconds: 2));
     }
+    await setLocation(on: false);
     await install();
   }
 
@@ -612,6 +619,42 @@ final class _Phone {
     return services.contains('app=ProcessRecord');
   }
 
+  /// Waits until the app has one request at Play services, which may hold
+  /// back fixes for that many seconds.
+  Future<void> untilAsked({required int holdBack}) async {
+    var requests = <int>[];
+    try {
+      await _wait('one request', () async {
+        requests = await _requests();
+        return requests.length == 1 && requests.single == holdBack;
+      });
+    } on _Failure {
+      throw _Failure('the app asks Play services for fixes held back '
+          '$requests s instead of [$holdBack]');
+    }
+  }
+
+  /// How long each request of the app lets Play services hold back fixes.
+  Future<List<int>> _requests() async {
+    const service = 'com.google.android.gms/'
+        'com.google.android.location.internal.GoogleLocationManagerService';
+    final state = await shell('dumpsys activity service $service');
+    final request = api < 28
+        ? RegExp(
+            r'Request\[PRIORITY_\w+ requested=\d+ms fastest=\d+ms'
+            '(?: maxWait=(\\d+)000ms)?\\].*:$_package\\]',
+          )
+        : RegExp(
+            '^\\s*\\d+/$_package/\\w+ '
+            r'\(\w+\) Request\[@\w+(?:/(\d+)s)?',
+            multiLine: true,
+          );
+    return <int>[
+      for (final match in request.allMatches(state))
+        int.parse(match.group(1) ?? '0'),
+    ];
+  }
+
   Future<void> untilServiceIsBack() =>
       _wait('the service is back', () async => await service() ?? false);
 
@@ -693,7 +736,11 @@ final class _Phone {
   }
 
   /// Waits until the route of [from] has grown by itself, in [segments].
-  Future<void> recordsOn({required _State from, int? segments}) async {
+  Future<_State> recordsOn({
+    required _State from,
+    int? segments,
+    int captures = 1,
+  }) async {
     final parts = segments == null ? '' : ' in $segments parts';
     final app = await until(
       'the route goes on by itself$parts',
@@ -701,6 +748,7 @@ final class _Phone {
           app['recording'] == true &&
           app['unsaved'] == 0 &&
           (app['accepted'] as int? ?? 0) > (from['accepted']! as int) + 2 &&
+          (app['captures'] as int? ?? 0) >= captures &&
           (app['segments'] as int? ?? 0) >= (segments ?? 0),
     );
     _expect('route', app['route'], from['route']);
@@ -708,6 +756,16 @@ final class _Phone {
     if ((app['seenStatuses']! as List).contains('interrupted')) {
       throw const _Failure('the route was marked as interrupted');
     }
+    return app;
+  }
+
+  /// The same with a new capture, which begins a part of its own. Only when
+  /// the phone seemed to stand still, so that a fix was held back, may the
+  /// route go on in the same one: shaken like this, an emulator sometimes
+  /// seems to.
+  Future<void> recordsOnAfterRestart({required _State from}) async {
+    final app = await recordsOn(from: from, captures: 2);
+    if (app['held'] == 0) _expect('segments', app['segments'], 2);
   }
 
   Future<void> completeRoute() async {

@@ -329,6 +329,11 @@ final class TrackExportServiceV2
     } on MissingPluginException {
       // Without a folder nothing was ever exported to it.
       return;
+    } on UnsupportedError {
+      // The same, on a computer that runs the app's tests.
+      return;
+    } on MissingPlatformDirectoryException {
+      return;
     }
     await deleteUnfinishedExports(folder, olderThan: Duration.zero);
   }

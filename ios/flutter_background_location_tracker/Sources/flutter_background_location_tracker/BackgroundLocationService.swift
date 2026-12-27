@@ -387,7 +387,8 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     stepCounter: StepCounter = StepCounter(),
     notificationCenter: NotificationCenter = .default,
     clock: @escaping () -> Date = Date.init,
-    protectedDataAvailable: @escaping () -> Bool = BackgroundLocationService.protectedDataAvailable
+    protectedDataAvailable: @escaping () -> Bool = BackgroundLocationService.protectedDataAvailable,
+    isCovered: @escaping () -> Bool = PermissionDialogWatch.appIsCovered
   ) {
     self.userDefaults = userDefaults
     self.locationManager = locationManager
@@ -398,7 +399,7 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     self.stepCounter = stepCounter
     self.notificationCenter = notificationCenter
     self.clock = clock
-    permissionDialog = PermissionDialogWatch(center: notificationCenter)
+    permissionDialog = PermissionDialogWatch(center: notificationCenter, isCovered: isCovered)
     self.protectedDataAvailable = protectedDataAvailable
     super.init()
     locationManager.delegate = self

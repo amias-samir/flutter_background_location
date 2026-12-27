@@ -32,7 +32,6 @@ import com.google.android.gms.location.ActivityRecognition
 import com.google.android.gms.location.ActivityRecognitionClient
 import com.google.android.gms.location.ActivityTransition
 import com.google.android.gms.location.ActivityTransitionRequest
-import com.google.android.gms.location.CurrentLocationRequest
 import com.google.android.gms.location.DetectedActivity
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.Granularity
@@ -41,7 +40,6 @@ import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
-import com.google.android.gms.tasks.CancellationTokenSource
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -155,7 +153,7 @@ class LocationTrackingService : Service() {
     private var nextCaptureStartReason = CaptureSessionEvidence.REASON_PROCESS_RECOVERY
     private val recentFixDeduplicator = RecentFixDeduplicator()
     private val stationaryExitProbeCoordinator = StationaryExitProbeCoordinator()
-    private var stationaryExitProbeCancellation: CancellationTokenSource? = null
+    private var stationaryExitProbe: LocationCallback? = null
     private var stationaryExitProbeTimeout: Runnable? = null
     private var stationaryExitFlushWait: Runnable? = null
     private var batteryLow = false
@@ -184,6 +182,10 @@ class LocationTrackingService : Service() {
     private var deliveryHighWaterNanos = Long.MIN_VALUE
 
     private val providerSilence = ProviderSilenceWatch()
+
+    // Replaced on the main thread, asked on the provider's.
+    @Volatile
+    private var batchCheck = BatchCheck()
 
     private val stationaryTransition = Runnable {
         tryEnterStationaryProfile()
@@ -237,6 +239,11 @@ class LocationTrackingService : Service() {
             // capture order; journal them oldest first.
             val fixes = result.locations.filter { it.hasPlace() }
             measureDelivery(fixes)
+            val losesPositions = batchCheck.onDelivery(
+                fixes.map { it.elapsedRealtimeNanos / 1_000_000L },
+                isBatch = activePlan?.isBatched == true,
+            )
+            if (losesPositions) mainHandler.post { awake(ProcessorWork.READING) { reviewRequest() } }
             fixes.sortedBy { it.elapsedRealtimeNanos }.forEach { location ->
                 noteStepWatchdogFix(location)
                 if (sampler == null || sampler.accept(location.toTurnFix())) {
@@ -885,6 +892,7 @@ class LocationTrackingService : Service() {
             return
         }
         recording = Recording(trackId, session)
+        batchCheck = BatchCheck()
         stateStore.endCaptureBlock()
         nextCaptureStartReason = CaptureSessionEvidence.REASON_PROCESS_RECOVERY
         providerSilence.reset(SystemClock.elapsedRealtime())
@@ -1050,8 +1058,7 @@ class LocationTrackingService : Service() {
         stationaryDisplacementWindow.reset()
         stationaryPolicy = null
         stationaryExitProbeCoordinator.cancel()
-        stationaryExitProbeCancellation?.cancel()
-        stationaryExitProbeCancellation = null
+        removeStationaryExitProbe()
         stationaryExitProbeTimeout?.let(mainHandler::removeCallbacks)
         stationaryExitProbeTimeout = null
         stationaryExitFlushWait?.let(mainHandler::removeCallbacks)
@@ -1188,7 +1195,7 @@ class LocationTrackingService : Service() {
         configuration,
         batteryLow,
         lowPowerStop,
-        unwatched = !AppVisibility.isVisible() &&
+        unwatched = !AppVisibility.isVisible() && !batchCheck.losesPositions &&
             stationaryPolicy?.toleratesBatches(policyNowMs()) != false,
     )
 
@@ -2140,7 +2147,9 @@ class LocationTrackingService : Service() {
 
     /**
      * Requests one fresh, fine fix for [token]: never a cached location, and
-     * bounded by the probe timeout.
+     * bounded by the probe timeout. Not with `getCurrentLocation`: older Play
+     * services (seen with 20.24 and 21.42) answer it and then go on with that
+     * request at the full rate, also after it was cancelled.
      */
     private fun requestFreshProbeFix(token: Long) {
         if (!captureStarted) return
@@ -2149,14 +2158,11 @@ class LocationTrackingService : Service() {
             return
         }
         if (!stationaryExitProbeCoordinator.beginCurrentFixRequest(token)) return
-        stationaryExitProbeCancellation?.cancel()
-        val cancellation = CancellationTokenSource()
-        stationaryExitProbeCancellation = cancellation
+        removeStationaryExitProbe()
 
         val timeout = Runnable {
             if (!stationaryExitProbeCoordinator.complete(token)) return@Runnable
-            cancellation.cancel()
-            stationaryExitProbeCancellation = null
+            removeStationaryExitProbe()
             stationaryExitProbeTimeout = null
             stateStore.markStationaryExitProbeCompleted("timed_out")
             stateStore.emitCurrentStatus()
@@ -2166,16 +2172,12 @@ class LocationTrackingService : Service() {
         stationaryExitProbeTimeout = timeout
         mainHandler.postDelayed(timeout, STATIONARY_EXIT_PROBE_TIMEOUT_MS)
 
-        try {
-            fusedLocationClient.getCurrentLocation(
-                CurrentLocationRequest.Builder()
-                    .setPriority(Priority.PRIORITY_HIGH_ACCURACY)
-                    .setMaxUpdateAgeMillis(0)
-                    .setGranularity(Granularity.GRANULARITY_FINE)
-                    .setDurationMillis(STATIONARY_EXIT_PROBE_TIMEOUT_MS)
-                    .build(),
-                cancellation.token,
-            ).addOnSuccessListener { location ->
+        val probe = object : LocationCallback() {
+            override fun onLocationResult(result: LocationResult) {
+                // One that was already on its way when the probe ended.
+                if (stationaryExitProbe !== this) return
+                removeStationaryExitProbe()
+                val location = result.lastLocation
                 if (location == null || !location.hasPlace()) {
                     completeStationaryExitProbe(token, "no_fix")
                 } else if (captureStarted) {
@@ -2187,12 +2189,26 @@ class LocationTrackingService : Service() {
                         if (stationaryPolicyFedPerProviderFix) feedStationaryPolicyOnDelivery(location)
                     }
                 }
-            }.addOnFailureListener { error ->
-                stateStore.markLocationRequestFailure(
-                    DiagnosticsMode.detail("Stationary-exit probe failed.", error),
-                )
-                completeStationaryExitProbe(token, "failed")
             }
+        }
+        stationaryExitProbe = probe
+        val request = LocationRequest.Builder(
+            Priority.PRIORITY_HIGH_ACCURACY,
+            TurnCaptureSampler.PROVIDER_INTERVAL_MS,
+        )
+            .setMaxUpdates(1)
+            .setMaxUpdateAgeMillis(0)
+            .setGranularity(Granularity.GRANULARITY_FINE)
+            .setDurationMillis(STATIONARY_EXIT_PROBE_TIMEOUT_MS)
+            .build()
+        try {
+            fusedLocationClient.requestLocationUpdates(request, probe, Looper.getMainLooper())
+                .addOnFailureListener { error ->
+                    stateStore.markLocationRequestFailure(
+                        DiagnosticsMode.detail("Stationary-exit probe failed.", error),
+                    )
+                    completeStationaryExitProbe(token, "failed")
+                }
         } catch (error: SecurityException) {
             stateStore.markLocationRequestFailure(
                 DiagnosticsMode.detail("Stationary-exit probe permission failure.", error),
@@ -2201,13 +2217,18 @@ class LocationTrackingService : Service() {
         }
     }
 
+    private fun removeStationaryExitProbe() {
+        stationaryExitProbe?.let(fusedLocationClient::removeLocationUpdates)
+        stationaryExitProbe = null
+    }
+
     private fun completeStationaryExitProbe(token: Long, outcome: String) {
         if (!stationaryExitProbeCoordinator.complete(token)) return
         stationaryExitProbeTimeout?.let(mainHandler::removeCallbacks)
         stationaryExitProbeTimeout = null
         stationaryExitFlushWait?.let(mainHandler::removeCallbacks)
         stationaryExitFlushWait = null
-        stationaryExitProbeCancellation = null
+        removeStationaryExitProbe()
         stateStore.markStationaryExitProbeCompleted(outcome)
         stateStore.emitCurrentStatus()
         processor.end(probeWork, CaptureProcessor.HAND_OVER_MS)

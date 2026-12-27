@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
@@ -83,9 +84,20 @@ void runFaultMatrix(FaultScenario scenario) {
   });
 }
 
-/// Real time in which a command returns when one call takes 30 ms to time out.
-/// Timers of the lab start at a second, so this one is a little shorter.
-const _longestCommand = Duration(milliseconds: 999);
+/// Time in which a command returns when one call takes 30 ms to time out; the
+/// longest takes a third of it. Counted in turns of 10 ms: a busy computer
+/// makes each of them longer, and the command gets the time it lacks.
+const _longestCommand = Duration(seconds: 1);
+
+/// Completes when [_longestCommand] is over, or soon after [ended] says that
+/// nobody waits any more.
+Future<void> _timeIsUp(bool Function() ended) async {
+  const turn = Duration(milliseconds: 10);
+  for (var spent = Duration.zero; spent < _longestCommand; spent += turn) {
+    await Zone.root.run(() => Future<void>.delayed(turn));
+    if (ended()) return;
+  }
+}
 
 /// Tries [fault] at one step; false when the command has fewer steps.
 Future<bool> _tryStep(
@@ -114,11 +126,12 @@ Future<bool> _tryStep(
         app.database.faultFor = (write) => injected(write, fault.database);
       }
     }).then<void>((_) {}, onError: (Object thrown) => error = thrown);
-    var returned = true;
-    await Future.any<void>(<Future<void>>[command, killed]).timeout(
-      _longestCommand,
-      onTimeout: () => returned = false,
-    );
+    var returned = false;
+    await Future.any<void>(<Future<void>>[
+      Future.any<void>(<Future<void>>[command, killed])
+          .then<void>((_) => returned = true),
+      _timeIsUp(() => returned),
+    ]);
 
     void problem(String text) => problems.add('step $step, $reached: $text');
     if (!returned) {

@@ -24,10 +24,9 @@ final class PermissionDialogWatch {
   private var number = 0
   private var dialogShown = false
 
-  init(
-    center: NotificationCenter = .default,
-    isCovered: @escaping () -> Bool = { UIApplication.shared.applicationState == .inactive }
-  ) {
+  static func appIsCovered() -> Bool { UIApplication.shared.applicationState == .inactive }
+
+  init(center: NotificationCenter, isCovered: @escaping () -> Bool) {
     self.center = center
     self.isCovered = isCovered
   }

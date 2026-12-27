@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<gpx version="1.1" creator="flutter_background_location" xmlns="http://www.topografix.com/GPX/1/1" xmlns:fbl="https://github.com/flutter-background-location/extensions/1" xsi:schemaLocation="http://www.topografix.com/GPX/1/1 http://www.topografix.com/GPX/1/1/gpx.xsd" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+<gpx xmlns="http://www.topografix.com/GPX/1/1" xmlns:fbl="https://github.com/flutter-background-location/extensions/1" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="1.1" creator="flutter_background_location" xsi:schemaLocation="http://www.topografix.com/GPX/1/1 http://www.topografix.com/GPX/1/1/gpx.xsd">
   <metadata>
     <name>Track characterization-route</name>
     <time>2026-07-20T08:00:00.000Z</time>

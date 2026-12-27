@@ -72,7 +72,10 @@ final class PermissionRequestTests: ServiceTestCase {
 
   func testAQuestionIOSDoesNotShow() throws {
     location.authorization = .authorizedWhenInUse
-    let permissions = try ask(staged("backgroundLocation"), within: limit) {}
+    let permissions = try ask(
+      staged("backgroundLocation"),
+      within: PermissionDialogWatch.repeatedQuestionLimit + limit
+    ) {}
     XCTAssertEqual(permissions["canRequestBackground"] as? Bool, false)
   }
 

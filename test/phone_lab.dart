@@ -216,7 +216,7 @@ final class PhoneLab {
   static const _callLimit = Duration(milliseconds: 30);
 
   /// Waits until neither the database nor the phone has anything to do and
-  /// the app waits for no answer.
+  /// the app waits for no answer, nor for a file.
   Future<void> settle() async {
     var quiet = 0;
     var before = -1;
@@ -224,6 +224,9 @@ final class PhoneLab {
       final unanswered = _app?.tracker.unansweredFor;
       final waiting = unanswered != null && unanswered < _callLimit * 1.2;
       await _pause(waiting ? _callLimit * 1.2 - unanswered : Duration.zero);
+      // Nothing tells when the app looks at a file. This look is answered
+      // after the app's, however busy the computer is.
+      await File(databasePath).exists();
       final app = _app;
       if (app == null) return;
       final activity = app.database._calls + app.tracker.calls.length;

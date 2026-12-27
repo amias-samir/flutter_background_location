@@ -32,6 +32,9 @@ internal data class LocationRequestPlan(
     /** Chooses the stream fixes to record; null records every fix. */
     val sampler: Sampler?,
 ) {
+    /** Whether positions may be held back for as long as nobody looks. */
+    val isBatched: Boolean get() = sampler != null && maxUpdateDelayMs >= BATCH_MS
+
     data class Sampler(
         val intervalMs: Long,
         val turnDegrees: Float,
