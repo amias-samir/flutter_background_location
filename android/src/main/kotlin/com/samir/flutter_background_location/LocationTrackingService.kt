@@ -187,6 +187,9 @@ class LocationTrackingService : Service() {
     @Volatile
     private var batchCheck = BatchCheck()
 
+    private val heldBackFixes = HeldBackFixes()
+    private var mayHoldBackFixes = true
+
     private val stationaryTransition = Runnable {
         tryEnterStationaryProfile()
     }
@@ -239,8 +242,10 @@ class LocationTrackingService : Service() {
             // capture order; journal them oldest first.
             val fixes = result.locations.filter { it.hasPlace() }
             measureDelivery(fixes)
+            val capturedMs = fixes.map { it.elapsedRealtimeNanos / 1_000_000L }
+            heldBackFixes.onDelivery(capturedMs)
             val losesPositions = batchCheck.onDelivery(
-                fixes.map { it.elapsedRealtimeNanos / 1_000_000L },
+                capturedMs,
                 isBatch = activePlan?.isBatched == true,
             )
             if (losesPositions) mainHandler.post { awake(ProcessorWork.READING) { reviewRequest() } }
@@ -688,8 +693,21 @@ class LocationTrackingService : Service() {
             Unit
         }
         runCatching {
-            fusedLocationClient.flushLocations().addOnCompleteListener { awaitJournal() }
+            fusedLocationClient.flushLocations().addOnCompleteListener {
+                awaitDelivery(SystemClock.elapsedRealtime() + DELIVERY_WAIT_MS, awaitJournal)
+            }
         }.onFailure { awaitJournal() }
+    }
+
+    /** Runs [then] once the flushed fixes are here, at [untilMs] at the latest. */
+    private fun awaitDelivery(untilMs: Long, then: () -> Unit) {
+        val plan = activePlan
+        val now = SystemClock.elapsedRealtime()
+        if (plan == null || now >= untilMs || !heldBackFixes.mayBeOnTheirWay(plan, now)) {
+            then()
+        } else {
+            mainHandler.postDelayed({ awaitDelivery(untilMs, then) }, DELIVERY_LOOK_MS)
+        }
     }
 
     private fun persistStepFinal(snapshot: StepSnapshot?) {
@@ -893,6 +911,8 @@ class LocationTrackingService : Service() {
         }
         recording = Recording(trackId, session)
         batchCheck = BatchCheck()
+        heldBackFixes.reset()
+        mayHoldBackFixes = !BatchCheck.handsOverOnlyTheNewest(Build.VERSION.SDK_INT, playServicesVersion())
         stateStore.endCaptureBlock()
         nextCaptureStartReason = CaptureSessionEvidence.REASON_PROCESS_RECOVERY
         providerSilence.reset(SystemClock.elapsedRealtime())
@@ -1197,7 +1217,7 @@ class LocationTrackingService : Service() {
         lowPowerStop,
         unwatched = !AppVisibility.isVisible() && !batchCheck.losesPositions &&
             stationaryPolicy?.toleratesBatches(policyNowMs()) != false,
-    )
+    ).let { if (mayHoldBackFixes) it else it.copy(maxUpdateDelayMs = 0L) }
 
     /** Asks again when the fixes may now arrive in batches, or no longer may. */
     private fun reviewRequest() {
@@ -1325,6 +1345,10 @@ class LocationTrackingService : Service() {
             GoogleApiAvailabilityLight.getInstance().isGooglePlayServicesAvailable(this),
         )
     }.getOrDefault(false)
+
+    private fun playServicesVersion(): Int = runCatching {
+        GoogleApiAvailabilityLight.getInstance().getApkVersion(this)
+    }.getOrDefault(0)
 
     private fun requestActivityUpdates() {
         val trackId = stateStore.activeTrackId
@@ -2734,6 +2758,11 @@ class LocationTrackingService : Service() {
 
         // With the final steps, below the 5 s the app waits for a stop.
         private const val HELD_BACK_FIXES_WAIT_MS = 3_000L
+
+        // Flushed fixes come within milliseconds of the flush's answer. Where
+        // there is no GPS every pause takes this much longer.
+        private const val DELIVERY_WAIT_MS = 500L
+        private const val DELIVERY_LOOK_MS = 50L
         private const val FIX_STATUS_LIVENESS_INTERVAL_MS = 10_000L
         private const val STEP_COUNTER_EVALUATION_DELAY_MS = 60_000L
         private const val STOP_AWAITED_AGAIN_MS = 5L * 60_000L

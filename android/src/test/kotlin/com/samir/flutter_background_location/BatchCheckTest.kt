@@ -49,4 +49,14 @@ class BatchCheckTest {
         check.onDelivery(emptyList(), isBatch = true)
         assertFalse(check.losesPositions)
     }
+
+    @Test
+    fun onlyTheVersionKnownToLosePositionsIsNeverAskedForBatches() {
+        assertTrue(BatchCheck.handsOverOnlyTheNewest(sdkInt = 31, version = 214_218_053))
+        // The same phone after an update of Play services.
+        assertFalse(BatchCheck.handsOverOnlyTheNewest(sdkInt = 31, version = 250_834_035))
+        assertFalse(BatchCheck.handsOverOnlyTheNewest(sdkInt = 24, version = 202_414_022))
+        // Not installed, or not known.
+        assertFalse(BatchCheck.handsOverOnlyTheNewest(sdkInt = 34, version = 0))
+    }
 }

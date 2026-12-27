@@ -62,8 +62,8 @@ Future<void> _activityReadings(_Phone phone) async {
 
 /// While nobody looks at the app its fixes may be held back for 30 s, and for
 /// 5 s again when it is opened. Opening and pausing fetch those still held
-/// back. How long Play services really wait is theirs to decide: on the slim
-/// images it is always half a minute.
+/// back. How long Play services really wait is theirs to decide: the slim images
+/// always wait half a minute, Android 7's sometimes only ten seconds.
 Future<void> _hiddenApp(_Phone phone) async {
   Future<int> longestWait({required int seconds}) async {
     var accepted = -1;
@@ -90,16 +90,10 @@ Future<void> _hiddenApp(_Phone phone) async {
   await phone.shell('input keyevent KEYCODE_HOME');
   await phone.untilAsked(holdBack: 30);
   final hidden = await longestWait(seconds: 80);
-  if (hidden < 12 || hidden > 40) {
+  if (hidden > 40) {
     throw _Failure('hidden, the longest wait for a fix was $hidden s');
   }
-  // Those of Android 12's image lose all but one position of a batch. The app
-  // notices after two batches, and the check looks at the last four fixes.
-  await phone.until(
-    'hidden, the route is whole',
-    (app) => (app['recentGap']! as int) <= 12,
-    seconds: 45,
-  );
+  await isWhole('hidden');
   await phone.launch();
   await phone.untilAsked(holdBack: 5);
   await Future<void>.delayed(const Duration(seconds: 15));
@@ -443,6 +437,10 @@ final class _Phone {
   final String serial;
   late final int api;
   late final bool isRoot;
+
+  /// Whether Play services may be asked to hold back fixes. Those of Android
+  /// 12's image would hand over only the newest one.
+  late final bool mayHoldBack;
   late final Socket _console;
   var _commands = 0;
 
@@ -465,6 +463,9 @@ final class _Phone {
     await _untilBooted();
     api = int.parse(await shell('getprop ro.build.version.sdk'));
     isRoot = (await shell('id -u')) == '0';
+    final services = await shell('dumpsys package com.google.android.gms');
+    final version = RegExp(r'versionCode=(\d+)').firstMatch(services)?.group(1);
+    mayHoldBack = api < 31 || int.parse(version ?? '0') >= 230000000;
     // Soon after the first boot Play services restart themselves and lose what
     // apps asked for; the package asks again after five minutes. On Android 12
     // they then drop every position, because that image's GPS uses the wrong
@@ -630,15 +631,16 @@ final class _Phone {
   /// Waits until the app has one request at Play services, which may hold
   /// back fixes for that many seconds.
   Future<void> untilAsked({required int holdBack}) async {
+    final expected = mayHoldBack ? holdBack : 0;
     var requests = <int>[];
     try {
       await _wait('one request', () async {
         requests = await _requests();
-        return requests.length == 1 && requests.single == holdBack;
+        return requests.length == 1 && requests.single == expected;
       });
     } on _Failure {
       throw _Failure('the app asks Play services for fixes held back '
-          '$requests s instead of [$holdBack]');
+          '$requests s instead of [$expected]');
     }
   }
 

@@ -1,0 +1,40 @@
+package com.samir.flutter_background_location
+
+/**
+ * Tells whether a flush has brought the positions Play services held back.
+ * They answer the flush and deliver the positions separately, and the answer
+ * can come first (seen with 25.08): a pause that relied on it alone lost up to
+ * half a minute of the route.
+ */
+internal class HeldBackFixes {
+    // Written on the provider's thread, read on the main thread.
+    @Volatile
+    private var newestMs: Long? = null
+
+    /** Another capture begins; what an earlier one delivered says nothing. */
+    fun reset() {
+        newestMs = null
+    }
+
+    /** Takes the times of one delivery's positions, since boot. */
+    fun onDelivery(timesMs: List<Long>) {
+        val newest = timesMs.maxOrNull() ?: return
+        val before = newestMs
+        if (before == null || newest > before) newestMs = newest
+    }
+
+    /**
+     * Whether positions can still be on their way at [nowMs]. Without GPS they
+     * never come, so nobody should wait for them for long.
+     */
+    fun mayBeOnTheirWay(plan: LocationRequestPlan, nowMs: Long): Boolean {
+        if (plan.maxUpdateDelayMs <= plan.providerIntervalMs) return false
+        val newest = newestMs ?: return true
+        return nowMs - newest > plan.providerIntervalMs + POSITION_AGE_MS
+    }
+
+    private companion object {
+        /** How old a position can be when the provider gets it. */
+        const val POSITION_AGE_MS = 1_000L
+    }
+}
