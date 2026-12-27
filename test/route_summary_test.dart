@@ -432,6 +432,7 @@ void main() {
 
       final upgraded = open16();
       await upgraded.initialize();
+      await upgraded.backgroundSummaryRefresh;
       final stops = await upgraded.listTrackStops(trackId);
       expect(stops, hasLength(1));
       expect(stops.single.endedAt, t0.add(const Duration(seconds: 820)));
@@ -445,7 +446,7 @@ void main() {
         path,
         options: OpenDatabaseOptions(singleInstance: false),
       );
-      expect(await inspected.getVersion(), 20);
+      expect(await inspected.getVersion(), 21);
       expect(
         await inspected.rawQuery(
           'SELECT id FROM track_quality_runs WHERE stop_evidence IS NULL',

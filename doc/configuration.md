@@ -14,6 +14,7 @@ its options has to be set:
 | `defaultTrackingConfig` | `TrackingConfig()` | The [tracking configuration](#tracking-configuration) of every route started without one |
 | `recordRetentionPolicy` | `keepAll` | Whether older routes are kept ([below](#retaining-track-history)) |
 | `includeRoutesInBackup` | `false` | Whether the phone's own backup contains the routes ([below](#phone-backups)) |
+| `storageWarningBytes` | none | Size of the route database from which `currentHealth.issues` contains `route_storage_large` ([below](#storage-and-old-routes)) |
 | `recordingDetail` | `automatic` | How much is stored beside the route: everything in debug builds, a clean route in profile and release builds ([details](route_details.md#release-builds-record-a-clean-route)) |
 | `databaseName` | `flutter_background_location.sqlite` | File name of the route database. Never change it in a published app: the routes stay in the old file |
 | `exportDirectoryName` | `flutter_background_location` | Folder of the exported files |
@@ -45,7 +46,40 @@ const TrackingConfiguration(
 ```
 
 Retention is selected when the client is created. Do not dispose and recreate
-the client while native tracking is active.
+the client while native tracking is active. When the app uploads routes, a
+route that is not uploaded yet stays until it is.
+
+## Storage and old routes
+
+The package never deletes a route by itself, except with `keepLatestOnly`. An
+hour on the move takes about half a megabyte in a release build, a stop much
+less. `tracking.storage` shows what is used and deletes old routes when the
+user asks for it:
+
+```dart
+final use = await tracking.storage.storageUse();
+print('Routes: ${use.databaseBytes ~/ 1000000} MB');
+
+final lastYear = DateTime.now().subtract(const Duration(days: 365));
+final preview = await tracking.storage.previewRoutesBefore(lastYear);
+// Show how many go (preview.routes) and which stay (preview.kept). Then:
+await tracking.storage.deleteRoutesBefore(lastYear, confirmed: true);
+```
+
+- It deletes the routes and Trips of the signed-in person that ended before
+  the date.
+- These stay, and `keptBecause` says why: a Trip that can still be continued
+  (`not_ended`), a route not uploaded yet (`not_uploaded`) and one with export
+  files (`has_exports`).
+- `storageUse()` counts the routes of every account on the phone. Apple allows
+  `freeBytes` on the phone only: do not send it anywhere.
+- Set `storageWarningBytes` to hear when the routes take up too much. Below
+  100 MB of free space, `currentHealth.issues` contains `device_storage_low`,
+  because a full phone stores no more fixes.
+
+For a deleted account, `tracking.storage.eraseEverything(confirmed: true)`
+removes everything of the signed-in person; see
+[Erasing a person](export.md#erasing-a-person).
 
 ## Phone backups
 
@@ -100,7 +134,7 @@ values, while stationary values still come from the low profile.
 |---|---:|---:|---|---:|---:|---:|
 | `low` | 20 seconds | 20 m | Balanced / nearest 10 m | 2 minutes | 75 m | 100 m |
 | `medium` | 10 seconds | 10 m | High / best | 1 minute | 50 m | 60 m |
-| `high` (default) | 5 seconds | None | High / navigation | 20 seconds | 20 m | 20 m |
+| `high` (default) | 5 seconds | None | High / best | 15 seconds | 10 m | 20 m |
 | `precised` | 3 seconds | None | High / navigation | 15 seconds | 10 m | 15 m |
 
 `high` and `precised` record one fix per moving interval, whatever the
@@ -121,8 +155,8 @@ for example, `TrackingAccuracy.high.maximumAcceptedAccuracyMeters`.
 | `locationAccuracy` | `precised` for the default `high` preset | Overrides only Android/iOS native request accuracy |
 | `movingInterval` | 5 seconds | Requested interval while moving |
 | `movingDistanceFilterMeters` | 5 m | `low`, `medium`: movement before the next fix. `high`, `precised`: movement before a turn counts |
-| `stationaryInterval` | 20 seconds | Requested interval while stationary |
-| `stationaryDistanceFilterMeters` | 20 m | Minimum stationary displacement |
+| `stationaryInterval` | 15 seconds | Requested interval while stationary |
+| `stationaryDistanceFilterMeters` | 10 m | Minimum stationary displacement |
 | `maximumAcceptedAccuracyMeters` | 20 m | Reject fixes with poorer reported accuracy |
 | `turnCaptureDegrees` | 45° (High, Precised), off (Medium, Low) | Record a fix between the regular ones when a moving route turns this far |
 | `maximumPlausibleSpeedMetersPerSecond` | 70 m/s | Flag implausible point-to-point speed |
@@ -146,8 +180,7 @@ for example, `TrackingAccuracy.high.maximumAcceptedAccuracyMeters`.
 | `motionFusionMode` | `platformActivityOnly` | `lowPowerSensorFusion` adds steps and significant motion, `enhancedSensorFusion` also short accelerometer and gyroscope probes. iPhone apps need the motion text in `Info.plist` |
 | `sensorProbeDuration`, `sensorProbeCooldown`, `sensorProbeMaximumDurationPerHour` | 4 seconds, 20 seconds, 3 minutes | Limits of those probes: length, pause between two, and total per hour |
 | `staleActivityFallback`, `unknownMotionFallback` | `keepMovingProfile` | What to do when the activity reading is old or says nothing: record at the moving rate, or keep the current one (`preserveCurrentProfile`) |
-| `batchPointCount` | 25 | Point threshold for an optional uploader |
-| `batchMaxAge` | 2 minutes | Time threshold for an optional uploader |
+| `batchPointCount`, `batchMaxAge` | 25, 2 minutes | How often an optional uploader is called: whichever comes first. With these defaults only every 5 minutes while the app is hidden; values of your own always apply |
 | `iosTerminationRecoveryMode` | `significantChange` | Whether a route goes on by itself after iOS ended the app; `interrupted` leaves it to the user ([details](platform_setup.md#when-ios-takes-the-location-away-or-ends-the-app)) |
 | `androidNotificationTitle`, `androidNotificationText` | "Location tracking active", "Recording your route" | Text of the Android notification |
 | `androidNotificationPauseLabel`, `androidNotificationStopLabel` | "Pause", "Stop" | Text of its two buttons, for your language |
@@ -170,6 +203,18 @@ The plugin enters the stationary profile only after sustained, confident still
 activity plus low GPS displacement. It returns to moving mode after movement
 evidence or sufficient displacement. If activity permission or reliable motion
 evidence is unavailable, it remains on the moving profile.
+
+New `high` and `precised` routes save more, without a setting:
+
+- **At a stop.** When what looked like leaving was none, such as walking to the
+  next room, GPS goes back to the stop's rate after 90 seconds. After ten
+  minutes at one place the phone uses Wi-Fi and cells instead of satellites
+  (iPhone: 10 m accuracy), and the first hint of movement brings them back.
+- **On the move (Android).** While the app is hidden, fixes arrive in batches
+  of 30 seconds. They are the same fixes; an app that is killed can lose the
+  last batch. When the user opens the app they arrive one by one again.
+- **Between fixes (Android).** The phone may sleep; see
+  [Google's wake-lock limit](platform_setup.md#googles-wake-lock-limit).
 
 Battery results depend on the device, OS version, OEM policy, satellite and
 network conditions, route, screen use, and configuration. Measure route

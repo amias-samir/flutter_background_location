@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:uuid/uuid.dart';
 
 import '../domain/export_models.dart';
@@ -6,6 +8,8 @@ import '../domain/tracking_error.dart';
 import '../domain/tracking_privacy.dart';
 import '../domain/tracking_start.dart';
 import '../platform/tracker_adapter.dart';
+import '../storage/route_storage_repository.dart';
+import '../storage/summary_upkeep_repository.dart';
 import '../storage/track_repository.dart';
 import 'native_calls.dart';
 
@@ -283,14 +287,19 @@ final class TrackingPrivacyService implements TrackingPrivacyController {
       );
     }
     await _deleteManagedExports(exportResults);
+    final storage = repository;
+    if (storage is RouteStorageRepository) {
+      await (storage as RouteStorageRepository).noteTraces();
+    }
     await _privacyStore.eraseTrackForOwner(
       owner: owner,
       trackId: track.id,
       operationId: operation.id,
     );
+    final clean = await _removeTraces();
     return TrackErasureReport(
       operationId: operation.id,
-      status: 'completed',
+      status: clean ? 'completed' : 'partial',
       artifacts: <TrackArtifactActionResult>[
         const TrackArtifactActionResult(
           artifact: TrackArtifactKinds.canonicalRoute,
@@ -309,12 +318,33 @@ final class TrackingPrivacyService implements TrackingPrivacyController {
           status: TrackArtifactActionStatuses.removed,
           code: 'count_${exportResults.length}',
         ),
+        TrackArtifactActionResult(
+          artifact: TrackArtifactKinds.damagedCopy,
+          status: clean
+              ? TrackArtifactActionStatuses.removed
+              : TrackArtifactActionStatuses.retained,
+        ),
         const TrackArtifactActionResult(
           artifact: TrackArtifactKinds.externalCopies,
           status: TrackArtifactActionStatuses.unmanaged,
         ),
       ],
     );
+  }
+
+  /// Removes what the erased route left in the package's files; false when
+  /// that comes later. Other routes may still have to be read out of a
+  /// damaged database, which can take a while.
+  Future<bool> _removeTraces() async {
+    final store = repository;
+    if (store is! RouteStorageRepository) return true;
+    final removal = (store as RouteStorageRepository).removeTraces();
+    if (store is SummaryUpkeepRepository &&
+        (store as SummaryUpkeepRepository).routesIncomplete) {
+      unawaited(removal);
+      return false;
+    }
+    return removal;
   }
 
   Future<Track> _requiredOwnedTrack(String trackId) async {

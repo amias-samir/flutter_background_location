@@ -3,15 +3,15 @@ package: flutter_background_location_tracker
 compatibility:
   dart_api: 1
   native_protocol: 2
-  route_database_schema: 20
+  route_database_schema: 21
   android_journal_schema: 3
   android_journal_payload_format: 2
   ios_journal_schema: 2
-  preset_definition: 6
+  preset_definition: 7
   quality_policy: 5
   continuity_policy: 4
   motion_policy: 2
-  sampling_policy: 2
+  sampling_policy: 3
 change_classifications:
   additive: "Adds an API, payload key, schema object, test, or documentation without removing supported behavior."
   behavior_tightening: "Narrows unsafe behavior while keeping the public symbol available."
@@ -705,12 +705,12 @@ work_packages:
       - test/adaptive_battery_test.dart
   - id: FIX-05
     phase: FIX
-    title: Upload batches trigger on crossing a threshold multiple
-    release_gate: single and batched commits trigger once per crossed multiple; duplicates never trigger
+    title: Uploads start by one trigger
+    release_gate: enough stored fixes or the oldest one's age start one upload; duplicates never count; every five minutes while the app is hidden
     required_before: batched point commits
     evidence:
-      - lib/src/application/upload_threshold.dart
-      - test/upload_threshold_test.dart
+      - lib/src/application/upload_cadence.dart
+      - test/upload_cadence_test.dart
   - id: FIX-06
     phase: FIX
     title: Location payload activity decodes only activity keys
@@ -2000,10 +2000,103 @@ work_packages:
       - pubspec.yaml
       - .github/workflows/ci.yml
       - .github/dependabot.yml
+  - id: AUD-28
+    phase: AUD
+    title: Stops sampled only as often as they need (sampling policy 3)
+    release_gate: replayed recorded departures keep every stop, the distance within 0.1 percent and the path at a departure; Kotlin and Swift replay one shared fixture; older routes keep their policy
+    required_before: next release
+    evidence_mode: physical_manual
+    evidence:
+      - android/src/main/kotlin/com/samir/flutter_background_location/StopSamplingPolicy.kt
+      - ios/flutter_background_location_tracker/Sources/flutter_background_location_tracker/StopSamplingPolicy.swift
+      - android/src/test/kotlin/com/samir/flutter_background_location/StopSamplingPolicyTest.kt
+      - example/ios/RunnerTests/StopSamplingPolicyTests.swift
+      - test/fixtures/cross_language/stop_sampling_v1.json
+      - test/fixtures/presets/preset_definition_v7.json
+  - id: AUD-29
+    phase: AUD
+    title: The phone sleeps while a route records
+    release_gate: every piece of work holds the wake lock for as long as it takes; late fixes, late alarms or uncovered work bring the whole lock back; what came due while the phone slept runs when it wakes; moving fixes arrive in batches only while the app is hidden
+    required_before: next release
+    evidence_mode: physical_manual
+    evidence:
+      - android/src/main/kotlin/com/samir/flutter_background_location/CaptureProcessor.kt
+      - android/src/main/kotlin/com/samir/flutter_background_location/CaptureWatchdog.kt
+      - android/src/main/kotlin/com/samir/flutter_background_location/AppVisibility.kt
+      - android/src/test/kotlin/com/samir/flutter_background_location/CaptureProcessorTest.kt
+      - android/src/test/kotlin/com/samir/flutter_background_location/LocationRequestPlanTest.kt
+      - lib/src/application/sleep_proof_timers.dart
+      - test/sleeping_phone_test.dart
+      - tool/emulator/android_checks.dart
+  - id: AUD-30
+    phase: AUD
+    title: What recording costs is counted on the phone
+    release_gate: the support report tells per day how long a route recorded, the phone slept and the lock was held, and how late fixes and alarms were; times and counts only
+    required_before: next release
+    evidence:
+      - android/src/main/kotlin/com/samir/flutter_background_location/CaptureMeter.kt
+      - ios/flutter_background_location_tracker/Sources/flutter_background_location_tracker/CaptureMeter.swift
+      - android/src/test/kotlin/com/samir/flutter_background_location/CaptureMeterTest.kt
+      - lib/src/domain/tracking_health.dart
+  - id: AUD-31
+    phase: AUD
+    title: Half the storage, unchanged values (route database schema 21)
+    release_gate: a clean point takes at most 1000 bytes and a full one 1150; finished routes are converted in the background, also from 1.0.0, and read the same before, during and after it
+    required_before: next release
+    evidence:
+      - lib/src/storage/point_layout_store.dart
+      - lib/src/storage/derived_path_codec.dart
+      - test/schema21_test.dart
+      - test/upgrade_from_1_0_0_test.dart
+  - id: AUD-32
+    phase: AUD
+    title: A damaged route database loses only what lies on damaged pages
+    release_gate: damage is found once a day; the file is set aside, read into a new database in the background and deleted only after that; a kill at any point loses nothing and nothing deleted comes back
+    required_before: next release
+    evidence:
+      - lib/src/storage/damaged_route_restore.dart
+      - lib/src/storage/damaged_page_reader.dart
+      - android/src/main/kotlin/com/samir/flutter_background_location/RouteDatabaseCheck.kt
+      - android/src/test/kotlin/com/samir/flutter_background_location/RouteDatabaseCheckTest.kt
+      - test/damaged_database_test.dart
+      - android/src/test/kotlin/com/samir/flutter_background_location/RouteDatabaseLocationTest.kt
+      - example/ios/RunnerTests/RouteDatabaseFileTests.swift
+  - id: AUD-33
+    phase: AUD
+    title: Storage in the hands of the app and its user
+    release_gate: the app sees what routes take up and deletes old ones after a preview; routes not ended, not uploaded or exported are kept and named; erasing a person leaves no trace of them and everybody else unchanged
+    required_before: next release
+    evidence:
+      - lib/src/domain/route_storage.dart
+      - lib/src/application/route_storage_service.dart
+      - android/src/main/kotlin/com/samir/flutter_background_location/StorageReport.kt
+      - test/route_storage_test.dart
+      - test/erase_everything_faults_test.dart
+      - test/running_exports_test.dart
+  - id: AUD-34
+    phase: AUD
+    title: Few trips to SQLite, few uploads
+    release_gate: a live fix takes at most 5 round trips and two waiting fixes one; rows equal the fix-by-fix path; one trigger starts uploads, every five minutes while the app is hidden
+    required_before: next release
+    evidence:
+      - lib/src/storage/point_appender.dart
+      - test/pipeline_budget_test.dart
+      - test/batch_ingestion_test.dart
+      - lib/src/application/upload_cadence.dart
+      - test/upload_cadence_test.dart
+      - example/integration_test/benchmark_app.dart
   - id: AUD-FT1
     phase: AUD
     title: Physical field test of the audit fixes
     release_gate: two Xiaomi phones, a Pixel or Samsung on Android 14 or later and an iPhone pass the start, account, permission, reboot, kill and lock-screen scenarios; nothing stops silently and no fix, route or stop is missing; the measured 1 km walk, the known road and the timed stops keep the accuracy limits on every phone; the nights give the battery baseline
+    required_before: next release
+    evidence_mode: physical_manual
+    evidence:
+      - tool/quality/validate_physical_qualification.dart
+  - id: AUD-FT2
+    phase: AUD
+    title: Physical field test of battery, storage and speed
+    release_gate: each phone is compared with itself on the old and the new build; own wake lock at most 60 minutes a day, a 10-hour day at most 300 mAh above idle and 25 percent less than before, full GPS within 45 s of leaving a stop on foot and 30 s riding, the same stops, distance within 1 percent; 30 recorded days of 8 hours
     required_before: next release
     evidence_mode: physical_manual
     evidence:

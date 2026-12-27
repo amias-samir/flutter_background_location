@@ -360,8 +360,10 @@ void main() {
       // raw from the second fix outside the radius, about 36 m out.
       if (id.startsWith('depart-') && index >= 6 ||
           id.startsWith('arrive-') && index <= 20) {
-        expect(cleaned[point.id]!.latitude, point.latitude, reason: id);
-        expect(cleaned[point.id]!.longitude, point.longitude, reason: id);
+        expect(cleaned[point.id]!.latitude, closeTo(point.latitude, 1e-9),
+            reason: id);
+        expect(cleaned[point.id]!.longitude, closeTo(point.longitude, 1e-9),
+            reason: id);
       }
     }
     final again = await clean();

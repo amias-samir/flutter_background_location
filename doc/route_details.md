@@ -161,7 +161,7 @@ fix, it is recorded at once. The moving High and Precised profile reads an
 unfiltered fix every second, batched up to the moving interval where the
 device supports it, and records one fix per moving interval or a turn,
 whatever the distance moved, on Android and iOS alike (sampling policy 2,
-`TrackingConfig.samplingPolicyVersion`, preset definition 6), so walking,
+`TrackingConfig.samplingPolicyVersion`), so walking,
 standing and driving record at the same cadence on every phone. Set
 `turnCaptureDegrees: 0` to turn turn capture off. Routes recording across an
 upgrade keep the sampling they started with.

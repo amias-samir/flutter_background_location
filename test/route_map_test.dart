@@ -372,7 +372,8 @@ void main() {
     );
     final clearing = log.statements
         .where((statement) =>
-            statement.$1.contains('SET activity_readings_json = NULL'))
+            statement.$1.contains('DELETE FROM track_point_readings') &&
+            statement.$1.contains('sequence'))
         .length;
     expect(clearing, greaterThanOrEqualTo(3),
         reason: 'three 1,000-fix chunks, then the claiming transaction');

@@ -128,12 +128,50 @@
     backed-up folder as well. A choice the phone could not apply is reported
     (`route_backup_choice_not_applied`).
   - Raw error texts, which can name a server or a person, are no longer stored,
-    shown or logged.
+    shown or logged. The upgrade removes those older versions stored.
+  - `tracking.storage.eraseEverything()` removes everything of one person from
+    the phone, as both stores ask for when an account is deleted. Other
+    accounts keep their routes.
+  - What is deleted is overwritten in the database, its log and the phone's
+    store of waiting fixes, and erasing a route also deletes the copies of a
+    damaged database. Erasing first ends exports that still run and removes
+    the unfinished files of earlier ones.
+- **Less storage** (route database schema 21).
+  - A route takes about half the space. Older routes are converted in the
+    background, without changing a recorded value; on iOS the database file of
+    a new installation also shrinks when routes are deleted.
+  - `tracking.storage` shows what the routes take up and deletes those from
+    before a date, after a preview. It keeps and lists routes that are not
+    uploaded, have export files or belong to an open Trip.
+  - New health issues: `device_storage_low`, `route_storage_large` (above
+    `TrackingConfiguration.storageWarningBytes`) and `uploads_failing`.
+  - `keepLatestOnly` no longer deletes a route that is not uploaded yet.
+  - Unfinished cleaned views and export files an earlier crash left behind are
+    removed.
+- **Less battery** for new routes. Routes that are already recording keep
+  their rules.
+  - At a stop, GPS goes back to the low rate 90 seconds after a false alarm,
+    such as walking to the next room, and long stops need no satellites until
+    something moves. `high` samples stops every 15 seconds after 10 m (preset
+    definition 7, sampling policy 3), so a departure is noticed sooner.
+  - Android: a recording no longer keeps the processor awake throughout. It
+    does so only for its work and lets the phone sleep in between. A phone
+    that wakes up too late is noticed, and is kept awake as before.
+  - Android: while the app is hidden, fixes on the move arrive in batches of
+    30 seconds. Pause, End day and opening the app fetch the waiting ones.
+  - iOS: `high` uses the accuracy Apple recommends for apps that run on
+    battery; `precised` keeps the one for navigation.
+  - **Changed:** uploads have one trigger instead of two, and go every five
+    minutes and at the start of a stop while the app is hidden. Values you set
+    for `batchPointCount` or `batchMaxAge` always apply.
 - **iOS exports work on real devices.** They go to
   `Documents/flutter_background_location` and are left out of backups unless
   `includeRoutesInBackup` is set.
 - The support report names the device, the system and package version and why
-  Android last ended the app.
+  Android last ended the app. `recordingDays` says what recording cost on each
+  of the last seven days: recording time, time at stops and, on Android, how
+  long the processor was kept awake, how long the phone slept, how long stops
+  needed no satellites and how late fixes arrived.
 - An upload that never returns is tried again after `uploadLeaseDuration`
   instead of blocking the others.
 - **Fixed: situations after which no route could be started.**
@@ -146,8 +184,15 @@
   - iOS: a relaunch while the phone is locked keeps recording.
 - **Fixed: ways to lose recorded fixes or routes.**
   - A damaged native journal or route database is set aside for 30 days
-    instead of being deleted or blocking the app, and the readable waiting
-    fixes are kept (`native_journal_repaired`, `route_database_replaced`).
+    instead of being deleted or blocking the app
+    (`native_journal_repaired`, `route_database_replaced`). Damage is looked
+    for once a day before the database opens. Every readable route moves into
+    the new database in the background, so one damaged page costs the fixes on
+    it and not the history; the route being recorded goes on. The damaged file
+    is only deleted once it has been read, also when the new database is
+    damaged meanwhile.
+  - A route whose fixes are not all back yet is not uploaded, exported or
+    deleted as incomplete (`routes_not_restored`).
   - Fixes left over from one route are never stored in another one, and Android
     hands over the fixes it still holds before a pause or an end.
   - A full phone storage no longer makes the Android service restart in a
@@ -212,10 +257,10 @@
   - A fix that can never be stored (it fails the same way three times) is
     kept in a quarantine table with its values and then released from the
     native journal, instead of being replayed forever.
-- Faster, lighter recording (route database schema 20; same decisions and
-  stored routes):
-  - Each fix costs 18 SQLite statements (24 with a step count) instead of 25
-    (about 35).
+- Faster, lighter recording (route database schemas 20 and 21; same decisions
+  and stored routes):
+  - A live fix takes 5 trips to SQLite, with or without steps, instead of 25
+    (about 35 with steps); on Android each one is a platform-channel call.
   - A replay of journaled fixes acknowledges each page of up to 100 fixes at
     once instead of one by one.
   - Schema 20 drops a duplicate point index, keeps only accepted points in the
@@ -225,8 +270,8 @@
     and background reviews let new fixes go first.
   - Fixes that arrive together (a provider batch, a burst, a replay of the
     journal) are stored in one database transaction and acknowledged once,
-    with exactly the rows storing them one by one gives: about 15 statements
-    per fix instead of 18.
+    with exactly the rows storing them one by one gives: one trip to SQLite
+    for two fixes.
   - Reviews of older routes are stored in short transactions, so they no
     longer hold up recording; a review interrupted by a crash is discarded
     and the previous one stays.

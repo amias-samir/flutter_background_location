@@ -258,7 +258,7 @@ final class DeviceReportTests: XCTestCase {
       Set(report.keys),
       [
         "platform", "osVersion", "apiLevel", "manufacturer", "model", "lastExitReason",
-        "lastExitAt",
+        "lastExitAt", "recordingDays",
       ])
     XCTAssertEqual(report["platform"] as? String, "ios")
     XCTAssertEqual(report["manufacturer"] as? String, "Apple")
@@ -268,5 +268,61 @@ final class DeviceReportTests: XCTestCase {
     XCTAssertTrue(JSONSerialization.isValidJSONObject(report))
     let texts = report.values.compactMap { $0 as? String }
     XCTAssertFalse(texts.contains(UIDevice.current.name))
+  }
+}
+
+final class CaptureMeterTests: XCTestCase {
+  private let minute: Int64 = 60_000
+  private var defaults: UserDefaults!
+  private var now: Int64 = 1_000_000
+  private var wall: Int64 = 20_000 * 24 * 60 * 60_000
+
+  override func setUp() {
+    super.setUp()
+    defaults = UserDefaults(suiteName: "meter")
+    defaults.removePersistentDomain(forName: "meter")
+  }
+
+  private func makeMeter() -> CaptureMeter {
+    CaptureMeter(userDefaults: defaults, now: { self.now }, wallMs: { self.wall })
+  }
+
+  private func pass(minutes: Int64) {
+    now += minutes * minute
+    wall += minutes * minute
+  }
+
+  func testItCountsRecordingAndStopsAndGoesOnAfterARestart() {
+    let meter = makeMeter()
+    pass(minutes: 30)
+    meter.note(recording: true, stopProfile: false)
+    pass(minutes: 20)
+    meter.note(recording: true, stopProfile: true)
+    pass(minutes: 10)
+    meter.note(recording: false, stopProfile: true)
+    pass(minutes: 60)
+    meter.save()
+    let next = makeMeter()
+    next.note(recording: true, stopProfile: false)
+    pass(minutes: 5)
+    next.save()
+    XCTAssertEqual(
+      CaptureMeter.stored(in: defaults),
+      [["epochDay": 20_000, "recordingMs": 35 * minute, "stopProfileMs": 10 * minute]])
+  }
+
+  func testItKeepsAWeekAndDropsWhatItCannotRead() {
+    let meter = makeMeter()
+    meter.note(recording: true, stopProfile: false)
+    for _ in 0..<12 {
+      pass(minutes: 24 * 60)
+      meter.save()
+    }
+    let days = CaptureMeter.stored(in: defaults)
+    XCTAssertEqual(days.compactMap { $0["epochDay"] }, Array(20_006...20_012))
+    XCTAssertTrue(JSONSerialization.isValidJSONObject(DeviceReport.map(userDefaults: defaults)))
+
+    defaults.set([["epochDay": 1], "x"], forKey: "flutter_background_location.recording_days")
+    XCTAssertTrue(CaptureMeter.stored(in: defaults).isEmpty)
   }
 }

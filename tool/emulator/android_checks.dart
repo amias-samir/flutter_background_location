@@ -22,6 +22,7 @@ const _background = 'android.permission.ACCESS_BACKGROUND_LOCATION';
 /// Each check gets a route that is recording, and ends it.
 final _checks = <String, Future<void> Function(_Phone phone)>{
   'activity_readings': _activityReadings,
+  'hidden_app': _hiddenApp,
   'location_switch': _locationSwitch,
   'precise_location': _preciseLocation,
   'permission_withdrawn': _permissionWithdrawn,
@@ -35,7 +36,11 @@ final _checks = <String, Future<void> Function(_Phone phone)>{
   'reboot_while_waiting': _rebootWhileWaiting,
   'stopped_by_user': _stoppedByUser,
   'stop_in_notification': _stopInNotification,
+  'phone_may_sleep': _phoneMaySleep,
 };
+
+/// Takes a quarter of an hour, so it runs only when it is named.
+const _onlyWhenNamed = <String>{'phone_may_sleep'};
 
 /// What Play services tell about the movement reaches the route, also after
 /// the app was killed. Nothing else would show that it no longer does.
@@ -53,6 +58,91 @@ Future<void> _activityReadings(_Phone phone) async {
   await phone.untilServiceIsBack();
   await phone.launch();
   await readings(after: before);
+}
+
+/// While nobody looks at the app its fixes arrive 30 s at a time, and one by
+/// one again when it is opened. Opening and pausing fetch those still held
+/// back.
+Future<void> _hiddenApp(_Phone phone) async {
+  Future<int> longestWait({required int seconds}) async {
+    var accepted = -1;
+    var longest = 0;
+    final since = Stopwatch()..start();
+    final limit = Stopwatch()..start();
+    while (limit.elapsed.inSeconds < seconds) {
+      final now = (await phone.state())?['accepted'] as int? ?? accepted;
+      if (now != accepted) {
+        accepted = now;
+        since.reset();
+      }
+      longest = max(longest, since.elapsed.inSeconds);
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
+    return longest;
+  }
+
+  await phone.shell('input keyevent KEYCODE_HOME');
+  await Future<void>.delayed(const Duration(seconds: 15));
+  final hidden = await longestWait(seconds: 80);
+  if (hidden < 20 || hidden > 40) {
+    throw _Failure('hidden, the longest wait for a fix was $hidden s');
+  }
+  await phone.launch();
+  await Future<void>.delayed(const Duration(seconds: 15));
+  final gap = (await phone.state())!['longestGap']! as int;
+  if (gap > 10) throw _Failure('opening the app left a gap of $gap s');
+  await phone.shell('input keyevent KEYCODE_HOME');
+  await Future<void>.delayed(const Duration(seconds: 35));
+  // On the phone's clock, which its fixes have too.
+  final pausedAt = int.parse(await phone.shell('date +%s'));
+  await phone.command('pause');
+  final paused = await phone.until(
+    'the route is paused',
+    (app) => app['status'] == 'paused' && app['unsaved'] == 0,
+  );
+  final missing = pausedAt - (paused['newestFixAt']! as int);
+  if (missing > 10) {
+    throw _Failure('the newest fix is from $missing s before the pause');
+  }
+  await phone.launch();
+  await phone.command('resume');
+  await phone.recordsOn(from: paused, segments: 2);
+  final shown = await longestWait(seconds: 40);
+  if (shown > 15) throw _Failure('shown, a fix took $shown s to arrive');
+}
+
+/// Once the phone has proved for ten minutes that it wakes in time, the
+/// package lets it sleep between two deliveries.
+Future<void> _phoneMaySleep(_Phone phone) async {
+  Future<double> held({required int seconds}) async {
+    var seen = 0;
+    var looks = 0;
+    final limit = Stopwatch()..start();
+    while (limit.elapsed.inSeconds < seconds) {
+      final locks = await phone.shell('dumpsys power');
+      if (locks.contains(RegExp('PARTIAL_WAKE_LOCK .*active_capture'))) {
+        seen += 1;
+      }
+      looks += 1;
+      await Future<void>.delayed(const Duration(seconds: 1));
+    }
+    return seen / looks;
+  }
+
+  final before = (await phone.state())!;
+  await phone.shell('input keyevent KEYCODE_HOME');
+  final proving = await held(seconds: 20);
+  if (proving < 1) {
+    throw _Failure('the lock was let go before the phone proved itself');
+  }
+  await Future<void>.delayed(const Duration(minutes: 11));
+  final released = await held(seconds: 90);
+  if (released > 0.5) {
+    throw _Failure('the lock is still held ${(released * 100).round()} % '
+        'of the time');
+  }
+  await phone.launch();
+  await phone.recordsOn(from: before, segments: 1);
 }
 
 /// Location off: the route waits, says why and goes on by itself.
@@ -283,7 +373,11 @@ Future<void> main(List<String> arguments) async {
   stdout.writeln('Android API ${phone.api}${phone.isRoot ? ', root' : ''}');
   var failed = 0;
   for (final MapEntry(key: name, value: check) in _checks.entries) {
-    if (chosen.isNotEmpty && !chosen.contains(name)) continue;
+    if (chosen.isEmpty
+        ? _onlyWhenNamed.contains(name)
+        : !chosen.contains(name)) {
+      continue;
+    }
     final time = Stopwatch()..start();
     try {
       await phone.startRoute();

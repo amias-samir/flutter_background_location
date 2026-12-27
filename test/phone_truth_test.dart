@@ -13,6 +13,16 @@ const _second = PhoneLab.secondOwner;
 
 /// What the app shows and stores always follows what the phone does.
 void main() {
+  /// What native code does with a route database it found damage in.
+  void setAside(PhoneLab lab) {
+    for (final suffix in <String>['', '-wal', '-shm']) {
+      final file = File('${lab.databasePath}$suffix');
+      if (file.existsSync()) {
+        file.renameSync('${lab.databasePath}.damaged$suffix');
+      }
+    }
+  }
+
   TestWidgetsFlutterBinding.ensureInitialized();
 
   Future<String> startRoute(PhoneLab lab,
@@ -740,8 +750,33 @@ void main() {
     });
   });
 
-  test('a database replaced after damage leaves its fixes on the phone',
-      () async {
+  test('a route comes back from a damaged database and goes on', () async {
+    await PhoneLab.run((lab) async {
+      await lab.open();
+      final trackId = await startRoute(lab);
+      lab.recordFix();
+      await lab.settle();
+      lab.kill();
+      lab.device.restartService();
+      for (var index = 0; index < 30; index += 1) {
+        lab.recordFix();
+      }
+      // The phone sets the damaged file aside before the app opens it.
+      setAside(lab);
+      await lab.open();
+      await lab.settle();
+      expect(lab.session.currentTrack?.id, trackId);
+      expect(lab.session.isRecordingNow, isTrue);
+      expect(lab.device.journal, isEmpty);
+      lab.recordFix();
+      await lab.settle();
+      await lab.tracking.completeCurrentTrack();
+      expect((await route(lab, trackId)).acceptedPointCount, 32);
+      expect(await lab.lostFixes(), isEmpty);
+    });
+  });
+
+  test('a database nobody can read leaves its fixes on the phone', () async {
     await PhoneLab.run((lab) async {
       await lab.open();
       await startRoute(lab);
@@ -752,13 +787,9 @@ void main() {
       for (var index = 0; index < 30; index += 1) {
         lab.recordFix();
       }
-      // The phone sets the damaged file aside before the app opens it.
-      for (final suffix in <String>['', '-wal', '-shm']) {
-        final file = File('${lab.databasePath}$suffix');
-        if (file.existsSync()) {
-          file.renameSync('${lab.databasePath}.damaged$suffix');
-        }
-      }
+      setAside(lab);
+      File('${lab.databasePath}.damaged')
+          .writeAsBytesSync(List<int>.filled(4096, 7));
       await lab.open();
       await lab.settle();
       expect(lab.session.allowedActions.canStartNew, isTrue);

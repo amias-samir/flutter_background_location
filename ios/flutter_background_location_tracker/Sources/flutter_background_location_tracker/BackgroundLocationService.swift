@@ -193,6 +193,8 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
   private let locationJournalQueue: NativeLocationJournalQueue
   private let notifications: NotificationClient
   private let notifier: RecordingNotifier
+  /// Created with the first state it counts, once `userDefaults` can be read.
+  private lazy var meter = CaptureMeter(userDefaults: userDefaults)
   private let recordingMarker: RecordingMarker
   private let notificationCenter: NotificationCenter
   private var appObservers: [NSObjectProtocol] = []
@@ -201,9 +203,12 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
   private var motionPermissionProbe: CMMotionActivityManager?
   private var stationaryTransitionWorkItem: DispatchWorkItem?
   // Motion policy 2 state machine; nil while motion policy 1 applies.
-  private var stationaryPolicy: StationaryPolicyV2?
+  private var stationaryPolicy: StopSamplingPolicy?
   private var stationaryPolicyTick: DispatchWorkItem?
-  private static let stationaryPolicyTickInterval: TimeInterval = 5
+  private var stationaryPolicyTickAt = Date.distantFuture
+  private let clock: () -> Date
+  /// Whether the current stop does without the best accuracy.
+  private var lowPowerStop = false
 
   private var lifecycle: TrackingLifecycle = .idle
   private var profile: TrackingProfile = .idle
@@ -255,7 +260,7 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
       guard let self, self.lifecycle == .tracking || self.lifecycle == .starting else { return }
       self.lastMotionEvidence = evidence
       if evidence["state"] as? String == "moving", self.stationaryPolicy != nil {
-        if let next = self.stationaryPolicy?.onMovingEvidence(nowMs: Self.nowMs()) {
+        if let next = self.stationaryPolicy?.onMovingEvidence(nowMs: self.nowMs()) {
           self.applyStationaryPolicy(next)
         }
       } else if evidence["state"] as? String == "moving" {
@@ -381,6 +386,7 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     recordingMarker: RecordingMarker = RecordingMarker(),
     stepCounter: StepCounter = StepCounter(),
     notificationCenter: NotificationCenter = .default,
+    clock: @escaping () -> Date = Date.init,
     protectedDataAvailable: @escaping () -> Bool = BackgroundLocationService.protectedDataAvailable
   ) {
     self.userDefaults = userDefaults
@@ -391,10 +397,14 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     self.recordingMarker = recordingMarker
     self.stepCounter = stepCounter
     self.notificationCenter = notificationCenter
+    self.clock = clock
     permissionDialog = PermissionDialogWatch(center: notificationCenter)
     self.protectedDataAvailable = protectedDataAvailable
     super.init()
     locationManager.delegate = self
+    stepCounter.onSteps = { [weak self] generationId, steps in
+      self?.handleSteps(steps, generationId: generationId)
+    }
     observeApp()
     if persistedStateReadable() {
       restorePersistedState()
@@ -1347,7 +1357,9 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     if let last = lastEmittedLocation { turnSampler?.record(Self.turnFix(last)) }
     locationManager.desiredAccuracy =
       useStationaryProfile
-      ? configuration.stationaryDesiredAccuracy
+      ? lowPowerStop
+        ? max(configuration.stationaryDesiredAccuracy, TrackingConfiguration.lowPowerStopAccuracy)
+        : configuration.stationaryDesiredAccuracy
       : configuration.movingDesiredAccuracy
     if useStationaryProfile {
       locationManager.distanceFilter = configuration.stationaryDistanceFilterMeters
@@ -1686,16 +1698,13 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
       } else if !StationaryPolicyV2.movingTypes.contains(type) {
         motionSensorFusion.requestAmbiguityProbe()
       }
-      let recordedAtMs = (event["timestamp"] as? NSNumber)?.doubleValue ?? Self.nowMs()
-      let reading = StationaryPolicyV2.Reading(
-        type: type,
-        confidence: confidence,
-        recordedAtMs: recordedAtMs,
-        source: event["source"] as? String ?? StationaryPolicyV2.coreMotionSource
-      )
-      if let next = stationaryPolicy?.onReading(reading, nowMs: Self.nowMs()) {
-        applyStationaryPolicy(next)
-      }
+      noteReading(
+        StationaryPolicyV2.Reading(
+          type: type,
+          confidence: confidence,
+          recordedAtMs: (event["timestamp"] as? NSNumber)?.doubleValue ?? nowMs(),
+          source: event["source"] as? String ?? StationaryPolicyV2.coreMotionSource
+        ))
       return
     }
 
@@ -1810,15 +1819,28 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
   private func ensureStationaryPolicy() -> Bool {
     guard configuration.usesStationaryPolicyV2 else { return false }
     if stationaryPolicy == nil {
-      stationaryPolicy = StationaryPolicyV2(
-        stationaryConfidenceThreshold: configuration.stationaryConfidenceThreshold,
-        movingConfidenceThreshold: configuration.movingConfidenceThreshold,
-        movingConfirmationCount: configuration.movingConfirmationCount,
-        confirmationMs: configuration.stationaryTimeoutMs,
-        maximumAcceptedAccuracyMeters: configuration.maximumAcceptedAccuracyMeters
+      stationaryPolicy = StopSamplingPolicy(
+        motion: StationaryPolicyV2(
+          stationaryConfidenceThreshold: configuration.stationaryConfidenceThreshold,
+          movingConfidenceThreshold: configuration.movingConfidenceThreshold,
+          movingConfirmationCount: configuration.movingConfirmationCount,
+          confirmationMs: configuration.stationaryTimeoutMs,
+          maximumAcceptedAccuracyMeters: configuration.maximumAcceptedAccuracyMeters
+        ),
+        adaptsStops: configuration.usesSamplingPolicyV3
       )
     }
     return true
+  }
+
+  /// An activity reading for the stop rules.
+  func noteReading(_ reading: StationaryPolicyV2.Reading) {
+    guard ensureStationaryPolicy(),
+      let next = stationaryPolicy?.onReading(reading, nowMs: nowMs())
+    else {
+      return
+    }
+    applyStationaryPolicy(next)
   }
 
   private func handleStationaryPolicyFix(_ location: CLLocation) {
@@ -1837,14 +1859,29 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
       mocked: mocked,
       observedAtMs: location.timestamp.timeIntervalSince1970 * 1_000
     )
-    if let next = stationaryPolicy?.onFix(fix) {
+    stationaryPolicy?.countsSteps = stepCounter.isCounting(captureGeneration.id)
+    if let next = stationaryPolicy?.onFix(fix, nowMs: nowMs()) {
       applyStationaryPolicy(next)
     }
   }
 
-  private func applyStationaryPolicy(_ next: StationaryPolicyV2.Profile) {
-    let target: TrackingProfile = next == .stationary ? .stationary : .moving
+  private func handleSteps(_ steps: Int, generationId: String) {
+    guard lifecycle == .tracking, generationId == captureGeneration.id,
+      let next = stationaryPolicy?.onSteps(steps, nowMs: nowMs())
+    else {
+      return
+    }
+    applyStationaryPolicy(next)
+  }
+
+  private func applyStationaryPolicy(_ next: StopSamplingPolicy.Rate) {
+    let target: TrackingProfile = next.isStop ? .stationary : .moving
+    let changesPower = lowPowerStop != (next == .lowPower)
+    lowPowerStop = next == .lowPower
     if profile == .moving || profile == .stationary {
+      if changesPower, profile == target, lifecycle == .tracking {
+        configureLocationManager(for: profile)
+      }
       transition(to: target, reason: stationaryPolicy?.lastTransitionReason)
     }
     scheduleStationaryPolicyTick()
@@ -1853,26 +1890,34 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
   /// Core Motion reports only changes and a still phone may deliver no fix, so
   /// a pending entry or persistence check needs its own clock.
   private func scheduleStationaryPolicyTick() {
-    guard stationaryPolicyTick == nil, lifecycle == .tracking,
-      stationaryPolicy?.needsEvaluation == true
+    guard lifecycle == .tracking,
+      let delayMs = stationaryPolicy?.evaluationDelayMs(nowMs: nowMs())
     else {
       return
     }
+    let dueAt = Date(timeIntervalSinceNow: delayMs / 1_000)
+    guard stationaryPolicyTick == nil || dueAt < stationaryPolicyTickAt.addingTimeInterval(-1)
+    else {
+      return
+    }
+    stationaryPolicyTick?.cancel()
+    stationaryPolicyTickAt = dueAt
     let workItem = DispatchWorkItem { [weak self] in
       guard let self else { return }
       self.stationaryPolicyTick = nil
       self.evaluateStationaryPolicy()
     }
     stationaryPolicyTick = workItem
+    // The other clock stands still while the phone sleeps.
     DispatchQueue.main.asyncAfter(
-      deadline: .now() + Self.stationaryPolicyTickInterval,
+      wallDeadline: .now() + delayMs / 1_000,
       execute: workItem
     )
   }
 
   private func evaluateStationaryPolicy() {
     guard lifecycle == .tracking,
-      let next = stationaryPolicy?.evaluate(nowMs: Self.nowMs())
+      let next = stationaryPolicy?.evaluate(nowMs: nowMs())
     else {
       return
     }
@@ -1883,10 +1928,12 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     stationaryPolicyTick?.cancel()
     stationaryPolicyTick = nil
     stationaryPolicy = nil
+    lowPowerStop = false
   }
 
-  private static func nowMs() -> Double {
-    Date().timeIntervalSince1970 * 1_000
+  /// The stop rules' clock.
+  private func nowMs() -> Double {
+    clock().timeIntervalSince1970 * 1_000
   }
 
   private func transition(to newProfile: TrackingProfile, reason: String?) {
@@ -2401,6 +2448,10 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
   private func persistState() {
     // Until the persisted state is read, writing would replace it.
     guard persistedStateRestored else { return }
+    meter.note(
+      recording: lifecycle == .tracking && captureBlocker == nil,
+      stopProfile: profile == .stationary)
+    meter.save()
     userDefaults.set(true, forKey: PersistenceKey.stateMarker)
     userDefaults.set(lifecycle.rawValue, forKey: PersistenceKey.lifecycle)
     userDefaults.set(trackId, forKey: PersistenceKey.trackId)
@@ -2441,6 +2492,7 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
       return
     }
     lastContinuityHealthPersistedAt = now
+    meter.save()
     userDefaults.set(
       lastProviderCallbackAt?.timeIntervalSince1970,
       forKey: PersistenceKey.lastProviderCallbackAt
@@ -2632,7 +2684,7 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
       }
       return
     }
-    let now = Date()
+    let now = clock()
     lastProviderCallbackAt = now
     persistContinuityHealth(throttled: true)
     notifier.recordingRuns(atStop: profile == .stationary)

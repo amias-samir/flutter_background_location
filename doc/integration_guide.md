@@ -188,6 +188,12 @@ final supportReport = await tracking.diagnostics.createSupportReport();
 // filenames, command tokens, and raw native exception payloads.
 ```
 
+`supportReport.recordingDays` holds what recording cost the phone on the last
+seven days it recorded: how long it recorded, how much of that at stops, and on
+Android how long the app kept the processor awake, how long the phone slept
+meanwhile, how long stops needed no satellites and how often fixes arrived
+late. Ask for it when somebody reports a drained battery.
+
 Each doctor finding has a `troubleshootingAnchor`: a heading in this guide,
 such as `#battery-optimization`, to link from your support screen.
 
@@ -204,7 +210,11 @@ such as `#battery-optimization`, to link from your support screen.
 | `native_queue_pressure` | More than 8,000 fixes wait to be stored |
 | `fixes_missing` | The phone recorded more fixes of a route than are stored |
 | `native_journal_repaired`, `native_journal_unreadable_fixes` | Waiting fixes were damaged; the readable ones were kept |
-| `route_database_replaced` | The route database was damaged when it opened. It was set aside on the phone for 30 days and a new one was started |
+| `route_database_replaced` | The route database was damaged. A new one took over, and everything readable moves into it in the background: every route, without the fixes on the damaged pages. The damaged file stays on the phone for 30 days |
+| `routes_not_restored` | The route database was damaged and part of its routes could not be read out of the damaged file yet. The next start of the app tries again. Until then such a route is neither uploaded nor exported (`routes_not_restored`), and an app that uploads keeps it when it deletes old routes. Every other route works as usual |
+| `device_storage_low` | The phone has less than 100 MB free. A full phone stores no more fixes |
+| `route_storage_large` | The routes take up more than `storageWarningBytes`; offer to [delete old ones](configuration.md#storage-and-old-routes) |
+| `uploads_failing` | Your uploader refused the same upload at least ten times in a row; the later fixes of its route wait behind it |
 | `route_backup_choice_not_applied` | Phone backups may contain the routes against your setting, or leave them out |
 | `recovery_incomplete` | Work left over from an earlier run could not be finished yet; it is tried again |
 
@@ -482,6 +492,14 @@ Future<TrackingController> openWithUploads() => TrackingClient.open(
 Uploads run while your app does, also when it is hidden. After the phone ended
 the app, recording goes on without Flutter, and points and uploads wait until
 the app opens again.
+
+New points are sent after 25 of them or two minutes, whichever comes first, and
+every five minutes and at the start of a stop while the app is hidden, because
+each upload costs as much energy as minutes of recording. If somebody follows
+the route live, set `TrackingConfig.batchMaxAge` or `batchPointCount`: your
+values apply while the app is hidden, too. A phone that sleeps sends them when
+it wakes for the next position, at a stop up to a quarter of an hour later. On Android the phone stays awake for at most 30 seconds per
+batch, so give your HTTP client a shorter time limit.
 
 Accepted points remain in a SQLite outbox until acknowledged. Retries use
 persisted leases, bounded batches, exponential backoff, jitter, and stable

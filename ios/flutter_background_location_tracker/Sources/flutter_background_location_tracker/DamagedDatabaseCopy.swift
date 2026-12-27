@@ -15,8 +15,21 @@ struct DamagedDatabaseCopy {
   /// The file in use, not the copy.
   let database: URL
   var fileManager = FileManager.default
+  private(set) var isOlder = false
 
-  var url: URL { sibling(database, ".damaged") }
+  init(database: URL, fileManager: FileManager = .default) {
+    self.database = database
+    self.fileManager = fileManager
+  }
+
+  var url: URL { sibling(database, isOlder ? ".damaged-older" : ".damaged") }
+
+  /// The copy from before this one; only the route database keeps it.
+  var older: DamagedDatabaseCopy {
+    var copy = self
+    copy.isOlder = true
+    return copy
+  }
 
   private func sibling(_ url: URL, _ suffix: String) -> URL {
     url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent + suffix)
@@ -59,14 +72,16 @@ struct DamagedDatabaseCopy {
     writeNote()
   }
 
-  /// Takes over the copy kept beside the database's previous place, unless
-  /// there is one here. The copy itself moves last, so an interrupted takeover
-  /// goes on the next time.
+  /// Takes over another copy, such as the one beside the database's previous
+  /// place, unless there is one here. The copy itself moves last, so an
+  /// interrupted takeover goes on the next time.
   func adopt(_ other: DamagedDatabaseCopy) {
     guard other.url != url, !fileManager.fileExists(atPath: url.path) else { return }
     for suffix in [Self.noteSuffix] + Self.fileSuffixes.reversed() {
       let source = sibling(other.url, suffix)
       guard fileManager.fileExists(atPath: source.path) else { continue }
+      // Left by a copy that is gone; moving never replaces a file.
+      try? fileManager.removeItem(at: sibling(url, suffix))
       try? fileManager.moveItem(at: source, to: sibling(url, suffix))
     }
     // An interrupted takeover had moved the note already, and `date` wrote a

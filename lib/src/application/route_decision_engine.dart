@@ -3214,6 +3214,7 @@ abstract final class RouteDecisionInputs {
         headingAccuracy: point.headingAccuracy,
         isMocked: point.isMocked,
         mockDetectionAvailable: point.mockDetectionAvailable,
+        isProducedByAccessory: point.isProducedByAccessory,
         mockEvidence: point.mockEvidence,
         provider: point.provider,
         eventId: point.nativeEventId,

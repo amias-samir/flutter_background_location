@@ -102,7 +102,7 @@ void main() {
     expect(
       await raw((database) => database.rawQuery('PRAGMA user_version')),
       <Map<String, Object?>>[
-        <String, Object?>{'user_version': 20},
+        <String, Object?>{'user_version': 21},
       ],
     );
   });

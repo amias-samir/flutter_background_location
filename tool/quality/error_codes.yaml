@@ -257,6 +257,17 @@ codes:
     redaction: no path, URI, track, or owner identity
     commands:
       - prepareExportForSharing
+  - code: routes_not_restored
+    topic: Export and sharing
+    meaning: 'The route database was damaged, and fixes of this route could not be read out of the damaged file yet.'
+    remedy: 'Export again after the next start of the app, which tries to read the rest.'
+    owner: TrackingExportException
+    recovery: retry
+    redaction: no path, track, or owner identity
+    commands:
+      - exportTrack
+      - exportTrackV2
+      - exportTrip
   - code: share_copy_failed
     topic: Export and sharing
     meaning: 'The file could not be copied for sharing.'

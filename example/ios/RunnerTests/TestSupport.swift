@@ -171,6 +171,8 @@ class ServiceTestCase: XCTestCase {
   var events: [[String: Any]] { observer.events }
   var marker: RecordingMarker { RecordingMarker(baseDirectory: directory) }
   var state: [String: Any] { service.stateMap() }
+  /// The time as the service sees it.
+  var clock: () -> Date { Date.init }
 
   override func setUpWithError() throws {
     try super.setUpWithError()
@@ -215,6 +217,7 @@ class ServiceTestCase: XCTestCase {
       recordingMarker: marker,
       stepCounter: StepCounter(source: steps, permitted: { true }),
       notificationCenter: center,
+      clock: clock,
       protectedDataAvailable: unlocked
     )
     observer = StatusObserver()

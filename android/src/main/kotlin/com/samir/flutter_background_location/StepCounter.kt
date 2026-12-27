@@ -229,6 +229,8 @@ internal class StepCounter(
     private val workerHandler: Handler,
     private val mainHandler: Handler,
     private val environment: () -> StepCounterEnvironment,
+    /** Each higher count of a generation, on the worker thread. */
+    private val onSteps: (generationId: String, steps: Long) -> Unit = { _, _ -> },
 ) : SensorEventListener2 {
     private val sensors = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
     private val preferredSensor: Sensor? = preferredSensor(sensors)
@@ -378,7 +380,10 @@ internal class StepCounter(
         val watchdog = watchdog
         val before = watchdog?.state
         when (outcome) {
-            StepCountSession.Outcome.ROSE -> watchdog?.onRise(session.lastRiseMs ?: deliveredMs)
+            StepCountSession.Outcome.ROSE -> {
+                watchdog?.onRise(session.lastRiseMs ?: deliveredMs)
+                session.steps?.let { onSteps(session.generationId, it) }
+            }
             StepCountSession.Outcome.RESET -> watchdog?.onBaselineReset()
             else -> Unit
         }

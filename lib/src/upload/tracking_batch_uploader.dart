@@ -29,7 +29,10 @@ final class TrackingBatchUploader {
     DateTime Function()? clock,
     UploadJitterSource? jitter,
     UploadRetryTimerFactory? retryTimerFactory,
+    this.limitTimerFactory,
     String? leaseOwner,
+    this.keepAwake,
+    this.mayUpload,
     this.owner,
   })  : _outbox = repository is UploadOutboxRepository
             ? repository as UploadOutboxRepository
@@ -69,6 +72,18 @@ final class TrackingBatchUploader {
   final UploadJitterSource _jitter;
   final UploadRetryTimerFactory _retryTimerFactory;
   final String _leaseOwner;
+
+  /// A second clock for [leaseDuration], for a phone that sleeps while an
+  /// upload hangs: ordinary timers stand still then.
+  final UploadRetryTimerFactory? limitTimerFactory;
+
+  /// Called before each upload to keep the phone awake for it; the function
+  /// it returns ends that.
+  final Future<void Function()?> Function()? keepAwake;
+
+  /// Asked before each upload. A route it refuses waits until somebody drains
+  /// it again.
+  final Future<bool> Function(String trackId)? mayUpload;
   final TrackingOwner? owner;
   final Map<String, Future<void>> _drains = <String, Future<void>>{};
   final Map<String, Timer> _retryTimers = <String, Timer>{};
@@ -135,7 +150,29 @@ final class TrackingBatchUploader {
   }
 
   Future<void> _drain(String trackId) async {
+    void Function()? letSleep;
+    // From before the lease, whose time runs, to the next upload: a phone
+    // that falls asleep in between wakes up for the next fix, not for this.
+    Future<void> stayAwake() async {
+      final before = letSleep;
+      letSleep = await keepAwake?.call();
+      before?.call();
+    }
+
+    try {
+      await _drainAwake(trackId, stayAwake);
+    } finally {
+      letSleep?.call();
+    }
+  }
+
+  Future<void> _drainAwake(
+    String trackId,
+    Future<void> Function() stayAwake,
+  ) async {
     while (!_disposed) {
+      if (!(await mayUpload?.call(trackId) ?? true)) return;
+      await stayAwake();
       final track = await repository.getTrack(trackId);
       if (track == null) return;
       final scope = owner;
@@ -184,6 +221,31 @@ final class TrackingBatchUploader {
     }
   }
 
+  /// [upload], which fails once its lease is over.
+  Future<T> _withinLease<T>(Future<T> upload) {
+    final limited = upload.timeout(leaseDuration);
+    final startTimer = limitTimerFactory;
+    if (startTimer == null) return limited;
+    final first = Completer<T>();
+    final limit = startTimer(leaseDuration, () {
+      if (first.isCompleted) return;
+      first.completeError(
+        TimeoutException('The upload took too long.', leaseDuration),
+      );
+    });
+    unawaited(
+      limited.then<void>(
+        (value) {
+          if (!first.isCompleted) first.complete(value);
+        },
+        onError: (Object error, StackTrace stackTrace) {
+          if (!first.isCompleted) first.completeError(error, stackTrace);
+        },
+      ).whenComplete(limit.cancel),
+    );
+    return first.future;
+  }
+
   Future<void> _uploadPoints(UploadOutboxLease lease) async {
     final batch = _batchFor(lease.entry.trackId, lease.points);
     if (batch.idempotencyKey != lease.entry.idempotencyKey) {
@@ -192,8 +254,7 @@ final class TrackingBatchUploader {
     if (batch.encodedByteLength > maximumEncodedBytes) {
       throw StateError('The durable upload batch exceeds its byte limit.');
     }
-    final acknowledgement =
-        await uploader.uploadPoints(batch).timeout(leaseDuration);
+    final acknowledgement = await _withinLease(uploader.uploadPoints(batch));
     await _outbox.acknowledgePointUpload(
       outboxId: lease.entry.id,
       leaseOwner: lease.leaseOwner,
@@ -211,16 +272,16 @@ final class TrackingBatchUploader {
     }
     final implementation = uploader;
     if (implementation is IdempotentTrackCompletionUploader) {
-      await implementation
-          .completeTrackIdempotently(
-            track: track,
-            idempotencyKey: lease.entry.idempotencyKey,
-          )
-          .timeout(leaseDuration);
+      await _withinLease(
+        implementation.completeTrackIdempotently(
+          track: track,
+          idempotencyKey: lease.entry.idempotencyKey,
+        ),
+      );
     } else {
       // Backward-compatible uploaders use track.id as the stable completion
       // identity and should make that endpoint idempotent.
-      await implementation.completeTrack(track).timeout(leaseDuration);
+      await _withinLease(implementation.completeTrack(track));
     }
     await _outbox.acknowledgeCompletionUpload(
       outboxId: lease.entry.id,

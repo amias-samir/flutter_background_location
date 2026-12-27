@@ -31,8 +31,11 @@ final class NativeTrackerAdapter
         TrackScopedNativeDataAdapter,
         RouteBackupAdapter,
         RouteDatabaseStatusAdapter,
+        RouteDatabaseCheckAdapter,
+        StorageReportAdapter,
         JournaledFixCountAdapter,
         DeviceReportAdapter,
+        ProcessorHoldAdapter,
         CommandLeaseTrackerAdapter {
   NativeTrackerAdapter({
     MethodChannel? methodChannel,
@@ -626,6 +629,42 @@ final class NativeTrackerAdapter
   }
 
   @override
+  Future<bool> isRouteDatabaseDamaged(String path) async =>
+      (await protocolInfo()).supports(
+        NativeTrackingCapabilities.routeDatabaseCheck,
+      ) &&
+      (await _methodChannel.invokeMethod<bool>(
+            'checkRouteDatabase',
+            <String, Object?>{'path': path},
+          ) ??
+          false);
+
+  @override
+  Future<bool> setAsideRouteDatabase(String path) async =>
+      await _methodChannel.invokeMethod<bool>(
+        'setAsideRouteDatabase',
+        <String, Object?>{'path': path},
+      ) ??
+      false;
+
+  @override
+  Future<({int? freeBytes, int? exportBytes})> storageReport({
+    required String exportDirectoryName,
+  }) async {
+    final report = (await protocolInfo())
+            .supports(NativeTrackingCapabilities.storageReport)
+        ? await _methodChannel.invokeMapMethod<String, Object?>(
+            'getStorageReport',
+            <String, Object?>{'exportDirectoryName': exportDirectoryName},
+          )
+        : null;
+    return (
+      freeBytes: (report?['freeBytes'] as num?)?.toInt(),
+      exportBytes: (report?['exportBytes'] as num?)?.toInt(),
+    );
+  }
+
+  @override
   Future<List<JournaledFixCount>> journaledFixCounts(String trackId) async {
     if (!(await protocolInfo()).supports(
       NativeTrackingCapabilities.journaledFixCounts,
@@ -649,6 +688,22 @@ final class NativeTrackerAdapter
           ),
     ]);
   }
+
+  @override
+  Future<int?> holdProcessor() async {
+    if (!(await protocolInfo()).supports(
+      NativeTrackingCapabilities.processorHold,
+    )) {
+      return null;
+    }
+    return _methodChannel.invokeMethod<int>('holdProcessor');
+  }
+
+  @override
+  Future<void> releaseProcessor(int hold) => _methodChannel.invokeMethod<void>(
+        'releaseProcessor',
+        <String, Object?>{'hold': hold},
+      );
 
   @override
   Future<Map<String, Object?>> deviceReport() async {

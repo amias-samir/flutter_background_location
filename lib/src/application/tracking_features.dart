@@ -1,4 +1,5 @@
 import '../domain/export_models.dart';
+import '../domain/route_storage.dart';
 import '../domain/track_stop.dart';
 import '../domain/tracking_configuration_epoch.dart';
 import '../domain/tracking_health.dart';
@@ -39,6 +40,10 @@ extension TrackingFeatures on Tracking {
 
   /// Aborting, deleting and erasing routes.
   TrackingPrivacyController get privacy => _feature();
+
+  /// How much the routes take up, deleting old ones, and erasing everything
+  /// of a person.
+  TrackingStorageController get storage => _feature();
 
   /// Health, the setup doctor and the support report, without coordinates.
   TrackingDiagnosticsController get diagnostics => _feature();

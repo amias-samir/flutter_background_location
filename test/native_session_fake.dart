@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
 
@@ -90,6 +91,11 @@ final class FakeNativeDevice {
   DateTime? damagedJournalSetAsideAt;
   int unreadableRows = 0;
   StepFinal? stepFinal;
+
+  /// What the phone has free, and what the exports take up; null when it does
+  /// not say.
+  int? freeBytes = 20 << 30;
+  int? exportBytes = 0;
 
   /// The settings the phone records with, as it keeps them.
   TrackingConfig? config;
@@ -412,7 +418,10 @@ final class LeasedFakeTracker
         TrackScopedNativeDataAdapter,
         RouteBackupAdapter,
         RouteDatabaseStatusAdapter,
+        RouteDatabaseCheckAdapter,
         DeviceReportAdapter,
+        ProcessorHoldAdapter,
+        StorageReportAdapter,
         NativeJournalDiagnosticsAdapter,
         TrackerSettingsAdapter {
   LeasedFakeTracker(this.device) : engineId = 'engine-${_engines++}' {
@@ -522,6 +531,26 @@ final class LeasedFakeTracker
   /// Why the database is not where the backup choice wants it.
   String? routeDatabaseProblem;
 
+  /// Whether the daily check finds damage in the open database.
+  bool routeDatabaseDamaged = false;
+
+  /// The daily check answers after this.
+  Future<void>? routeDatabaseCheck;
+
+  @override
+  Future<bool> isRouteDatabaseDamaged(String path) async {
+    await routeDatabaseCheck;
+    return _call('checkRouteDatabase', () => routeDatabaseDamaged);
+  }
+
+  @override
+  Future<bool> setAsideRouteDatabase(String path) =>
+      _call('setAsideRouteDatabase', () {
+        File(path).renameSync('$path.damaged');
+        routeDatabaseDamaged = false;
+        return true;
+      });
+
   @override
   Future<String> prepareRouteDatabase({
     required String path,
@@ -574,6 +603,21 @@ final class LeasedFakeTracker
         },
       );
 
+  /// The uploads the phone stays awake for, and how many there were.
+  final Set<int> processorHolds = <int>{};
+  var _lastHold = 0;
+
+  @override
+  Future<int?> holdProcessor() => _call('holdProcessor', () {
+        if (!device.capturing) return null;
+        processorHolds.add(_lastHold += 1);
+        return _lastHold;
+      });
+
+  @override
+  Future<void> releaseProcessor(int hold) =>
+      _call('releaseProcessor', () => processorHolds.remove(hold));
+
   @override
   Future<Map<String, Object?>> deviceReport() => _call(
         'deviceReport',
@@ -583,6 +627,16 @@ final class LeasedFakeTracker
           'manufacturer': 'Fake',
           'model': 'Phone',
           'lastExitReason': 'user_requested',
+          'recordingDays': <Object?>[
+            <Object?, Object?>{
+              'epochDay': 20000,
+              'recordingMs': 3600000,
+              'lateDeliveries': 1,
+              'lowPowerMs': 600000,
+              'place': 'elsewhere',
+            },
+            'damaged',
+          ],
         },
       );
 
@@ -836,6 +890,15 @@ final class LeasedFakeTracker
       );
 
   @override
+  Future<({int? freeBytes, int? exportBytes})> storageReport({
+    required String exportDirectoryName,
+  }) =>
+      _call(
+        'storageReport',
+        () => (freeBytes: device.freeBytes, exportBytes: device.exportBytes),
+      );
+
+  @override
   Future<NativeTrackingProtocol> protocolInfo() => _call(
         'protocolInfo',
         () => NativeTrackingProtocol(
@@ -847,9 +910,11 @@ final class LeasedFakeTracker
             NativeTrackingCapabilities.trackScopedNativeClear,
             NativeTrackingCapabilities.routeBackupControl,
             NativeTrackingCapabilities.routeDatabaseStatus,
+            NativeTrackingCapabilities.routeDatabaseCheck,
             NativeTrackingCapabilities.captureBlocker,
             NativeTrackingCapabilities.journaledFixCounts,
             NativeTrackingCapabilities.deviceReport,
+            NativeTrackingCapabilities.storageReport,
           ],
         ),
       );

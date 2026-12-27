@@ -12,6 +12,22 @@ abstract interface class SummaryUpkeepRepository {
   /// were outdated when it opened.
   Future<void> get backgroundSummaryRefresh;
 
+  /// Whether finished routes can lack points, because they are still being
+  /// read from a damaged database. Nothing may be derived from them, exported
+  /// or uploaded meanwhile.
+  bool get routesIncomplete;
+
+  /// Completes when [routesIncomplete] ends (true), or has to wait for the
+  /// next opening (false).
+  Future<bool> get routesRestored;
+
+  /// Whether the damaged database could not be read to its end this time, so
+  /// that routes or fixes are missing until the next opening.
+  bool get routesWaitForOpening;
+
+  /// Whether fixes of [trackId] are still in the damaged database.
+  Future<bool> lacksFixes(String trackId);
+
   /// Recalculates [trackId]'s totals when an older version stored them;
   /// returns whether it did.
   Future<bool> refreshOutdatedSummary(String trackId);

@@ -14,9 +14,10 @@ import java.io.File
  * An existing database is moved once. Any doubt keeps the file where it is:
  * a route in a backup is better than a route nobody finds again.
  *
- * A database SQLite can no longer read is set aside ([JournalRecovery]) and a
- * new one starts. Left in place, the opening code would let Android's default
- * handler delete it.
+ * A database with damage is set aside ([JournalRecovery]) and a new one starts,
+ * into which Dart copies what it can still read. Left in place, the opening
+ * code would let Android's default handler delete it. Dart looks for the
+ * damaged copies beside the database, so they go where it goes.
  */
 internal object RouteDatabaseLocation {
     /** Somebody else has the database open, so its files may still change. */
@@ -68,12 +69,39 @@ internal object RouteDatabaseLocation {
             val current = current()
             if (current.exists() && isDamaged(current)) {
                 // Beside the new database, so the copy follows the backup choice.
-                JournalRecovery.setAside(current, replacement = wanted)
+                setAside(current, replacement = wanted, settle)
             }
             val obstacle = if (current == other && other.exists()) move(other, wanted, settle) else null
-            Placement(if (obstacle == null) wanted else other, obstacle)
+            val place = if (obstacle == null) wanted else other
+            moveCopies(if (place == wanted) other else wanted, place)
+            Placement(place, obstacle)
         } catch (_: Exception) {
             Placement(current(), LOG_NOT_SETTLED)
+        }
+    }
+
+    /** Moves the closed, damaged [database] aside; true when its place is free. */
+    fun setAside(database: File): Boolean = synchronized(lock) {
+        setAside(database, replacement = database, ::settleLog)
+    }
+
+    private fun setAside(database: File, replacement: File, settle: (File) -> String): Boolean {
+        // Dart may still have routes to read from the copy before this one.
+        for (place in setOf(database, replacement)) JournalRecovery.keepOlder(place, replacement)
+        if (!JournalRecovery.setAside(database, replacement)) return false
+        try {
+            // Dart reads the copy without a log, which older versions of
+            // SQLite cannot use in a file they may only read.
+            settle(JournalRecovery.damagedFile(replacement))
+        } catch (_: Exception) {
+            // Too damaged for SQLite: its pages can still be read one by one.
+        }
+        return true
+    }
+
+    private fun moveCopies(from: File, to: File) {
+        for (copy in listOf(JournalRecovery::damagedFile, JournalRecovery::olderFile)) {
+            if (!copy(to).exists()) JournalRecovery.moveCopy(copy(from), copy(to))
         }
     }
 
@@ -136,7 +164,7 @@ internal object RouteDatabaseLocation {
         "locked"
     }
 
-    private fun isUnreadable(database: File): Boolean = try {
+    fun isUnreadable(database: File): Boolean = try {
         SQLiteDatabase.openDatabase(
             database.absolutePath,
             null,

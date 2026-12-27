@@ -53,6 +53,7 @@ export 'src/domain/route_geometry_processor.dart';
 export 'src/domain/route_map.dart';
 export 'src/domain/route_recording_detail.dart';
 export 'src/domain/route_review.dart';
+export 'src/domain/route_storage.dart';
 export 'src/domain/route_summary.dart';
 export 'src/domain/step_coverage.dart';
 export 'src/domain/stop_site.dart' show StopSiteAnchor;

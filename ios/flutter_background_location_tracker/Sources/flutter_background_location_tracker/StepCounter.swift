@@ -313,6 +313,8 @@ final class StepCounter {
   private var token = 0
   private var lastDeliveryAt: Date?
   private var lastRiseObservedAt: Date?
+  /// Hears a generation's count with every answer, on the main thread.
+  var onSteps: ((_ generationId: String, _ steps: Int) -> Void)?
   /// Count-free health entries, newest last.
   private(set) var diagnostics: [[String: Any]] = []
 
@@ -508,6 +510,9 @@ final class StepCounter {
   @discardableResult
   private func observe(_ reading: StepCountReading, token: Int) -> Bool {
     guard token == self.token, session != nil else { return false }
+    defer {
+      if let session, let steps = session.steps { onSteps?(session.generationId, steps) }
+    }
     guard session?.observe(totalSteps: reading.steps, through: reading.endDate) == true else {
       return false
     }

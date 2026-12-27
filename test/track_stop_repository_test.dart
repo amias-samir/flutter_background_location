@@ -285,7 +285,7 @@ void main() {
         'track_stops',
       ]);
       final raw = await openRaw('fresh');
-      expect(await raw.getVersion(), 20);
+      expect(await raw.getVersion(), 21);
       await raw.close();
     });
 

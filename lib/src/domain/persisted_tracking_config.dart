@@ -38,8 +38,18 @@ TrackingConfig decodePersistedTrackingConfig(String json) {
 TrackingConfig configForNewRoute(TrackingConfig recorded) {
   final json = _storedAs[recorded];
   if (json == null) return recorded;
+  final map = _stored(json);
+  // What High meant before preset definition 7, not a choice of the host.
+  if (recorded.samplingPolicyVersion < 3 &&
+      recorded.accuracy == TrackingAccuracy.high &&
+      recorded.stationaryInterval == const Duration(seconds: 20) &&
+      recorded.stationaryDistanceFilterMeters == 20) {
+    map
+      ..remove('stationaryIntervalMs')
+      ..remove('stationaryDistanceFilterMeters');
+  }
   return TrackingConfig.fromMap(
-    _stored(json)
+    map
       ..remove('motionPolicyVersion')
       ..remove('samplingPolicyVersion'),
   );

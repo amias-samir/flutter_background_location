@@ -203,6 +203,16 @@ final class PhoneLab {
     await settle();
   }
 
+  /// The phone sleeps for [duration]: its clock goes on, the app's timers do
+  /// not.
+  Future<void> sleep(Duration duration) async {
+    await settle();
+    now = now.add(duration);
+    for (final timer in _timers) {
+      timer._at = timer._at.add(duration);
+    }
+  }
+
   static const _callLimit = Duration(milliseconds: 30);
 
   /// Waits until neither the database nor the phone has anything to do and
@@ -492,6 +502,12 @@ final class _LabTimer implements Timer {
 
 /// A host's server that takes everything.
 final class LabUploader implements TrackUploader {
+  LabUploader({this.onUpload});
+
+  final void Function()? onUpload;
+
+  /// The server never answers.
+  var hangs = false;
   final List<TrackUploadBatch> batches = <TrackUploadBatch>[];
   final List<String> completed = <String>[];
 
@@ -499,7 +515,9 @@ final class LabUploader implements TrackUploader {
   Future<TrackUploadAcknowledgement> uploadPoints(
     TrackUploadBatch batch,
   ) async {
+    onUpload?.call();
     batches.add(batch);
+    if (hangs) await Completer<void>().future;
     return TrackUploadAcknowledgement(
       acceptedThroughSequence: batch.lastSequence,
     );

@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -16,6 +17,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
+import androidx.annotation.RequiresApi
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.google.android.gms.common.ConnectionResult
@@ -65,9 +67,14 @@ class FlutterBackgroundLocationPlugin :
     private val activeExports = ConcurrentHashMap<String, ActiveExport>()
     private val engineInstanceId = UUID.randomUUID().toString()
 
+    // The uploads the phone stays awake for.
+    private val uploads = HashMap<Int, CaptureProcessor.Token>()
+    private var lastUpload = 0
+
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         applicationContext = binding.applicationContext
         DiagnosticsMode.load(applicationContext)
+        AppVisibility.watch(applicationContext)
         stateStore = TrackingStateStore(applicationContext)
         access = CaptureAccess(applicationContext)
         permissionDenials = PermissionDenials(
@@ -108,6 +115,8 @@ class FlutterBackgroundLocationPlugin :
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         NativeCommandCoordinator.shared.release(engineInstanceId, null)
+        uploads.values.forEach(LocationTrackingService::endUpload)
+        uploads.clear()
         methodChannel?.setMethodCallHandler(null)
         locationChannel?.setStreamHandler(null)
         activityChannel?.setStreamHandler(null)
@@ -188,6 +197,19 @@ class FlutterBackgroundLocationPlugin :
             "acknowledgeLocations" -> acknowledgeLocations(call, result)
             "clearNativeTrackData" -> clearNativeTrackData(call, result)
             "prepareRouteDatabase" -> prepareRouteDatabase(call, result)
+            "checkRouteDatabase" -> withRouteDatabase(call, result, "fbl-route-check") {
+                RouteDatabaseCheck.of(applicationContext).findsDamage(it, System.currentTimeMillis())
+            }
+            "setAsideRouteDatabase" -> withRouteDatabase(call, result, "fbl-route-database") {
+                RouteDatabaseLocation.setAside(it)
+            }
+            "getStorageReport" -> storageReport(call, result)
+            "holdProcessor" -> result.success(holdProcessor())
+            "releaseProcessor" -> {
+                call.argument<Int>("hold")?.let(uploads::remove)
+                    ?.let(LocationTrackingService::endUpload)
+                result.success(null)
+            }
             // The folder decides on Android; only iOS marks the open files.
             "applyRouteDatabaseBackup" -> result.success(true)
             "acknowledgePendingUserAction" -> acknowledgePendingUserAction(call, result)
@@ -209,6 +231,7 @@ class FlutterBackgroundLocationPlugin :
             "abortExportToDownloadsV2" -> abortExportToDownloadsV2(call, result)
             "copyExportToCacheV2" -> copyExportToCacheV2(call, result)
             "deleteExportDestinationV2" -> deleteExportDestinationV2(call, result)
+            "deleteUnfinishedExports" -> deleteUnfinishedExports(call, result)
             else -> result.notImplemented()
         }
     }
@@ -221,17 +244,49 @@ class FlutterBackgroundLocationPlugin :
         }
         val includeInBackup = call.argument<Boolean>("includeInBackup") ?: false
         val detailed = call.argument<Boolean>("detailed") ?: false
+        val check = RouteDatabaseCheck.of(applicationContext)
         // Folding the log of a large database into it takes a while.
         Thread({
             val placement = RouteDatabaseLocation.resolve(
                 usual = File(path),
                 noBackupFolder = applicationContext.noBackupFilesDir,
                 includeInBackup = includeInBackup,
+                isDamaged = {
+                    RouteDatabaseLocation.isUnreadable(it) ||
+                        check.findsDamageBeforeOpening(it, System.currentTimeMillis())
+                },
             )
             mainHandler.post {
                 result.success(if (detailed) placement.toMap() else placement.file.absolutePath)
             }
         }, "fbl-route-database").start()
+    }
+
+    /** Answers with what [work] finds out about the database at `path`, off the main thread. */
+    private fun withRouteDatabase(
+        call: MethodCall,
+        result: MethodChannel.Result,
+        thread: String,
+        work: (File) -> Any,
+    ) {
+        val path = call.argument<String>("path")
+        if (path.isNullOrBlank()) {
+            result.error("invalid_arguments", "A database path is required.", null)
+            return
+        }
+        Thread({
+            val answer = work(File(path))
+            mainHandler.post { result.success(answer) }
+        }, thread).start()
+    }
+
+    private fun storageReport(call: MethodCall, result: MethodChannel.Result) {
+        val directoryName = safeExportPart(call.argument<String>("exportDirectoryName"))
+            ?: "flutter_background_location"
+        Thread({
+            val report = StorageReport.map(applicationContext, directoryName)
+            mainHandler.post { result.success(report) }
+        }, "fbl-storage-report").start()
     }
 
     private fun acquireCommandLease(call: MethodCall, result: MethodChannel.Result) {
@@ -370,58 +425,72 @@ class FlutterBackgroundLocationPlugin :
             return
         }
 
-        val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/$directoryName"
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val displayName = uniqueMediaStoreExportName(relativePath, fileName)
-                val values = ContentValues().apply {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
-                    put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
-                    put(MediaStore.MediaColumns.IS_PENDING, 1)
-                }
-                val resolver = applicationContext.contentResolver
-                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                if (uri == null) {
-                    result.error("export_failed", "Could not create the export file.", null)
-                    return
-                }
-                try {
-                    resolver.openOutputStream(uri, "w")?.use { stream ->
-                        stream.write(contents.toByteArray(Charsets.UTF_8))
-                    } ?: throw IllegalStateException("Could not open export output stream.")
-                    values.clear()
-                    values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                    resolver.update(uri, values, null, null)
-                    result.success("/storage/emulated/0/$relativePath/$displayName")
-                } catch (error: Throwable) {
-                    resolver.delete(uri, null, null)
-                    throw error
-                }
-            } else {
-                if (!hasLegacyPublicExportPermission()) {
-                    result.error(
-                        "export_storage_permission_required",
-                        "Writing exports to public Downloads on Android 9 and lower requires WRITE_EXTERNAL_STORAGE. Request it from the user's Export action or provide a custom ExportFileWriter.",
-                        mapOf("apiLevel" to Build.VERSION.SDK_INT),
-                    )
-                    return
-                }
-                val directory = File(
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                    directoryName,
-                )
-                if (!directory.exists() && !directory.mkdirs()) {
-                    result.error("export_failed", "Could not create the export directory.", null)
-                    return
-                }
-                val file = uniqueExportFile(directory, fileName)
-                file.writeText(contents, Charsets.UTF_8)
-                result.success(file.absolutePath)
-            }
-        } catch (error: Throwable) {
-            result.error("export_failed", safeErrorMessage("Could not write the export file.", error), null)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && !hasLegacyPublicExportPermission()) {
+            result.error(
+                "export_storage_permission_required",
+                "Writing exports to public Downloads on Android 9 and lower requires WRITE_EXTERNAL_STORAGE. Request it from the user's Export action or provide a custom ExportFileWriter.",
+                mapOf("apiLevel" to Build.VERSION.SDK_INT),
+            )
+            return
         }
+        // The file of a long route takes seconds to write on a slow phone.
+        exportExecutor.execute {
+            try {
+                exportSuccess(result, writeExport(directoryName, fileName, contents, mimeType))
+            } catch (error: Throwable) {
+                exportFailure(result, "export_failed", error)
+            }
+        }
+    }
+
+    /** Writes the whole of [contents] into a new file and returns its path. */
+    private fun writeExport(
+        directoryName: String,
+        fileName: String,
+        contents: String,
+        mimeType: String,
+    ): String {
+        val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/$directoryName"
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            val directory = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                directoryName,
+            )
+            check(directory.exists() || directory.mkdirs()) {
+                "Could not create the export directory."
+            }
+            val file = uniqueExportFile(directory, fileName)
+            val temporary = UnfinishedExports.fileFor(file)
+            try {
+                temporary.writeText(contents, Charsets.UTF_8)
+                check(temporary.renameTo(file)) { "Could not publish the export." }
+            } finally {
+                temporary.delete()
+            }
+            return file.absolutePath
+        }
+        val displayName = uniqueMediaStoreExportName(relativePath, fileName)
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+            put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val resolver = applicationContext.contentResolver
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: throw IllegalStateException("Could not create the export file.")
+        try {
+            resolver.openOutputStream(uri, "w")?.use { stream ->
+                stream.write(contents.toByteArray(Charsets.UTF_8))
+            } ?: throw IllegalStateException("Could not open export output stream.")
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        } catch (error: Throwable) {
+            resolver.delete(uri, null, null)
+            throw error
+        }
+        return "/storage/emulated/0/$relativePath/$displayName"
     }
 
     private fun beginExportToDownloadsV2(call: MethodCall, result: MethodChannel.Result) {
@@ -488,10 +557,7 @@ class FlutterBackgroundLocationPlugin :
                         throw IllegalStateException("Could not create the export directory.")
                     }
                     val destination = uniqueExportFile(directory, fileName)
-                    val temporary = File(
-                        directory,
-                        ".${destination.name}.${UUID.randomUUID()}.tmp",
-                    )
+                    val temporary = UnfinishedExports.fileFor(destination)
                     ActiveExport(
                         handleId = handleId,
                         output = FileOutputStream(temporary),
@@ -684,6 +750,58 @@ class FlutterBackgroundLocationPlugin :
                 exportFailure(result, "delete_export_failed", error)
             }
         }
+    }
+
+    /** Deletes what exports of a killed app left behind; those that run stay. */
+    private fun deleteUnfinishedExports(call: MethodCall, result: MethodChannel.Result) {
+        val directoryName = safeExportPart(call.argument<String>("directoryName"))
+            ?: "flutter_background_location"
+        exportExecutor.execute {
+            try {
+                val running = activeExports.values
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val uris = running.mapNotNullTo(HashSet()) { it.contentUri }
+                    val resolver = applicationContext.contentResolver
+                    for (uri in unfinishedDownloads(directoryName) - uris) {
+                        resolver.delete(uri, null, null)
+                    }
+                } else if (hasLegacyPublicExportPermission()) {
+                    UnfinishedExports.delete(
+                        File(
+                            Environment.getExternalStoragePublicDirectory(
+                                Environment.DIRECTORY_DOWNLOADS,
+                            ),
+                            directoryName,
+                        ),
+                        except = running.mapNotNullTo(HashSet()) { it.temporaryFile },
+                    )
+                }
+                exportSuccess(result, true)
+            } catch (error: Throwable) {
+                exportFailure(result, "delete_export_failed", error)
+            }
+        }
+    }
+
+    /** The system shows an app only its own unfinished files. */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    @Suppress("DEPRECATION")
+    private fun unfinishedDownloads(directoryName: String): List<Uri> {
+        val downloads = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        val found = ArrayList<Uri>()
+        applicationContext.contentResolver.query(
+            // The newer way to ask needs API 30.
+            MediaStore.setIncludePending(downloads),
+            arrayOf(MediaStore.MediaColumns._ID),
+            "${MediaStore.MediaColumns.IS_PENDING} = 1 AND ${MediaStore.MediaColumns.RELATIVE_PATH} = ?",
+            arrayOf("${Environment.DIRECTORY_DOWNLOADS}/$directoryName/"),
+            null,
+        )?.use { rows ->
+            while (rows.moveToNext()) {
+                found.add(ContentUris.withAppendedId(downloads, rows.getLong(0)))
+            }
+        }
+        return found
     }
 
     private fun abortActiveExport(active: ActiveExport, deleteCommitted: Boolean) {
@@ -1611,12 +1729,18 @@ class FlutterBackgroundLocationPlugin :
             "profile_stamp_at_capture",
             // `samplingPolicyVersion` 2: an unfiltered 1 Hz moving stream, sampled.
             "fix_sampling_v2",
+            // `samplingPolicyVersion` 3: stops that need less energy.
+            "stop_sampling_v3",
             // `recordingDetail` with `initialize`: clean keeps no diagnostics.
             "recording_detail_mode",
             // `prepareRouteDatabase` and `applyRouteDatabaseBackup`.
             "route_backup_control",
             // `prepareRouteDatabase` with `detailed`: where the file lies, and why.
             "route_database_status",
+            // `checkRouteDatabase` and `setAsideRouteDatabase`; preparing it checks too.
+            "route_database_check",
+            // `getStorageReport`: what is free, and the size of the exports.
+            "storage_report",
             // `captureBlocker` in status, `captureBlockedBy` on fixes: the
             // route waits while the phone withholds location.
             "capture_blocker",
@@ -1624,11 +1748,26 @@ class FlutterBackgroundLocationPlugin :
             "journaled_fix_counts",
             // `getDeviceReport`.
             "device_report",
+            // `holdProcessor` and `releaseProcessor` around an upload.
+            "processor_hold",
+            "unfinished_export_deletion",
         )
+
+    /** Keeps the phone awake for one upload while a route records; null when none does. */
+    private fun holdProcessor(): Int? {
+        val work = LocationTrackingService.beginUpload() ?: return null
+        lastUpload += 1
+        uploads[lastUpload] = work
+        return lastUpload
+    }
 
     /** What a support report says about the phone. No identifiers. */
     private fun deviceReport(): Map<String, Any?> {
         val lastExit = ProcessExits.recent(applicationContext).firstOrNull()
+        val measured = applicationContext.getSharedPreferences(
+            CaptureMeter.PREFERENCES_NAME,
+            Context.MODE_PRIVATE,
+        )
         return linkedMapOf(
             "platform" to "android",
             "osVersion" to Build.VERSION.RELEASE,
@@ -1637,6 +1776,8 @@ class FlutterBackgroundLocationPlugin :
             "model" to Build.MODEL,
             "lastExitReason" to lastExit?.let { ProcessExits.name(it.reason) },
             "lastExitAt" to lastExit?.at,
+            "processorHeldBecause" to CaptureProcessor.foundOut(measured),
+            "recordingDays" to CaptureMeter.stored(measured).map { it.toMap() },
         )
     }
 

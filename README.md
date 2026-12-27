@@ -91,7 +91,7 @@ import 'package:flutter_background_location_tracker/flutter_background_location_
 The plugin's manifest is merged into your app automatically. It declares fine,
 coarse and background location, the `location` foreground service,
 notifications, activity recognition, boot completion and `WAKE_LOCK` (held only
-while capture is active). Don't duplicate or remove them.
+for work of an active route). Don't duplicate or remove them.
 
 A route starts only when:
 
@@ -412,7 +412,7 @@ overrides only its own preset value.
 |---|---|---|---:|
 | `low` | every 20 s, 20 m apart | 2 min, 75 m apart | 100 m |
 | `medium` | every 10 s, 10 m apart | 1 min, 50 m apart | 60 m |
-| `high` (default) | every 5 s and at turns | 20 s, 20 m apart | 20 m |
+| `high` (default) | every 5 s and at turns | 15 s, 10 m apart | 20 m |
 | `precised` | every 3 s and at turns | 15 s, 10 m apart | 15 m |
 
 For fewer points with `high` or `precised`, set a longer `movingInterval`: they
@@ -444,7 +444,7 @@ mock-location interpretation:
 
 | Scenario | Android | iOS |
 |---|---|---|
-| Background or screen lock while active | Continues in the foreground service with an active-capture partial wake lock | Continues with Core Location background mode (iOS 17+ background-activity session) |
+| Background or screen lock while active | Continues in the foreground service, which wakes the phone for each batch of fixes | Continues with Core Location background mode (iOS 17+ background-activity session) |
 | Paused, completed | Service, notification and requests stop | Location, motion and background sessions stop |
 | Location or precise location switched off, permission withdrawn | The route waits, the notification says why, and recording goes on by itself | The route waits, a notice says why, and recording goes on by itself |
 | The system ends the app | Recording goes on by itself; a check after 15 minutes makes sure | Recording goes on by itself after about 500 m of movement, with Background App Refresh on |
@@ -490,6 +490,12 @@ multi-day Trip it ends the day, and the Trip stays open.
 - Routes stay out of the phone's own backup (Google and iCloud) unless you set
   `TrackingConfiguration.includeRoutesInBackup`. A lost or replaced phone then
   loses the routes that were not uploaded or exported.
+- What is deleted is overwritten. `tracking.storage.eraseEverything()` removes
+  everything of one person for a deleted account, and `deleteRoutesBefore()`
+  deletes [old
+  routes](https://github.com/amias-samir/flutter_background_location/blob/main/doc/configuration.md#storage-and-old-routes).
+  Nothing is deleted automatically unless you set `keepLatestOnly`.
+- A damaged database is replaced, and its readable routes move to the new one.
 - Diagnostics and support reports never contain coordinates, route or owner
   IDs, file names or command tokens.
 - `notDetected` mock evidence is a signal, not proof that a fix is genuine.

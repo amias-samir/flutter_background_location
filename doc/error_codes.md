@@ -83,6 +83,7 @@ health issues; see
 | `native_protocol_upgrade_required` | The native part of the app is older than its Dart part. | Rebuild and reinstall the app. |
 | `export_destination_unreadable` | The exported file was moved or deleted. | Export again. |
 | `managed_export_not_found` | The package does not know this export. | Read `listManagedExports` again. |
+| `routes_not_restored` | The route database was damaged, and fixes of this route could not be read out of the damaged file yet. | Export again after the next start of the app, which tries to read the rest. |
 | `share_copy_failed` | The file could not be copied for sharing. | Export again. |
 | `managed_export_not_found_in_owner_scope` | The export does not exist for this account. | Read `listManagedExports` again. |
 | `managed_export_not_committed` | The export was never finished. | Export again. |

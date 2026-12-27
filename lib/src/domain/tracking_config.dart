@@ -98,8 +98,7 @@ enum IosTerminationRecoveryMode { interrupted, significantChange }
 /// profile: a fix every 3 seconds, with [low] and [medium] also 3 metres
 /// apart. Vehicle capture also uses a wider acceptance
 /// envelope (35 metres for [high], 25 metres for [precised]) so usable urban
-/// fixes are not discarded while the native provider still requests
-/// navigation-grade accuracy.
+/// fixes are not discarded while the phone still aims for its best accuracy.
 enum TrackingAccuracy {
   /// Uses balanced native accuracy and accepts fixes accurate to 100 metres.
   low,
@@ -107,7 +106,7 @@ enum TrackingAccuracy {
   /// Uses high native accuracy and accepts fixes accurate to 60 metres.
   medium,
 
-  /// Uses navigation-grade native accuracy and accepts up to 20 metres.
+  /// Uses the phone's best accuracy and accepts up to 20 metres.
   high,
 
   /// Requests the densest navigation updates and accepts up to 15 metres.
@@ -406,17 +405,13 @@ final class TrackingConfig {
                 ? 75
                 : accuracy == TrackingAccuracy.medium
                     ? 50
-                    : accuracy == TrackingAccuracy.precised
-                        ? 10
-                        : 20),
+                    : 10),
         stationaryInterval = stationaryInterval ??
             (accuracy == TrackingAccuracy.low
                 ? const Duration(minutes: 2)
                 : accuracy == TrackingAccuracy.medium
                     ? const Duration(minutes: 1)
-                    : accuracy == TrackingAccuracy.precised
-                        ? const Duration(seconds: 15)
-                        : const Duration(seconds: 20)),
+                    : const Duration(seconds: 15)),
         maximumAcceptedAccuracyMeters = maximumAcceptedAccuracyMeters ??
             (captureIntent == RouteCaptureIntent.vehicle
                 ? (accuracy == TrackingAccuracy.low
@@ -634,7 +629,9 @@ final class TrackingConfig {
   /// unfiltered 1 Hz stream in the High and Precised moving profile, whatever
   /// the distance moved, so walking, standing and driving record at the same
   /// cadence on Android and iOS. Version 1 also waited for
-  /// [movingDistanceFilterMeters] of movement.
+  /// [movingDistanceFilterMeters] of movement. Version 3 records moving
+  /// stretches like version 2 and uses less energy at stops
+  /// ([TrackingPolicyVersions.samplingPolicy]).
   ///
   /// The package sets this like [motionPolicyVersion]: new configurations use
   /// [TrackingPolicyVersions.samplingPolicy], and a configuration persisted
@@ -1102,8 +1099,10 @@ final class TrackingConfiguration {
     this.uploadRecoveryInterval = const Duration(seconds: 30),
     this.recordingDetail = RouteRecordingDetail.automatic,
     this.includeRoutesInBackup = false,
+    this.storageWarningBytes,
   })  : assert(maximumUploadBatchPointCount > 0),
-        assert(maximumUploadBatchBytes > 0);
+        assert(maximumUploadBatchBytes > 0),
+        assert(storageWarningBytes == null || storageWarningBytes > 0);
 
   final String databaseName;
   final String exportDirectoryName;
@@ -1147,6 +1146,14 @@ final class TrackingConfiguration {
   /// `TrackingClient.open` is not affected.
   final bool includeRoutesInBackup;
 
+  /// Size of the route database from which the health report says
+  /// `route_storage_large`; null, the default, for never.
+  ///
+  /// The package never deletes routes by itself. Offer it to the user with
+  /// `tracking.storage.deleteRoutesBefore`. An hour on the move takes about
+  /// half a megabyte in a release build.
+  final int? storageWarningBytes;
+
   TrackingConfiguration copyWith({
     String? databaseName,
     String? exportDirectoryName,
@@ -1160,6 +1167,7 @@ final class TrackingConfiguration {
     Duration? uploadRecoveryInterval,
     RouteRecordingDetail? recordingDetail,
     bool? includeRoutesInBackup,
+    int? storageWarningBytes,
   }) =>
       TrackingConfiguration(
         databaseName: databaseName ?? this.databaseName,
@@ -1180,6 +1188,7 @@ final class TrackingConfiguration {
         recordingDetail: recordingDetail ?? this.recordingDetail,
         includeRoutesInBackup:
             includeRoutesInBackup ?? this.includeRoutesInBackup,
+        storageWarningBytes: storageWarningBytes ?? this.storageWarningBytes,
       );
 
   void validate({String context = 'TrackingConfiguration'}) {
@@ -1195,6 +1204,9 @@ final class TrackingConfiguration {
     }
     if (maximumUploadBatchBytes <= 0) {
       errors.add('maximumUploadBatchBytes must be greater than zero');
+    }
+    if ((storageWarningBytes ?? 1) <= 0) {
+      errors.add('storageWarningBytes must be greater than zero');
     }
     _positiveDuration(errors, 'uploadLeaseDuration', uploadLeaseDuration);
     _positiveDuration(errors, 'uploadInitialBackoff', uploadInitialBackoff);

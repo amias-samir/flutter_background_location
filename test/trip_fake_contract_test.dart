@@ -64,6 +64,8 @@ final class _App {
     await controller.dispose();
   }
 
+  DateTime get now => _harness.now;
+
   void later() => _harness.now = _harness.now.add(const Duration(hours: 1));
 
   /// The user takes the location permission away.
@@ -487,6 +489,113 @@ void main() {
           DeleteTrackRequest(trackId: single, confirmed: true),
         );
         expect(await controller.getTrip(single), isNull);
+      });
+
+      test('deletes old routes and a whole person by the same rules', () async {
+        final storage = controller.storage;
+        const other = TrackingOwner(userId: 'other', organizationId: 'org');
+        await controller.switchOwner(other);
+        final theirs =
+            (await controller.startTrip(const TripStartRequest())).trip.id;
+        await controller.completeTrip(theirs);
+        await controller.switchOwner(_owner);
+
+        final old = await app.start('old');
+        app.later();
+        await controller.endCurrentDay();
+        app.later();
+        await controller.continueTrip(old);
+        await controller.completeTrip(old);
+        final single = await app.start('single');
+        await controller.privacy.abortCurrentTrack(const AbortTrackRequest());
+        final exported = await app.start('exported');
+        await controller.completeTrip(exported);
+        await (await controller.exports.exportTrackV2(
+          TrackExportRequest(
+            trackId: exported,
+            format: TrackExportFormat.gpx,
+          ),
+        ))
+            .result;
+        final suspended = await app.start('suspended');
+        await controller.endCurrentDay();
+        app.later();
+        final limit = app.now;
+        app.later();
+        final going = await app.start('going');
+
+        (List<String>, Map<String, String?>, bool) told(RouteCleanup answer) =>
+            (
+              <String>[for (final item in answer.routes) item.trip.id],
+              <String, String?>{
+                for (final item in answer.kept) item.trip.id: item.keptBecause,
+              },
+              answer.deleted,
+            );
+        final expected = (
+          <String>[old, single],
+          <String, String?>{
+            exported: RouteKeptReasons.hasExports,
+            suspended: RouteKeptReasons.notEnded,
+          },
+        );
+        final preview = told(await storage.previewRoutesBefore(limit));
+        expect(preview.$1, expected.$1);
+        expect(preview.$2, expected.$2);
+        expect(preview.$3, isFalse);
+        for (final remove in <Future<Object> Function()>[
+          () => storage.deleteRoutesBefore(limit),
+          storage.eraseEverything,
+        ]) {
+          await expectLater(
+            remove(),
+            refused<TrackingConflictException>(
+              'destructive_action_not_confirmed',
+            ),
+          );
+        }
+
+        final events = <TrackHistoryChangeKind>[];
+        final subscription = controller.trackHistoryEvents
+            .listen((event) => events.add(event.kind));
+        addTearDown(subscription.cancel);
+        final answer =
+            told(await storage.deleteRoutesBefore(limit, confirmed: true));
+        expect(answer.$1, expected.$1);
+        expect(answer.$2, expected.$2);
+        expect(answer.$3, isTrue);
+        expect(await controller.getTrip(old), isNull);
+        expect(await app.current(), (going, TrackerLifecycle.tracking));
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+        expect(events, contains(TrackHistoryChangeKind.deleted));
+
+        final report = await storage.eraseEverything(confirmed: true);
+        expect(report.status, 'completed');
+        expect(
+          <String, String>{
+            for (final part in report.artifacts) part.artifact: part.status,
+          },
+          <String, String>{
+            for (final artifact in <String>[
+              TrackArtifactKinds.canonicalRoute,
+              TrackArtifactKinds.nativeJournal,
+              TrackArtifactKinds.uploadOutbox,
+              TrackArtifactKinds.managedExport,
+              TrackArtifactKinds.damagedCopy,
+            ])
+              artifact: TrackArtifactActionStatuses.removed,
+            TrackArtifactKinds.externalCopies:
+                TrackArtifactActionStatuses.unmanaged,
+          },
+        );
+        expect(await app.current(), (null, TrackerLifecycle.idle));
+        expect(controller.currentSession.allowedActions.canStartNew, isTrue);
+        expect(
+          (await controller.listTripPage(const TripQuery(owner: _owner))).items,
+          isEmpty,
+        );
+        await controller.switchOwner(other);
+        expect(await controller.getTrip(theirs), isNotNull);
       });
 
       test('continues no Trip while another one records', () async {

@@ -477,6 +477,7 @@ final class RouteReviewer {
         screenInteractive: point.screenInteractive,
         batterySaverActive: point.batterySaverActive,
         motionEvidenceId: point.motionEvidenceId,
+        isProducedByAccessory: point.isProducedByAccessory,
         motionState: point.motionState,
         provider: point.provider,
         isMocked: point.isMocked,

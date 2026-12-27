@@ -1,0 +1,9302 @@
+{
+ "version": 1,
+ "note": "Sampling policy 3 around stops, shared by Kotlin StopSamplingPolicy and Swift StopSamplingPolicy on top of motion policy 2. Times are seconds from the scenario start; fixes are metres east and north of a synthetic origin; steps are totals. Expectations hold after the step. A step without an input only lets time pass. Generated values only.",
+ "origin": {
+  "latitude": 0.5,
+  "longitude": 0.5
+ },
+ "config": {
+  "stationaryConfidenceThreshold": 75,
+  "movingConfidenceThreshold": 60,
+  "movingConfirmationCount": 1,
+  "confirmationSeconds": 90,
+  "maximumAcceptedAccuracyMeters": 20
+ },
+ "scenarios": [
+  {
+   "name": "a_false_alarm_goes_back_after_90_seconds",
+   "countsSteps": true,
+   "steps": [
+    {
+     "t": 0,
+     "reading": {
+      "type": "stationary",
+      "confidence": 100,
+      "source": "android_activity_recognition"
+     }
+    },
+    {
+     "t": 5,
+     "fix": {
+      "east": 0,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 10,
+     "fix": {
+      "east": 1,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 15,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 20,
+     "fix": {
+      "east": -2,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 25,
+     "fix": {
+      "east": 2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 30,
+     "fix": {
+      "east": 2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 35,
+     "fix": {
+      "east": -2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 40,
+     "fix": {
+      "east": 1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 45,
+     "fix": {
+      "east": -2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 50,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 55,
+     "fix": {
+      "east": 1,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 60,
+     "fix": {
+      "east": 2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 65,
+     "fix": {
+      "east": -1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 70,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 75,
+     "fix": {
+      "east": 2,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 80,
+     "fix": {
+      "east": -2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 85,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving"
+     }
+    },
+    {
+     "t": 90,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "still_episode"
+     }
+    },
+    {
+     "t": 120,
+     "reading": {
+      "type": "walking",
+      "confidence": 100,
+      "source": "android_activity_transition"
+     },
+     "expect": {
+      "rate": "moving",
+      "reason": "moving_transition"
+     }
+    },
+    {
+     "t": 125,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 130,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 135,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 140,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 145,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 150,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 155,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 160,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 165,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 170,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 175,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 180,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 185,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 190,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 195,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 200,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 205,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 205,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving"
+     }
+    },
+    {
+     "t": 211,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "returned_to_stop"
+     }
+    }
+   ]
+  },
+  {
+   "name": "without_a_step_counter_it_waits_105_seconds",
+   "countsSteps": false,
+   "steps": [
+    {
+     "t": 0,
+     "reading": {
+      "type": "stationary",
+      "confidence": 100,
+      "source": "android_activity_recognition"
+     }
+    },
+    {
+     "t": 5,
+     "fix": {
+      "east": 0,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 10,
+     "fix": {
+      "east": 1,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 15,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 20,
+     "fix": {
+      "east": -2,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 25,
+     "fix": {
+      "east": 2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 30,
+     "fix": {
+      "east": 2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 35,
+     "fix": {
+      "east": -2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 40,
+     "fix": {
+      "east": 1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 45,
+     "fix": {
+      "east": -2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 50,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 55,
+     "fix": {
+      "east": 1,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 60,
+     "fix": {
+      "east": 2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 65,
+     "fix": {
+      "east": -1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 70,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 75,
+     "fix": {
+      "east": 2,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 80,
+     "fix": {
+      "east": -2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 85,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving"
+     }
+    },
+    {
+     "t": 90,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "still_episode"
+     }
+    },
+    {
+     "t": 120,
+     "reading": {
+      "type": "walking",
+      "confidence": 100,
+      "source": "android_activity_transition"
+     },
+     "expect": {
+      "rate": "moving",
+      "reason": "moving_transition"
+     }
+    },
+    {
+     "t": 125,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 130,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 135,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 140,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 145,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 150,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 155,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 160,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 165,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 170,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 175,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 180,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 185,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 190,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 195,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 200,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 205,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 210,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 215,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 220,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 222,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving"
+     }
+    },
+    {
+     "t": 226,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "returned_to_stop"
+     }
+    }
+   ]
+  },
+  {
+   "name": "a_moving_reading_starts_the_wait_again",
+   "countsSteps": true,
+   "steps": [
+    {
+     "t": 0,
+     "reading": {
+      "type": "stationary",
+      "confidence": 100,
+      "source": "android_activity_recognition"
+     }
+    },
+    {
+     "t": 5,
+     "fix": {
+      "east": 0,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 10,
+     "fix": {
+      "east": 1,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 15,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 20,
+     "fix": {
+      "east": -2,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 25,
+     "fix": {
+      "east": 2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 30,
+     "fix": {
+      "east": 2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 35,
+     "fix": {
+      "east": -2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 40,
+     "fix": {
+      "east": 1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 45,
+     "fix": {
+      "east": -2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 50,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 55,
+     "fix": {
+      "east": 1,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 60,
+     "fix": {
+      "east": 2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 65,
+     "fix": {
+      "east": -1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 70,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 75,
+     "fix": {
+      "east": 2,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 80,
+     "fix": {
+      "east": -2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 85,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving"
+     }
+    },
+    {
+     "t": 90,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "still_episode"
+     }
+    },
+    {
+     "t": 120,
+     "reading": {
+      "type": "walking",
+      "confidence": 100,
+      "source": "android_activity_transition"
+     },
+     "expect": {
+      "rate": "moving",
+      "reason": "moving_transition"
+     }
+    },
+    {
+     "t": 125,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 130,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 135,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 140,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 145,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 150,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 155,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 160,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 165,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 170,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 175,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 180,
+     "reading": {
+      "type": "walking",
+      "confidence": 80,
+      "source": "android_activity_recognition"
+     }
+    },
+    {
+     "t": 181,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 186,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 191,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 196,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 201,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 206,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 211,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 216,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 221,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 226,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 231,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 236,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 241,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 246,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 251,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 256,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 261,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 269,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving"
+     }
+    },
+    {
+     "t": 271,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "returned_to_stop"
+     }
+    }
+   ]
+  },
+  {
+   "name": "ten_steps_start_the_wait_again",
+   "countsSteps": true,
+   "steps": [
+    {
+     "t": 0,
+     "reading": {
+      "type": "stationary",
+      "confidence": 100,
+      "source": "android_activity_recognition"
+     }
+    },
+    {
+     "t": 5,
+     "fix": {
+      "east": 0,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 10,
+     "fix": {
+      "east": 1,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 15,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 20,
+     "fix": {
+      "east": -2,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 25,
+     "fix": {
+      "east": 2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 30,
+     "fix": {
+      "east": 2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 35,
+     "fix": {
+      "east": -2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 40,
+     "fix": {
+      "east": 1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 45,
+     "fix": {
+      "east": -2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 50,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 55,
+     "fix": {
+      "east": 1,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 60,
+     "fix": {
+      "east": 2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 65,
+     "fix": {
+      "east": -1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 70,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 75,
+     "fix": {
+      "east": 2,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 80,
+     "fix": {
+      "east": -2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 85,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving"
+     }
+    },
+    {
+     "t": 90,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "still_episode"
+     }
+    },
+    {
+     "t": 120,
+     "reading": {
+      "type": "walking",
+      "confidence": 100,
+      "source": "android_activity_transition"
+     },
+     "expect": {
+      "rate": "moving",
+      "reason": "moving_transition"
+     }
+    },
+    {
+     "t": 125,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 130,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 135,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 140,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 145,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 150,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 155,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 160,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 165,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 150,
+     "steps": 3
+    },
+    {
+     "t": 172,
+     "steps": 8
+    },
+    {
+     "t": 178,
+     "steps": 14
+    },
+    {
+     "t": 180,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 185,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 190,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 195,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 200,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 205,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 210,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 215,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 220,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 225,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 230,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 235,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 240,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 245,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 250,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 255,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 260,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 265,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 266,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving"
+     }
+    },
+    {
+     "t": 269,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "returned_to_stop"
+     }
+    }
+   ]
+  },
+  {
+   "name": "a_few_steps_do_not",
+   "countsSteps": true,
+   "steps": [
+    {
+     "t": 0,
+     "reading": {
+      "type": "stationary",
+      "confidence": 100,
+      "source": "android_activity_recognition"
+     }
+    },
+    {
+     "t": 5,
+     "fix": {
+      "east": 0,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 10,
+     "fix": {
+      "east": 1,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 15,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 20,
+     "fix": {
+      "east": -2,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 25,
+     "fix": {
+      "east": 2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 30,
+     "fix": {
+      "east": 2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 35,
+     "fix": {
+      "east": -2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 40,
+     "fix": {
+      "east": 1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 45,
+     "fix": {
+      "east": -2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 50,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 55,
+     "fix": {
+      "east": 1,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 60,
+     "fix": {
+      "east": 2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 65,
+     "fix": {
+      "east": -1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 70,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 75,
+     "fix": {
+      "east": 2,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 80,
+     "fix": {
+      "east": -2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 85,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving"
+     }
+    },
+    {
+     "t": 90,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "still_episode"
+     }
+    },
+    {
+     "t": 120,
+     "reading": {
+      "type": "walking",
+      "confidence": 100,
+      "source": "android_activity_transition"
+     },
+     "expect": {
+      "rate": "moving",
+      "reason": "moving_transition"
+     }
+    },
+    {
+     "t": 125,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 130,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 135,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 140,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 145,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 150,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 155,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 160,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 165,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 150,
+     "steps": 3
+    },
+    {
+     "t": 172,
+     "steps": 8
+    },
+    {
+     "t": 180,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 185,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 190,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 195,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 200,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 205,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 211,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "returned_to_stop"
+     }
+    }
+   ]
+  },
+  {
+   "name": "no_return_from_elsewhere",
+   "countsSteps": true,
+   "steps": [
+    {
+     "t": 0,
+     "reading": {
+      "type": "stationary",
+      "confidence": 100,
+      "source": "android_activity_recognition"
+     }
+    },
+    {
+     "t": 5,
+     "fix": {
+      "east": 0,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 10,
+     "fix": {
+      "east": 1,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 15,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 20,
+     "fix": {
+      "east": -2,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 25,
+     "fix": {
+      "east": 2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 30,
+     "fix": {
+      "east": 2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 35,
+     "fix": {
+      "east": -2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 40,
+     "fix": {
+      "east": 1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 45,
+     "fix": {
+      "east": -2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 50,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 55,
+     "fix": {
+      "east": 1,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 60,
+     "fix": {
+      "east": 2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 65,
+     "fix": {
+      "east": -1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 70,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 75,
+     "fix": {
+      "east": 2,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 80,
+     "fix": {
+      "east": -2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 85,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving"
+     }
+    },
+    {
+     "t": 90,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "still_episode"
+     }
+    },
+    {
+     "t": 120,
+     "reading": {
+      "type": "walking",
+      "confidence": 100,
+      "source": "android_activity_transition"
+     },
+     "expect": {
+      "rate": "moving",
+      "reason": "moving_transition"
+     }
+    },
+    {
+     "t": 125,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 130,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 135,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 140,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 145,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 150,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 155,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 160,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 165,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 170,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 175,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 180,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 185,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 190,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 195,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 200,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 205,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 210,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 215,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 220,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 225,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 230,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 235,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 240,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 245,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 250,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 255,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 260,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 265,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 270,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 275,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 280,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 285,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 290,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 295,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 300,
+     "fix": {
+      "east": 60,
+      "north": 10,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving"
+     }
+    }
+   ]
+  },
+  {
+   "name": "no_return_after_a_measured_departure",
+   "countsSteps": true,
+   "steps": [
+    {
+     "t": 0,
+     "reading": {
+      "type": "stationary",
+      "confidence": 100,
+      "source": "android_activity_recognition"
+     }
+    },
+    {
+     "t": 5,
+     "fix": {
+      "east": 0,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 10,
+     "fix": {
+      "east": 1,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 15,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 20,
+     "fix": {
+      "east": -2,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 25,
+     "fix": {
+      "east": 2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 30,
+     "fix": {
+      "east": 2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 35,
+     "fix": {
+      "east": -2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 40,
+     "fix": {
+      "east": 1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 45,
+     "fix": {
+      "east": -2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 50,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 55,
+     "fix": {
+      "east": 1,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 60,
+     "fix": {
+      "east": 2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 65,
+     "fix": {
+      "east": -1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 70,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 75,
+     "fix": {
+      "east": 2,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 80,
+     "fix": {
+      "east": -2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 85,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving"
+     }
+    },
+    {
+     "t": 90,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "still_episode"
+     }
+    },
+    {
+     "t": 120,
+     "reading": {
+      "type": "walking",
+      "confidence": 100,
+      "source": "android_activity_transition"
+     },
+     "expect": {
+      "rate": "moving",
+      "reason": "moving_transition"
+     }
+    },
+    {
+     "t": 130,
+     "fix": {
+      "east": 10,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 3.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 135,
+     "fix": {
+      "east": 30,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 4.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 140,
+     "fix": {
+      "east": 60,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 5.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 150,
+     "fix": {
+      "east": 40,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 155,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 160,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 165,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 170,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 175,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 180,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 185,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 190,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 195,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 200,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 205,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 210,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 215,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 220,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 225,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 230,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 235,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 240,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 245,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 250,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 255,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 260,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving"
+     }
+    }
+   ],
+   "note": "Back at the place later: only new still evidence makes it a stop again."
+  },
+  {
+   "name": "no_return_without_a_recent_good_fix",
+   "countsSteps": true,
+   "steps": [
+    {
+     "t": 0,
+     "reading": {
+      "type": "stationary",
+      "confidence": 100,
+      "source": "android_activity_recognition"
+     }
+    },
+    {
+     "t": 5,
+     "fix": {
+      "east": 0,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 10,
+     "fix": {
+      "east": 1,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 15,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 20,
+     "fix": {
+      "east": -2,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 25,
+     "fix": {
+      "east": 2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 30,
+     "fix": {
+      "east": 2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 35,
+     "fix": {
+      "east": -2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 40,
+     "fix": {
+      "east": 1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 45,
+     "fix": {
+      "east": -2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 50,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 55,
+     "fix": {
+      "east": 1,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 60,
+     "fix": {
+      "east": 2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 65,
+     "fix": {
+      "east": -1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 70,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 75,
+     "fix": {
+      "east": 2,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 80,
+     "fix": {
+      "east": -2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 85,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving"
+     }
+    },
+    {
+     "t": 90,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "still_episode"
+     }
+    },
+    {
+     "t": 120,
+     "reading": {
+      "type": "walking",
+      "confidence": 100,
+      "source": "android_activity_transition"
+     },
+     "expect": {
+      "rate": "moving",
+      "reason": "moving_transition"
+     }
+    },
+    {
+     "t": 125,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 130,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 135,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 140,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 145,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 150,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 155,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 160,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 165,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 170,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 175,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 180,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 185,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 190,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 195,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 230,
+     "expect": {
+      "rate": "moving"
+     }
+    },
+    {
+     "t": 232,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 45,
+      "speed": null,
+      "speedAccuracy": null,
+      "vertical": false
+     }
+    },
+    {
+     "t": 234,
+     "expect": {
+      "rate": "moving"
+     }
+    },
+    {
+     "t": 236,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "returned_to_stop"
+     }
+    }
+   ]
+  },
+  {
+   "name": "a_measured_speed_at_the_stop_is_movement",
+   "countsSteps": true,
+   "steps": [
+    {
+     "t": 0,
+     "reading": {
+      "type": "stationary",
+      "confidence": 100,
+      "source": "android_activity_recognition"
+     }
+    },
+    {
+     "t": 5,
+     "fix": {
+      "east": -1,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 10,
+     "fix": {
+      "east": 1,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 15,
+     "fix": {
+      "east": 2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 20,
+     "fix": {
+      "east": 2,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 25,
+     "fix": {
+      "east": 2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 30,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 35,
+     "fix": {
+      "east": 2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 40,
+     "fix": {
+      "east": 0,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 45,
+     "fix": {
+      "east": 2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 50,
+     "fix": {
+      "east": 2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 55,
+     "fix": {
+      "east": 2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 60,
+     "fix": {
+      "east": 1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 65,
+     "fix": {
+      "east": 1,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 70,
+     "fix": {
+      "east": 1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 75,
+     "fix": {
+      "east": 1,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 80,
+     "fix": {
+      "east": 0,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 85,
+     "fix": {
+      "east": -1,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving"
+     }
+    },
+    {
+     "t": 90,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "still_episode"
+     }
+    },
+    {
+     "t": 120,
+     "fix": {
+      "east": 3,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 1.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop"
+     }
+    },
+    {
+     "t": 135,
+     "fix": {
+      "east": 8,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 2.5,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving",
+      "reason": "speed_at_stop"
+     }
+    }
+   ]
+  },
+  {
+   "name": "an_imprecise_speed_is_not",
+   "countsSteps": true,
+   "steps": [
+    {
+     "t": 0,
+     "reading": {
+      "type": "stationary",
+      "confidence": 100,
+      "source": "android_activity_recognition"
+     }
+    },
+    {
+     "t": 5,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 10,
+     "fix": {
+      "east": 0,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 15,
+     "fix": {
+      "east": 1,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 20,
+     "fix": {
+      "east": 1,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 25,
+     "fix": {
+      "east": 2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 30,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 35,
+     "fix": {
+      "east": 1,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 40,
+     "fix": {
+      "east": 0,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 45,
+     "fix": {
+      "east": 1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 50,
+     "fix": {
+      "east": -2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 55,
+     "fix": {
+      "east": 2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 60,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 65,
+     "fix": {
+      "east": 0,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 70,
+     "fix": {
+      "east": 1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 75,
+     "fix": {
+      "east": 1,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 80,
+     "fix": {
+      "east": -2,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 85,
+     "fix": {
+      "east": 1,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving"
+     }
+    },
+    {
+     "t": 90,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "still_episode"
+     }
+    },
+    {
+     "t": 120,
+     "fix": {
+      "east": 3,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 2.5,
+      "speedAccuracy": 1.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop"
+     }
+    },
+    {
+     "t": 135,
+     "fix": {
+      "east": 8,
+      "north": 0,
+      "accuracy": 30,
+      "speed": 2.5,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop"
+     }
+    }
+   ]
+  },
+  {
+   "name": "leaving_the_radius_by_speed_is_no_false_alarm",
+   "countsSteps": true,
+   "steps": [
+    {
+     "t": 0,
+     "reading": {
+      "type": "stationary",
+      "confidence": 100,
+      "source": "android_activity_recognition"
+     }
+    },
+    {
+     "t": 5,
+     "fix": {
+      "east": -2,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 10,
+     "fix": {
+      "east": 2,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 15,
+     "fix": {
+      "east": 0,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 20,
+     "fix": {
+      "east": 0,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 25,
+     "fix": {
+      "east": 1,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 30,
+     "fix": {
+      "east": -1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 35,
+     "fix": {
+      "east": -2,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 40,
+     "fix": {
+      "east": -2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 45,
+     "fix": {
+      "east": 0,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 50,
+     "fix": {
+      "east": -1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 55,
+     "fix": {
+      "east": 1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 60,
+     "fix": {
+      "east": -2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 65,
+     "fix": {
+      "east": 1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 70,
+     "fix": {
+      "east": 2,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 75,
+     "fix": {
+      "east": -1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 80,
+     "fix": {
+      "east": 2,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 85,
+     "fix": {
+      "east": 1,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving"
+     }
+    },
+    {
+     "t": 90,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "still_episode"
+     }
+    },
+    {
+     "t": 135,
+     "fix": {
+      "east": 60,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 3.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving",
+      "reason": "doppler"
+     }
+    },
+    {
+     "t": 140,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 145,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 150,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 155,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 160,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 165,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 170,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 175,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 180,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 185,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 190,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 195,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 200,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 205,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 210,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 215,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 220,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 225,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 230,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 235,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 240,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving"
+     }
+    }
+   ]
+  },
+  {
+   "name": "low_power_after_ten_minutes",
+   "countsSteps": true,
+   "steps": [
+    {
+     "t": 0,
+     "reading": {
+      "type": "stationary",
+      "confidence": 100,
+      "source": "android_activity_recognition"
+     }
+    },
+    {
+     "t": 5,
+     "fix": {
+      "east": 1,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 10,
+     "fix": {
+      "east": -1,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 15,
+     "fix": {
+      "east": -1,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 20,
+     "fix": {
+      "east": -1,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 25,
+     "fix": {
+      "east": -2,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 30,
+     "fix": {
+      "east": 2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 35,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 40,
+     "fix": {
+      "east": -2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 45,
+     "fix": {
+      "east": 1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 50,
+     "fix": {
+      "east": 0,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 55,
+     "fix": {
+      "east": 2,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 60,
+     "fix": {
+      "east": -1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 65,
+     "fix": {
+      "east": 2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 70,
+     "fix": {
+      "east": 1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 75,
+     "fix": {
+      "east": 1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 80,
+     "fix": {
+      "east": 1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 85,
+     "fix": {
+      "east": -2,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving"
+     }
+    },
+    {
+     "t": 90,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "still_episode"
+     }
+    },
+    {
+     "t": 600,
+     "expect": {
+      "rate": "stop"
+     }
+    },
+    {
+     "t": 689,
+     "expect": {
+      "rate": "stop"
+     }
+    },
+    {
+     "t": 690,
+     "expect": {
+      "rate": "low_power"
+     }
+    }
+   ]
+  },
+  {
+   "name": "one_moving_reading_asks_for_satellites",
+   "countsSteps": true,
+   "steps": [
+    {
+     "t": 0,
+     "reading": {
+      "type": "stationary",
+      "confidence": 100,
+      "source": "android_activity_recognition"
+     }
+    },
+    {
+     "t": 5,
+     "fix": {
+      "east": 1,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 10,
+     "fix": {
+      "east": -1,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 15,
+     "fix": {
+      "east": -1,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 20,
+     "fix": {
+      "east": -1,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 25,
+     "fix": {
+      "east": -2,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 30,
+     "fix": {
+      "east": 2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 35,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 40,
+     "fix": {
+      "east": -2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 45,
+     "fix": {
+      "east": 1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 50,
+     "fix": {
+      "east": 0,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 55,
+     "fix": {
+      "east": 2,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 60,
+     "fix": {
+      "east": -1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 65,
+     "fix": {
+      "east": 2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 70,
+     "fix": {
+      "east": 1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 75,
+     "fix": {
+      "east": 1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 80,
+     "fix": {
+      "east": 1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 85,
+     "fix": {
+      "east": -2,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving"
+     }
+    },
+    {
+     "t": 90,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "still_episode"
+     }
+    },
+    {
+     "t": 600,
+     "expect": {
+      "rate": "stop"
+     }
+    },
+    {
+     "t": 689,
+     "expect": {
+      "rate": "stop"
+     }
+    },
+    {
+     "t": 690,
+     "expect": {
+      "rate": "low_power"
+     }
+    },
+    {
+     "t": 700,
+     "reading": {
+      "type": "walking",
+      "confidence": 80,
+      "source": "android_activity_recognition"
+     },
+     "expect": {
+      "rate": "stop"
+     }
+    },
+    {
+     "t": 759,
+     "expect": {
+      "rate": "stop"
+     }
+    },
+    {
+     "t": 760,
+     "expect": {
+      "rate": "low_power"
+     }
+    },
+    {
+     "t": 800,
+     "reading": {
+      "type": "walking",
+      "confidence": 80,
+      "source": "android_activity_recognition"
+     }
+    },
+    {
+     "t": 805,
+     "reading": {
+      "type": "walking",
+      "confidence": 80,
+      "source": "android_activity_recognition"
+     },
+     "expect": {
+      "rate": "moving",
+      "reason": "moving_readings"
+     }
+    }
+   ]
+  },
+  {
+   "name": "ten_steps_ask_for_satellites",
+   "countsSteps": true,
+   "steps": [
+    {
+     "t": 0,
+     "reading": {
+      "type": "stationary",
+      "confidence": 100,
+      "source": "android_activity_recognition"
+     }
+    },
+    {
+     "t": 5,
+     "fix": {
+      "east": 1,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 10,
+     "fix": {
+      "east": -1,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 15,
+     "fix": {
+      "east": -1,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 20,
+     "fix": {
+      "east": -1,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 25,
+     "fix": {
+      "east": -2,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 30,
+     "fix": {
+      "east": 2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 35,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 40,
+     "fix": {
+      "east": -2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 45,
+     "fix": {
+      "east": 1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 50,
+     "fix": {
+      "east": 0,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 55,
+     "fix": {
+      "east": 2,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 60,
+     "fix": {
+      "east": -1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 65,
+     "fix": {
+      "east": 2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 70,
+     "fix": {
+      "east": 1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 75,
+     "fix": {
+      "east": 1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 80,
+     "fix": {
+      "east": 1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 85,
+     "fix": {
+      "east": -2,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving"
+     }
+    },
+    {
+     "t": 90,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "still_episode"
+     }
+    },
+    {
+     "t": 600,
+     "expect": {
+      "rate": "stop"
+     }
+    },
+    {
+     "t": 689,
+     "expect": {
+      "rate": "stop"
+     }
+    },
+    {
+     "t": 690,
+     "expect": {
+      "rate": "low_power"
+     }
+    },
+    {
+     "t": 700,
+     "steps": 2
+    },
+    {
+     "t": 710,
+     "steps": 8,
+     "expect": {
+      "rate": "low_power"
+     }
+    },
+    {
+     "t": 720,
+     "steps": 13,
+     "expect": {
+      "rate": "stop"
+     }
+    },
+    {
+     "t": 781,
+     "expect": {
+      "rate": "low_power"
+     }
+    }
+   ]
+  },
+  {
+   "name": "a_coarse_fix_elsewhere_asks_for_satellites",
+   "countsSteps": true,
+   "steps": [
+    {
+     "t": 0,
+     "reading": {
+      "type": "stationary",
+      "confidence": 100,
+      "source": "android_activity_recognition"
+     }
+    },
+    {
+     "t": 5,
+     "fix": {
+      "east": 1,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 10,
+     "fix": {
+      "east": -1,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 15,
+     "fix": {
+      "east": -1,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 20,
+     "fix": {
+      "east": -1,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 25,
+     "fix": {
+      "east": -2,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 30,
+     "fix": {
+      "east": 2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 35,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 40,
+     "fix": {
+      "east": -2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 45,
+     "fix": {
+      "east": 1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 50,
+     "fix": {
+      "east": 0,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 55,
+     "fix": {
+      "east": 2,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 60,
+     "fix": {
+      "east": -1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 65,
+     "fix": {
+      "east": 2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 70,
+     "fix": {
+      "east": 1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 75,
+     "fix": {
+      "east": 1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 80,
+     "fix": {
+      "east": 1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 85,
+     "fix": {
+      "east": -2,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving"
+     }
+    },
+    {
+     "t": 90,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "still_episode"
+     }
+    },
+    {
+     "t": 600,
+     "expect": {
+      "rate": "stop"
+     }
+    },
+    {
+     "t": 689,
+     "expect": {
+      "rate": "stop"
+     }
+    },
+    {
+     "t": 690,
+     "expect": {
+      "rate": "low_power"
+     }
+    },
+    {
+     "t": 760,
+     "fix": {
+      "east": 90,
+      "north": 0,
+      "accuracy": 25,
+      "speed": null,
+      "speedAccuracy": null,
+      "vertical": false
+     },
+     "expect": {
+      "rate": "stop"
+     }
+    },
+    {
+     "t": 765,
+     "fix": {
+      "east": 95,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 1.5,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving",
+      "reason": "doppler"
+     }
+    }
+   ]
+  },
+  {
+   "name": "a_coarse_fix_asks_only_when_it_cannot_be_the_place",
+   "countsSteps": true,
+   "steps": [
+    {
+     "t": 0,
+     "reading": {
+      "type": "stationary",
+      "confidence": 100,
+      "source": "android_activity_recognition"
+     }
+    },
+    {
+     "t": 5,
+     "fix": {
+      "east": 1,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 10,
+     "fix": {
+      "east": -1,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 15,
+     "fix": {
+      "east": -1,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 20,
+     "fix": {
+      "east": -1,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 25,
+     "fix": {
+      "east": -2,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 30,
+     "fix": {
+      "east": 2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 35,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 40,
+     "fix": {
+      "east": -2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 45,
+     "fix": {
+      "east": 1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 50,
+     "fix": {
+      "east": 0,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 55,
+     "fix": {
+      "east": 2,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 60,
+     "fix": {
+      "east": -1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 65,
+     "fix": {
+      "east": 2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 70,
+     "fix": {
+      "east": 1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 75,
+     "fix": {
+      "east": 1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 80,
+     "fix": {
+      "east": 1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 85,
+     "fix": {
+      "east": -2,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving"
+     }
+    },
+    {
+     "t": 90,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "still_episode"
+     }
+    },
+    {
+     "t": 600,
+     "expect": {
+      "rate": "stop"
+     }
+    },
+    {
+     "t": 689,
+     "expect": {
+      "rate": "stop"
+     }
+    },
+    {
+     "t": 690,
+     "expect": {
+      "rate": "low_power"
+     }
+    },
+    {
+     "t": 760,
+     "fix": {
+      "east": 20,
+      "north": 0,
+      "accuracy": 30,
+      "speed": null,
+      "speedAccuracy": null,
+      "vertical": false
+     },
+     "expect": {
+      "rate": "low_power"
+     }
+    },
+    {
+     "t": 825,
+     "fix": {
+      "east": 0,
+      "north": 140,
+      "accuracy": 100,
+      "speed": null,
+      "speedAccuracy": null,
+      "vertical": false
+     },
+     "expect": {
+      "rate": "low_power"
+     }
+    },
+    {
+     "t": 890,
+     "fix": {
+      "east": 0,
+      "north": 400,
+      "accuracy": 120,
+      "speed": null,
+      "speedAccuracy": null,
+      "vertical": false
+     },
+     "expect": {
+      "rate": "stop"
+     }
+    }
+   ]
+  },
+  {
+   "name": "slow_satellites_end_low_power",
+   "countsSteps": true,
+   "steps": [
+    {
+     "t": 0,
+     "reading": {
+      "type": "stationary",
+      "confidence": 100,
+      "source": "android_activity_recognition"
+     }
+    },
+    {
+     "t": 5,
+     "fix": {
+      "east": 1,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 10,
+     "fix": {
+      "east": -1,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 15,
+     "fix": {
+      "east": -1,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 20,
+     "fix": {
+      "east": -1,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 25,
+     "fix": {
+      "east": -2,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 30,
+     "fix": {
+      "east": 2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 35,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 40,
+     "fix": {
+      "east": -2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 45,
+     "fix": {
+      "east": 1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 50,
+     "fix": {
+      "east": 0,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 55,
+     "fix": {
+      "east": 2,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 60,
+     "fix": {
+      "east": -1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 65,
+     "fix": {
+      "east": 2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 70,
+     "fix": {
+      "east": 1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 75,
+     "fix": {
+      "east": 1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 80,
+     "fix": {
+      "east": 1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 85,
+     "fix": {
+      "east": -2,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving"
+     }
+    },
+    {
+     "t": 90,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "still_episode"
+     }
+    },
+    {
+     "t": 600,
+     "expect": {
+      "rate": "stop"
+     }
+    },
+    {
+     "t": 689,
+     "expect": {
+      "rate": "stop"
+     }
+    },
+    {
+     "t": 690,
+     "expect": {
+      "rate": "low_power"
+     }
+    },
+    {
+     "t": 700,
+     "reading": {
+      "type": "walking",
+      "confidence": 100,
+      "source": "android_activity_transition"
+     },
+     "expect": {
+      "rate": "moving",
+      "reason": "moving_transition"
+     }
+    },
+    {
+     "t": 712,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 717,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 722,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 727,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 732,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 737,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 742,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 747,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 752,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 757,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 762,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 767,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 772,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 777,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 782,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 787,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 792,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "returned_to_stop"
+     }
+    },
+    {
+     "t": 1391,
+     "expect": {
+      "rate": "stop"
+     }
+    },
+    {
+     "t": 1392,
+     "expect": {
+      "rate": "low_power"
+     }
+    },
+    {
+     "t": 1400,
+     "reading": {
+      "type": "walking",
+      "confidence": 100,
+      "source": "android_activity_transition"
+     },
+     "expect": {
+      "rate": "moving",
+      "reason": "moving_transition"
+     }
+    },
+    {
+     "t": 1414,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1419,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1424,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1429,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1434,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1439,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1444,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1449,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1454,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1459,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1464,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1469,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1474,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1479,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1484,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1489,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1494,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "returned_to_stop"
+     }
+    },
+    {
+     "t": 2093,
+     "expect": {
+      "rate": "stop"
+     }
+    },
+    {
+     "t": 2094,
+     "expect": {
+      "rate": "stop"
+     }
+    },
+    {
+     "t": 4000,
+     "expect": {
+      "rate": "stop"
+     }
+    }
+   ]
+  },
+  {
+   "name": "quick_satellites_keep_it",
+   "countsSteps": true,
+   "steps": [
+    {
+     "t": 0,
+     "reading": {
+      "type": "stationary",
+      "confidence": 100,
+      "source": "android_activity_recognition"
+     }
+    },
+    {
+     "t": 5,
+     "fix": {
+      "east": 1,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 10,
+     "fix": {
+      "east": -1,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 15,
+     "fix": {
+      "east": -1,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 20,
+     "fix": {
+      "east": -1,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 25,
+     "fix": {
+      "east": -2,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 30,
+     "fix": {
+      "east": 2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 35,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 40,
+     "fix": {
+      "east": -2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 45,
+     "fix": {
+      "east": 1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 50,
+     "fix": {
+      "east": 0,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 55,
+     "fix": {
+      "east": 2,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 60,
+     "fix": {
+      "east": -1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 65,
+     "fix": {
+      "east": 2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 70,
+     "fix": {
+      "east": 1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 75,
+     "fix": {
+      "east": 1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 80,
+     "fix": {
+      "east": 1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 85,
+     "fix": {
+      "east": -2,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving"
+     }
+    },
+    {
+     "t": 90,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "still_episode"
+     }
+    },
+    {
+     "t": 600,
+     "expect": {
+      "rate": "stop"
+     }
+    },
+    {
+     "t": 689,
+     "expect": {
+      "rate": "stop"
+     }
+    },
+    {
+     "t": 690,
+     "expect": {
+      "rate": "low_power"
+     }
+    },
+    {
+     "t": 700,
+     "reading": {
+      "type": "walking",
+      "confidence": 100,
+      "source": "android_activity_transition"
+     },
+     "expect": {
+      "rate": "moving",
+      "reason": "moving_transition"
+     }
+    },
+    {
+     "t": 712,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 717,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 722,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 727,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 732,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 737,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 742,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 747,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 752,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 757,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 762,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 767,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 772,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 777,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 782,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 787,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 792,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "returned_to_stop"
+     }
+    },
+    {
+     "t": 1391,
+     "expect": {
+      "rate": "stop"
+     }
+    },
+    {
+     "t": 1392,
+     "expect": {
+      "rate": "low_power"
+     }
+    },
+    {
+     "t": 1400,
+     "reading": {
+      "type": "walking",
+      "confidence": 100,
+      "source": "android_activity_transition"
+     },
+     "expect": {
+      "rate": "moving",
+      "reason": "moving_transition"
+     }
+    },
+    {
+     "t": 1403,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1408,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1413,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1418,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1423,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1428,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1433,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1438,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1443,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1448,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1453,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1458,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1463,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1468,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1473,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1478,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1483,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1488,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1493,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "returned_to_stop"
+     }
+    },
+    {
+     "t": 2092,
+     "expect": {
+      "rate": "stop"
+     }
+    },
+    {
+     "t": 2093,
+     "expect": {
+      "rate": "low_power"
+     }
+    },
+    {
+     "t": 2100,
+     "reading": {
+      "type": "walking",
+      "confidence": 100,
+      "source": "android_activity_transition"
+     },
+     "expect": {
+      "rate": "moving",
+      "reason": "moving_transition"
+     }
+    },
+    {
+     "t": 2115,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 2120,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 2125,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 2130,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 2135,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 2140,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 2145,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 2150,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 2155,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 2160,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 2165,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 2170,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 2175,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 2180,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 2185,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 2190,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "returned_to_stop"
+     }
+    },
+    {
+     "t": 2789,
+     "expect": {
+      "rate": "stop"
+     }
+    },
+    {
+     "t": 2790,
+     "expect": {
+      "rate": "low_power"
+     }
+    }
+   ]
+  },
+  {
+   "name": "a_place_without_sky_view_says_nothing_about_the_phone",
+   "countsSteps": true,
+   "steps": [
+    {
+     "t": 0,
+     "reading": {
+      "type": "stationary",
+      "confidence": 100,
+      "source": "android_activity_recognition"
+     }
+    },
+    {
+     "t": 5,
+     "fix": {
+      "east": 1,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 10,
+     "fix": {
+      "east": -1,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 15,
+     "fix": {
+      "east": -1,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 20,
+     "fix": {
+      "east": -1,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 25,
+     "fix": {
+      "east": -2,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 30,
+     "fix": {
+      "east": 2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 35,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 40,
+     "fix": {
+      "east": -2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 45,
+     "fix": {
+      "east": 1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 50,
+     "fix": {
+      "east": 0,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 55,
+     "fix": {
+      "east": 2,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 60,
+     "fix": {
+      "east": -1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 65,
+     "fix": {
+      "east": 2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 70,
+     "fix": {
+      "east": 1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 75,
+     "fix": {
+      "east": 1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 80,
+     "fix": {
+      "east": 1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 85,
+     "fix": {
+      "east": -2,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving"
+     }
+    },
+    {
+     "t": 90,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "still_episode"
+     }
+    },
+    {
+     "t": 600,
+     "expect": {
+      "rate": "stop"
+     }
+    },
+    {
+     "t": 689,
+     "expect": {
+      "rate": "stop"
+     }
+    },
+    {
+     "t": 690,
+     "expect": {
+      "rate": "low_power"
+     }
+    },
+    {
+     "t": 700,
+     "reading": {
+      "type": "walking",
+      "confidence": 100,
+      "source": "android_activity_transition"
+     },
+     "expect": {
+      "rate": "moving"
+     }
+    },
+    {
+     "t": 765,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 770,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 775,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 780,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 785,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 792,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "returned_to_stop"
+     }
+    },
+    {
+     "t": 1392,
+     "expect": {
+      "rate": "low_power"
+     }
+    },
+    {
+     "t": 1400,
+     "reading": {
+      "type": "walking",
+      "confidence": 100,
+      "source": "android_activity_transition"
+     },
+     "expect": {
+      "rate": "moving"
+     }
+    },
+    {
+     "t": 1470,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1475,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1480,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1485,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 1492,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "returned_to_stop"
+     }
+    },
+    {
+     "t": 2092,
+     "expect": {
+      "rate": "low_power"
+     }
+    }
+   ]
+  },
+  {
+   "name": "a_return_starts_the_ten_minutes_again",
+   "countsSteps": true,
+   "steps": [
+    {
+     "t": 0,
+     "reading": {
+      "type": "stationary",
+      "confidence": 100,
+      "source": "android_activity_recognition"
+     }
+    },
+    {
+     "t": 5,
+     "fix": {
+      "east": 0,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 10,
+     "fix": {
+      "east": 1,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 15,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 20,
+     "fix": {
+      "east": -2,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 25,
+     "fix": {
+      "east": 2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 30,
+     "fix": {
+      "east": 2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 35,
+     "fix": {
+      "east": -2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 40,
+     "fix": {
+      "east": 1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 45,
+     "fix": {
+      "east": -2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 50,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 55,
+     "fix": {
+      "east": 1,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 60,
+     "fix": {
+      "east": 2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 65,
+     "fix": {
+      "east": -1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 70,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 75,
+     "fix": {
+      "east": 2,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 80,
+     "fix": {
+      "east": -2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 85,
+     "fix": {
+      "east": -2,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving"
+     }
+    },
+    {
+     "t": 90,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "still_episode"
+     }
+    },
+    {
+     "t": 120,
+     "reading": {
+      "type": "walking",
+      "confidence": 100,
+      "source": "android_activity_transition"
+     },
+     "expect": {
+      "rate": "moving",
+      "reason": "moving_transition"
+     }
+    },
+    {
+     "t": 125,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 130,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 135,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 140,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 145,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 150,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 155,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 160,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 165,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 170,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 175,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 180,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 185,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 190,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 195,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 200,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 205,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 211,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "returned_to_stop"
+     }
+    },
+    {
+     "t": 805,
+     "expect": {
+      "rate": "stop"
+     }
+    },
+    {
+     "t": 811,
+     "expect": {
+      "rate": "low_power"
+     }
+    }
+   ]
+  },
+  {
+   "name": "lost_readings_end_the_stop_for_good",
+   "countsSteps": true,
+   "steps": [
+    {
+     "t": 0,
+     "reading": {
+      "type": "stationary",
+      "confidence": 100,
+      "source": "android_activity_recognition"
+     }
+    },
+    {
+     "t": 5,
+     "fix": {
+      "east": 1,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 10,
+     "fix": {
+      "east": -1,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 15,
+     "fix": {
+      "east": -1,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 20,
+     "fix": {
+      "east": -1,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 25,
+     "fix": {
+      "east": -2,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 30,
+     "fix": {
+      "east": 2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 35,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 40,
+     "fix": {
+      "east": -2,
+      "north": -1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 45,
+     "fix": {
+      "east": 1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 50,
+     "fix": {
+      "east": 0,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 55,
+     "fix": {
+      "east": 2,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 60,
+     "fix": {
+      "east": -1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 65,
+     "fix": {
+      "east": 2,
+      "north": -2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 70,
+     "fix": {
+      "east": 1,
+      "north": 2,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 75,
+     "fix": {
+      "east": 1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 80,
+     "fix": {
+      "east": 1,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 85,
+     "fix": {
+      "east": -2,
+      "north": 1,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving"
+     }
+    },
+    {
+     "t": 90,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "stop",
+      "reason": "still_episode"
+     }
+    },
+    {
+     "t": 600,
+     "expect": {
+      "rate": "stop"
+     }
+    },
+    {
+     "t": 689,
+     "expect": {
+      "rate": "stop"
+     }
+    },
+    {
+     "t": 690,
+     "expect": {
+      "rate": "low_power"
+     }
+    },
+    {
+     "t": 700,
+     "unavailable": true,
+     "expect": {
+      "rate": "moving",
+      "reason": "activity_unavailable"
+     }
+    },
+    {
+     "t": 705,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 710,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 715,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 720,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 725,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 730,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 735,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 740,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 745,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 750,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 755,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 760,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 765,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 770,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 775,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 780,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 785,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 790,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 795,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 800,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 805,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 810,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 815,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     }
+    },
+    {
+     "t": 820,
+     "fix": {
+      "east": 0,
+      "north": 0,
+      "accuracy": 4,
+      "speed": 0.0,
+      "speedAccuracy": 0.5,
+      "vertical": true
+     },
+     "expect": {
+      "rate": "moving"
+     }
+    }
+   ]
+  }
+ ]
+}

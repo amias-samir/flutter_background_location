@@ -256,6 +256,32 @@ public final class FlutterBackgroundLocationPlugin: NSObject, FlutterPlugin {
           let status = RouteDatabaseFile.prepare(path: path, includeInBackup: include)
           DispatchQueue.main.async { result(detailed ? status.map : status.path) }
         }
+      case "checkRouteDatabase":
+        guard let path = arguments["path"] as? String, !path.isEmpty else {
+          throw BackgroundLocationServiceError.invalidArguments("A database path is required.")
+        }
+        // Reads the whole file, which may be large; nothing waits for it.
+        DispatchQueue.global(qos: .utility).async {
+          let damaged = RouteDatabaseFile.findsDamage(URL(fileURLWithPath: path))
+          DispatchQueue.main.async { result(damaged) }
+        }
+      case "setAsideRouteDatabase":
+        guard let path = arguments["path"] as? String, !path.isEmpty else {
+          throw BackgroundLocationServiceError.invalidArguments("A database path is required.")
+        }
+        RouteDatabaseFile.queue.async {
+          let free = RouteDatabaseFile.setAside(path: path)
+          DispatchQueue.main.async { result(free) }
+        }
+      case "getStorageReport":
+        let folder = (arguments["exportDirectoryName"] as? String) ?? "flutter_background_location"
+        RouteDatabaseFile.queue.async {
+          let report: [String: Any] = [
+            "freeBytes": DeviceReport.freeStorage() ?? NSNull(),
+            "exportBytes": ExportFolder.size(directoryName: folder) ?? NSNull(),
+          ]
+          DispatchQueue.main.async { result(report) }
+        }
       case "applyRouteDatabaseBackup":
         guard let path = arguments["path"] as? String, !path.isEmpty else {
           throw BackgroundLocationServiceError.invalidArguments("A database path is required.")
@@ -489,6 +515,8 @@ public final class FlutterBackgroundLocationPlugin: NSObject, FlutterPlugin {
         "journaled_decision_inputs",
         "profile_stamp_at_capture",
         "fix_sampling_v2",
+        // `samplingPolicyVersion` 3: stops that need less energy.
+        "stop_sampling_v3",
         "step_counter_diagnostics",
         // `recordingDetail` with `initialize`: clean keeps no diagnostics.
         "recording_detail_mode",
@@ -496,6 +524,10 @@ public final class FlutterBackgroundLocationPlugin: NSObject, FlutterPlugin {
         "route_backup_control",
         // `prepareRouteDatabase` answers `detailed` calls with a map.
         "route_database_status",
+        // `checkRouteDatabase` and `setAsideRouteDatabase`; preparing it checks too.
+        "route_database_check",
+        // `getStorageReport`: what is free, and the size of the exports.
+        "storage_report",
         "capture_blocker",
         "journaled_fix_counts",
         "notification_permission_request",

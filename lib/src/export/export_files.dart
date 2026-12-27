@@ -5,6 +5,29 @@ import 'package:path/path.dart' as path_util;
 
 import '../domain/tracking_error.dart';
 
+/// Deletes the unfinished files that exports of a killed app left in
+/// [directory]. Internal.
+Future<void> deleteUnfinishedExports(
+  Directory directory, {
+  Duration olderThan = const Duration(hours: 24),
+}) async {
+  final threshold = DateTime.now().subtract(olderThan);
+  try {
+    await for (final entity in directory.list(followLinks: false)) {
+      if (entity is! File || !_unfinished.hasMatch(entity.path)) continue;
+      if ((await entity.lastModified()).isAfter(threshold)) continue;
+      await entity.delete();
+    }
+  } on FileSystemException {
+    // They must not prevent a new export.
+  }
+}
+
+/// `route.gpx.<UUID>.tmp`; nothing else in the folder is the package's.
+final _unfinished = RegExp(
+  r'\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$',
+);
+
 /// Moves [temporary] into its folder's place for [fileName], or for
 /// `name_1.gpx` and so on when that is taken. Internal.
 ///

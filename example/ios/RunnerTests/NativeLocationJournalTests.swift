@@ -441,6 +441,23 @@ final class JournalReliabilityTests: XCTestCase {
     XCTAssertEqual(try unreadableRows(), 7)
   }
 
+  func testNothingOfADeletedRouteStaysInTheFiles() throws {
+    for index in 0..<300 { _ = try journal.append(event(index, trackId: "erased-route")) }
+    _ = try journal.append(event(301, trackId: "other-route"))
+    func traces() throws -> [String] {
+      try FileManager.default.contentsOfDirectory(
+        at: file.deletingLastPathComponent(), includingPropertiesForKeys: nil
+      ).filter { try Data(contentsOf: $0).range(of: Data("erased-route".utf8)) != nil }
+        .map(\.lastPathComponent)
+    }
+    XCTAssertFalse(try traces().isEmpty)
+
+    XCTAssertEqual(try journal.deleteTrack(trackId: "erased-route"), 300)
+
+    XCTAssertEqual(try traces(), [])
+    XCTAssertEqual(try journal.pendingLocations().count, 1)
+  }
+
   func testUnreadableRowsGoWithTheirRouteAndAfterThirtyDays() throws {
     _ = try journal.appendAll([event(1), event(1, trackId: "other"), event(2, trackId: "other")])
     try ruin(["route-1", "other-1"])

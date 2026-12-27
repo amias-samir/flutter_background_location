@@ -76,6 +76,7 @@ final class TrackPoint {
     this.screenInteractive,
     this.batterySaverActive,
     this.motionEvidenceId,
+    this.isProducedByAccessory,
   });
 
   final String id;
@@ -112,6 +113,10 @@ final class TrackPoint {
   final bool? screenInteractive;
   final bool? batterySaverActive;
   final String? motionEvidenceId;
+
+  /// See [LocationSample.isProducedByAccessory]; null on rows stored before
+  /// route database schema 21.
+  final bool? isProducedByAccessory;
   final MotionState motionState;
   final String? provider;
   final bool isMocked;
@@ -209,6 +214,7 @@ final class TrackPoint {
         screenInteractive: screenInteractive,
         batterySaverActive: batterySaverActive,
         motionEvidenceId: motionEvidenceId,
+        isProducedByAccessory: isProducedByAccessory,
         motionState: motionState,
         provider: provider,
         isMocked: isMocked,
@@ -273,6 +279,7 @@ final class TrackPoint {
         screenInteractive: _nullableBool(row['screen_interactive']),
         batterySaverActive: _nullableBool(row['battery_saver_active']),
         motionEvidenceId: row['motion_evidence_id'] as String?,
+        isProducedByAccessory: _nullableBool(row['produced_by_accessory']),
         motionState: MotionState.values.firstWhere(
           (state) => state.name == row['motion_state'],
           orElse: () => MotionState.unknown,

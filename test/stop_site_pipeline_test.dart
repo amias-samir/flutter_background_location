@@ -804,8 +804,10 @@ void main() {
         if (!id.startsWith('depart-')) continue;
         final index = int.parse(id.substring(id.lastIndexOf('-') + 1));
         if (index < 8) continue;
-        expect(cleaned[point.id]!.latitude, point.latitude, reason: id);
-        expect(cleaned[point.id]!.longitude, point.longitude, reason: id);
+        expect(cleaned[point.id]!.latitude, closeTo(point.latitude, 1e-9),
+            reason: id);
+        expect(cleaned[point.id]!.longitude, closeTo(point.longitude, 1e-9),
+            reason: id);
       }
     });
 

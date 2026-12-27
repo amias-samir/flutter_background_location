@@ -41,6 +41,9 @@ struct RouteDatabaseStatus: Equatable {
 /// Files, where people can read and delete what is in it. So the database moves
 /// once to a folder of its own in Application Support. Any doubt keeps it where
 /// it is: a route in the wrong folder is better than a route nobody finds.
+///
+/// A database with damage is set aside and a new one starts, into which Dart
+/// copies what it can still read.
 enum RouteDatabaseFile {
   /// Moving and checking the file waits for the disk, so the plugin does it
   /// here, one call after the other.
@@ -60,6 +63,7 @@ enum RouteDatabaseFile {
     path: String,
     includeInBackup: Bool,
     baseDirectory: URL? = nil,
+    defaults: UserDefaults = .standard,
     canRead: (URL) -> Bool = canRead
   ) -> RouteDatabaseStatus {
     let usual = URL(fileURLWithPath: path)
@@ -77,12 +81,13 @@ enum RouteDatabaseFile {
     }
 
     let copy = DamagedDatabaseCopy(database: wanted)
-    let olderCopy = DamagedDatabaseCopy(database: usual)
-    copy.deleteWhenExpired()
-    olderCopy.deleteWhenExpired()
+    let usualCopy = DamagedDatabaseCopy(database: usual)
+    for old in [copy, copy.older, usualCopy, usualCopy.older] { old.deleteWhenExpired() }
     // A database SQLite cannot read would fail every open, and with it all
     // tracking, so it is set aside and a new one starts.
-    for file in present where isDamaged(file) { try? copy.setAside(from: file) }
+    for file in present where isUnreadable(file) || hasDamage(file, defaults: defaults) {
+      setAside(file, as: copy)
+    }
 
     if usual.path != wanted.path, exists(usual) {
       if exists(wanted) {
@@ -99,7 +104,8 @@ enum RouteDatabaseFile {
       // The log was written into the database before it moved.
       for suffix in logSuffixes { try? FileManager.default.removeItem(at: usual + suffix) }
     }
-    copy.adopt(olderCopy)
+    copy.adopt(usualCopy)
+    copy.older.adopt(usualCopy.older)
     try? FileManager.default.setAttributes(protection, ofItemAtPath: wanted.path)
     return finish(
       wanted, includeInBackup: includeInBackup, kept: folder == nil ? .renameFailed : nil)
@@ -176,9 +182,65 @@ enum RouteDatabaseFile {
     }
   }
 
+  /// Moves the closed, damaged database at `path` aside; true when its place is
+  /// free.
+  static func setAside(path: String) -> Bool {
+    let database = URL(fileURLWithPath: path)
+    setAside(database, as: DamagedDatabaseCopy(database: database))
+    return !exists(database)
+  }
+
+  private static func setAside(_ database: URL, as copy: DamagedDatabaseCopy) {
+    // Dart may still have routes to read from the copy before this one.
+    for previous in [DamagedDatabaseCopy(database: database), copy] where exists(previous.url) {
+      // A third one replaces the older one.
+      previous.older.delete()
+      copy.older.delete()
+      copy.older.adopt(previous)
+    }
+    try? copy.setAside(from: database)
+    // Dart opens the copy without a log.
+    if exists(copy.url) { _ = leaveLogMode(copy.url) }
+  }
+
+  /// Where it is kept when the database was last found healthy.
+  private static func checkedKey(_ database: URL) -> String {
+    "flutter_background_location_route_database_checked_at:\(database.lastPathComponent)"
+  }
+  static let checkInterval: TimeInterval = 24 * 60 * 60
+  /// Read and checked in a fraction of a second.
+  private static let maximumWaitingSize = 64 * 1_024 * 1_024
+
+  /// Looks for damage before the database is opened, unless it is so large
+  /// that the app would wait for it; `findsDamage` checks it afterwards.
+  private static func hasDamage(_ database: URL, defaults: UserDefaults) -> Bool {
+    let size = (try? database.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+    return size <= maximumWaitingSize && findsDamage(database, defaults: defaults)
+  }
+
+  /// SQLite reads the whole file for it, so once a day is enough. False as well
+  /// when it was checked within a day, or cannot be told.
+  static func findsDamage(
+    _ database: URL,
+    defaults: UserDefaults = .standard,
+    now: Date = Date()
+  ) -> Bool {
+    let checked = Date(timeIntervalSince1970: defaults.double(forKey: checkedKey(database)))
+    // A clock that was set back checks again.
+    if (0..<checkInterval).contains(now.timeIntervalSince(checked)) { return false }
+    let healthy: Bool? = query(database, "PRAGMA quick_check(1)") { code, statement in
+      if code == SQLITE_ROW, let answer = sqlite3_column_text(statement, 0) {
+        return String(cString: answer).lowercased() == "ok"
+      }
+      return [SQLITE_CORRUPT, SQLITE_NOTADB].contains(code & 0xFF) ? false : nil
+    }
+    if healthy == true { defaults.set(now.timeIntervalSince1970, forKey: checkedKey(database)) }
+    return healthy == false
+  }
+
   /// Only what SQLite itself calls damage counts: before the first unlock a
   /// healthy file cannot be opened either.
-  private static func isDamaged(_ database: URL) -> Bool {
+  private static func isUnreadable(_ database: URL) -> Bool {
     query(database, "SELECT count(*) FROM sqlite_master") { code, _ in
       [SQLITE_CORRUPT, SQLITE_NOTADB].contains(code & 0xFF)
     }
@@ -223,8 +285,10 @@ enum RouteDatabaseFile {
     let folder = database.deletingLastPathComponent()
     if folder.lastPathComponent == folderName { try mark(folder, includeInBackup: include) }
     let suffixes = [""] + logSuffixes
-    for suffix in suffixes + suffixes.map({ ".damaged" + $0 }) where exists(database + suffix) {
-      try mark(database + suffix, includeInBackup: include)
+    for copy in ["", ".damaged", ".damaged-older"] {
+      for suffix in suffixes where exists(database + copy + suffix) {
+        try mark(database + copy + suffix, includeInBackup: include)
+      }
     }
   }
 

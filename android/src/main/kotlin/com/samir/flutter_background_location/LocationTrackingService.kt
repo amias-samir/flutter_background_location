@@ -44,6 +44,8 @@ import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class LocationTrackingService : Service() {
     private lateinit var fusedLocationClient: FusedLocationProviderClient
@@ -53,9 +55,8 @@ class LocationTrackingService : Service() {
     private lateinit var motionSensorFusion: MotionSensorFusion
     private lateinit var stepCounter: StepCounter
     private lateinit var access: CaptureAccess
-    // Read by step-counter diagnostics on the worker thread.
-    @Volatile
-    private var captureWakeLock: PowerManager.WakeLock? = null
+    private lateinit var meter: CaptureMeter
+    private lateinit var processor: CaptureProcessor
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var workerHandler: Handler
@@ -99,6 +100,29 @@ class LocationTrackingService : Service() {
     private var stationaryPolicyFedPerProviderFix = false
     private var lastPolicyFixNanos = 0L
 
+    // What the provider is to be asked for and what it was last asked for, null
+    // before the first request. How old a fix may be when it is delivered
+    // follows from it.
+    private var requestedPlan: LocationRequestPlan? = null
+    private var activePlan: LocationRequestPlan? = null
+    @Volatile
+    private var allowedFixAgeMs = 0L
+
+    // The last run of the heartbeat, when the step counter is due to be looked
+    // at, and how long the phone had slept at the last delivery. A sleeping
+    // phone runs no timers; see catchUp.
+    private var lastUpkeepMs = 0L
+    private var stepCounterDueMs: Long? = null
+    private var stopAwaitedMs = Long.MIN_VALUE / 2
+    @Volatile
+    private var sleptAtDeliveryMs = 0L
+
+    // From a command until the capture it asks for runs, and the fresh fix
+    // after a stop.
+    private var commandWork: CaptureProcessor.Token? = null
+    private var probeWork: CaptureProcessor.Token? = null
+    private var retryWork: CaptureProcessor.Token? = null
+
     // Activity readings and profile switches journaled with the next fix.
     private val decisionInputs = DecisionInputJournal()
 
@@ -119,8 +143,12 @@ class LocationTrackingService : Service() {
     private val stationaryDisplacementWindow = StationaryDisplacementWindow()
     private var stillSince: Long? = null
     private var movingEvidence = 0
-    // Motion policy 2 state machine; null when motion policy 1 applies.
-    private var stationaryPolicy: StationaryPolicyV2? = null
+    // Motion policy 2 and, for new routes, sampling policy 3; null when motion
+    // policy 1 applies.
+    private var stationaryPolicy: StopSamplingPolicy? = null
+
+    // Whether the current stop is sampled without satellites.
+    private var lowPowerStop = false
     private var lastNotificationUpdateAt = 0L
     private var journalPrepareInProgress = false
     private var journalPrepareGeneration = 0
@@ -135,7 +163,7 @@ class LocationTrackingService : Service() {
     private var receiversRegistered = false
     private val readingReceiver = ActivityRecognitionReceiver()
     private val systemReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
+        override fun onReceive(context: Context, intent: Intent) = awake(ProcessorWork.READING) {
             when (intent.action) {
                 Intent.ACTION_SHUTDOWN, ACTION_QUICKBOOT_POWEROFF -> onDeviceShutdown(goAsync())
                 Intent.ACTION_BATTERY_LOW -> onBatteryLowChanged(true)
@@ -161,20 +189,10 @@ class LocationTrackingService : Service() {
         tryEnterStationaryProfile()
     }
 
-    private val heartbeat = object : Runnable {
-        override fun run() {
-            if (!captureStarted && !waitingForAccess) return
-            stateStore.markServiceHeartbeat(captureActive = captureStarted)
-            CaptureWatchdog.arm(this@LocationTrackingService)
-            if (captureStarted) {
-                requestSilentProviderAgain()
-                // Entry can come due while neither fixes nor readings arrive.
-                stationaryPolicy?.let { applyStationaryPolicy(it.evaluate(policyNowMs())) }
-                evaluateStepCounter()
-            }
-            stateStore.emitCurrentStatus()
-            scheduleHeartbeat()
-        }
+    // Every minute while the processor is awake; catchUp and the watchdog's
+    // check run it when it is overdue.
+    private val heartbeat = Runnable {
+        if (captureStarted || waitingForAccess) awake(ProcessorWork.UPKEEP) { keepUp() }
     }
 
     // Soon after an update of the app; ProviderRetryPolicy says why.
@@ -189,7 +207,7 @@ class LocationTrackingService : Service() {
     // Broadcasts tell of most changes at once; this notices the rest, such as
     // a permission given in settings.
     private val accessReview = object : Runnable {
-        override fun run() {
+        override fun run() = awake(ProcessorWork.UPKEEP) {
             reviewAccess()
             // Activity permission granted while capturing starts the count.
             startStepCounter()
@@ -200,6 +218,15 @@ class LocationTrackingService : Service() {
     private val locationCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
             if (!captureStarted) return
+            // Ends once the journal has every fix and the app was told of them.
+            val work = processor.begin(ProcessorWork.DELIVERY)
+            val open = AtomicInteger(1)
+            val recorded = AtomicBoolean(false)
+            val finishOne = {
+                if (open.decrementAndGet() == 0) {
+                    processor.end(work, if (recorded.get()) CaptureProcessor.HAND_OVER_MS else 0L)
+                }
+            }
             providerSilence.reset(SystemClock.elapsedRealtime())
             val sampler = turnSampler
             // A delivery proves the provider alive even when no fix of it is
@@ -209,10 +236,13 @@ class LocationTrackingService : Service() {
             // Batched and flushed deliveries are not guaranteed to be in
             // capture order; journal them oldest first.
             val fixes = result.locations.filter { it.hasPlace() }
+            measureDelivery(fixes)
             fixes.sortedBy { it.elapsedRealtimeNanos }.forEach { location ->
                 noteStepWatchdogFix(location)
                 if (sampler == null || sampler.accept(location.toTurnFix())) {
-                    handleLocation(location)
+                    recorded.set(true)
+                    open.incrementAndGet()
+                    handleLocation(location, onDurablyHandled = finishOne)
                 }
                 // After the fix's event is built: a switch this fix causes is
                 // journaled with the next one.
@@ -221,6 +251,10 @@ class LocationTrackingService : Service() {
                     mainHandler.post { feedStationaryPolicyOnDelivery(delivered) }
                 }
             }
+            mainHandler.post {
+                catchUp()
+                finishOne()
+            }
         }
     }
 
@@ -228,6 +262,16 @@ class LocationTrackingService : Service() {
         super.onCreate()
         DiagnosticsMode.load(this)
         access = CaptureAccess(this)
+        val measured = getSharedPreferences(CaptureMeter.PREFERENCES_NAME, MODE_PRIVATE)
+        meter = CaptureMeter(measured)
+        processor = CaptureProcessor(
+            lock = CaptureWakeLock(this),
+            preferences = measured,
+            clock = SystemClock::elapsedRealtime,
+            wallClock = System::currentTimeMillis,
+            onUncovered = { meter.uncoveredWork(System.currentTimeMillis()) },
+        )
+        AppVisibility.watch(this)
         workerThread = HandlerThread("fbl-location-service").apply { start() }
         workerHandler = Handler(workerThread.looper)
         motionSensorFusion = MotionSensorFusion(this, workerHandler) { evidence ->
@@ -254,7 +298,20 @@ class LocationTrackingService : Service() {
                 stateStore.emitCurrentStatus()
             }
         }
-        stepCounter = StepCounter(this, workerHandler, mainHandler, ::stepCounterEnvironment)
+        stepCounter = StepCounter(
+            this,
+            workerHandler,
+            mainHandler,
+            ::stepCounterEnvironment,
+            onSteps = { generation, steps ->
+                val work = processor.begin(ProcessorWork.READING)
+                mainHandler.post {
+                    onSteps(generation, steps)
+                    catchUp()
+                    processor.end(work)
+                }
+            },
+        )
         fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
         activityRecognitionClient = ActivityRecognition.getClient(this)
         isServiceAliveNow = true
@@ -266,6 +323,15 @@ class LocationTrackingService : Service() {
         // A sticky restart has no intent. Like a boot restore it runs in the
         // background, where Android may refuse a location foreground service.
         val action = intent?.action
+        val before = commandWork
+        commandWork = processor.begin(
+            if (action == ACTION_PAUSE || action == ACTION_STOP) {
+                ProcessorWork.STOP
+            } else {
+                ProcessorWork.START
+            },
+        )
+        processor.end(before)
         try {
             // Read first, so that the notification has the route's own channel
             // and texts. A failure is reported once Android has its promotion.
@@ -306,6 +372,8 @@ class LocationTrackingService : Service() {
             )
         }
 
+        // A capture that is being prepared goes on after this.
+        if (!journalPrepareInProgress && pendingStop == null) endCommandWork()
         return if (shouldRemainStarted()) {
             START_STICKY
         } else {
@@ -378,7 +446,7 @@ class LocationTrackingService : Service() {
         motionSensorFusion.stop()
         stepCounter.stop()
         unregisterReceivers()
-        releaseCaptureWakeLock()
+        processor.close()
         TrackingEventBus.clearMotionEvidence()
         runCatching { removeForegroundNotification() }
         if (::stateStore.isInitialized) {
@@ -557,6 +625,10 @@ class LocationTrackingService : Service() {
         }
         val token = ++pendingStopToken
         pendingStop = PendingStop(kind, stop)
+        // The end of the capture ends the work of everything else.
+        val before = commandWork
+        commandWork = processor.begin(ProcessorWork.STOP)
+        processor.end(before)
         if (kind == STOP_KIND_FAILURE) {
             stopAfterFinalSteps(token)
         } else {
@@ -576,6 +648,7 @@ class LocationTrackingService : Service() {
             persistStepFinal(snapshot)
             if (snapshot == null) runCatching { stateStore.endUnflushedSteps() }
             waiting.stop()
+            endCommandWork(CaptureProcessor.HAND_OVER_MS)
         }
     }
 
@@ -682,7 +755,10 @@ class LocationTrackingService : Service() {
         if (!captureStarted) return false
         if (!stateStore.trackingEnabled || stateStore.isPaused) return false
         if (!stateStore.acceptsActivityRecognitionEvent(trackId, generation)) return true
-        handleActivity(activityType, confidence, timestamp, probabilitiesJson, source, episodeStartedAt)
+        awake(ProcessorWork.READING) {
+            handleActivity(activityType, confidence, timestamp, probabilitiesJson, source, episodeStartedAt)
+            catchUp()
+        }
         return true
     }
 
@@ -707,6 +783,7 @@ class LocationTrackingService : Service() {
             requestActivityUpdates()
             motionSensorFusion.start(configuration)
             startStepCounter()
+            processor.beginCapture(coversRecordingBecause(), appUpdatedAtMs())
             requestLocationUpdates(currentProfile)
         }
         stateStore.emitCurrentStatus()
@@ -717,6 +794,8 @@ class LocationTrackingService : Service() {
         if (captureStarted || journalPrepareInProgress || isKeptFromRecording()) return
 
         journalPrepareInProgress = true
+        // Access that came back starts it without a command.
+        if (commandWork == null) commandWork = processor.begin(ProcessorWork.START)
         val prepareGeneration = ++journalPrepareGeneration
         val accepted = PendingLocationCoordinator.diagnose(
             this,
@@ -741,6 +820,7 @@ class LocationTrackingService : Service() {
                     return@post
                 }
                 startCaptureAfterJournalReady()
+                endCommandWork(CaptureProcessor.HAND_OVER_MS)
             }
         }
         if (!accepted) {
@@ -777,11 +857,14 @@ class LocationTrackingService : Service() {
 
         waitingForAccess = false
         captureStarted = true
-        providerRetryAttempt = 0
+        endRetries()
         isCaptureAliveNow = true
         lastFixStatusEmittedAt = Long.MIN_VALUE / 2
-        acquireCaptureWakeLock()
+        processor.beginCapture(coversRecordingBecause(), appUpdatedAtMs())
+        lastUpkeepMs = SystemClock.elapsedRealtime()
+        sleptAtDeliveryMs = sleptSinceBootMs()
         currentProfile = TrackingStateStore.PROFILE_MOVING
+        noteCost()
         stillSince = null
         movingEvidence = 0
         latestActivity = null
@@ -790,6 +873,7 @@ class LocationTrackingService : Service() {
         stationaryReferenceLocation = null
         stationaryDisplacementWindow.reset()
         stationaryPolicy = newStationaryPolicy()
+        lowPowerStop = false
 
         // This commit precedes every provider subscription. Request/profile
         // replacements below deliberately keep the same durable generation.
@@ -817,12 +901,15 @@ class LocationTrackingService : Service() {
         // A refused request can end the capture at once.
         if (!captureStarted) return
         ProviderRetryPolicy.repeatsAfterUpdateMs(System.currentTimeMillis(), appUpdatedAtMs())
-            .forEach { mainHandler.postDelayed(repeatedRequests, it) }
+            .forEach {
+                processor.hold(ProcessorWork.RETRY, it + ProcessorWork.READING.limitMs)
+                mainHandler.postDelayed(repeatedRequests, it)
+            }
         requestStationaryExitProbe()
         stateStore.markServiceHeartbeat(captureActive = true)
         scheduleHeartbeat()
         scheduleAccessReview()
-        CaptureWatchdog.arm(this)
+        armWatchdog()
         RecordingAlert.clearStopped(this)
         stateStore.markState(TrackingStateStore.STATE_TRACKING, currentProfile)
         stateStore.emitCurrentStatus()
@@ -920,7 +1007,10 @@ class LocationTrackingService : Service() {
             pendingStop = null
             pendingStopToken += 1
         }
-        if (wasCapturing) persistUnflushedStepFinal()
+        if (wasCapturing) {
+            processor.needs()
+            persistUnflushedStepFinal()
+        }
         journalPrepareGeneration += 1
         journalPrepareInProgress = false
         captureStarted = false
@@ -942,9 +1032,14 @@ class LocationTrackingService : Service() {
         decisionInputs.reset(TrackingStateStore.PROFILE_MOVING)
         lastPolicyFixNanos = 0L
         unregisterReceivers()
-        releaseCaptureWakeLock()
+        processor.endCapture()
+        requestedPlan = null
+        activePlan = null
+        stepCounterDueMs = null
         TrackingEventBus.clearMotionEvidence()
         currentProfile = TrackingStateStore.PROFILE_IDLE
+        noteCost()
+        meter.save(SystemClock.elapsedRealtime(), System.currentTimeMillis())
         stillSince = null
         movingEvidence = 0
         latestActivity = null
@@ -972,47 +1067,176 @@ class LocationTrackingService : Service() {
             ?: "journal diagnostic failed"
 
     /**
-     * Keeps the service worker and sensor callbacks runnable while the screen
-     * is locked. This lock exists only for an active capture session; all
-     * waiting, paused, completed, failed, and destroyed paths release it.
+     * Why the processor has to stay awake for the whole recording; null when
+     * [CaptureProcessor] may let the phone sleep. Routes keep the rules they
+     * were started with.
      */
-    private fun acquireCaptureWakeLock() {
-        val existing = captureWakeLock
-        if (existing?.isHeld == true) return
-        val powerManager = getSystemService(POWER_SERVICE) as PowerManager
-        captureWakeLock = powerManager.newWakeLock(
-            PowerManager.PARTIAL_WAKE_LOCK,
-            "$packageName:flutter_background_location:active_capture",
-        ).apply {
-            setReferenceCounted(false)
-            acquire()
+    private fun coversRecordingBecause(): String? = when {
+        configuration.samplingPolicyVersion < StopSamplingPolicy.SAMPLING_POLICY_VERSION ||
+            !configuration.usesStationaryPolicyV2 && configuration.captureIntent == "adaptive" ->
+            CaptureProcessor.BECAUSE_OLDER_ROUTE
+        configuration.usesMotionSensors -> CaptureProcessor.BECAUSE_SENSOR_FUSION
+        else -> null
+    }
+
+    private inline fun awake(work: ProcessorWork, action: () -> Unit) {
+        val token = processor.begin(work)
+        try {
+            action()
+        } finally {
+            processor.end(token)
         }
     }
 
-    private fun releaseCaptureWakeLock() {
-        val wakeLock = captureWakeLock ?: return
-        if (wakeLock.isHeld) runCatching { wakeLock.release() }
-        captureWakeLock = null
+    private fun endCommandWork(afterMs: Long = 0L) {
+        processor.end(commandWork, afterMs)
+        commandWork = null
+    }
+
+    private fun keepUp() {
+        lastUpkeepMs = SystemClock.elapsedRealtime()
+        stateStore.markServiceHeartbeat(captureActive = captureStarted)
+        noteCost()
+        meter.save(SystemClock.elapsedRealtime(), System.currentTimeMillis())
+        armWatchdog()
+        if (captureStarted) {
+            requestSilentProviderAgain()
+            // Entry can come due while neither fixes nor readings arrive.
+            stationaryPolicy?.let { applyStationaryPolicy(it.evaluate(policyNowMs())) }
+            evaluateStepCounter()
+        }
+        stateStore.emitCurrentStatus()
+        scheduleHeartbeat()
+    }
+
+    /**
+     * Runs what came due while the phone slept: its timers count only the time
+     * it is awake. Called whenever something woke it.
+     */
+    private fun catchUp() {
+        if (!captureStarted) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastUpkeepMs >= SERVICE_HEARTBEAT_INTERVAL_MS) heartbeat.run()
+        if (stepCounterDueMs?.let { now >= it } == true) evaluateStepCounter()
+        reviewRequest()
+    }
+
+    /** The watchdog's check found the service alive, [lateMs] after its time. */
+    private fun onCheck(lateMs: Long?) {
+        // Time for the app, too, to look after what came due for it.
+        processor.hold(ProcessorWork.ALARM)
+        if (lateMs != null) {
+            meter.alarm(lateMs, System.currentTimeMillis())
+            processor.alarm(lateMs)
+        }
+        heartbeat.run()
+        reviewAccess()
+    }
+
+    private fun armWatchdog() {
+        val silenceMatters = captureStarted && processor.coversRecording == null &&
+            currentProfile == TrackingStateStore.PROFILE_MOVING
+        CaptureWatchdog.arm(
+            this,
+            if (silenceMatters) CaptureWatchdog.MOVING_INTERVAL_MS else CaptureWatchdog.INTERVAL_MS,
+        )
+    }
+
+    private fun sleptSinceBootMs(): Long = SystemClock.elapsedRealtime() - SystemClock.uptimeMillis()
+
+    /** Tells the [meter] what recording costs from now on. */
+    private fun noteCost() {
+        val wallMs = System.currentTimeMillis()
+        meter.processor(processor.takeHeldMs(), sleptSinceBootMs(), wallMs)
+        meter.note(
+            recording = captureStarted,
+            stopProfile = currentProfile == TrackingStateStore.PROFILE_STATIONARY,
+            lowPower = lowPowerStop,
+            nowMs = SystemClock.elapsedRealtime(),
+            wallMs = wallMs,
+        )
+    }
+
+    private fun measureDelivery(fixes: List<Location>) {
+        sleptAtDeliveryMs = sleptSinceBootMs()
+        val oldest = fixes.minOfOrNull { it.elapsedRealtimeNanos }?.takeIf { it > 0L } ?: return
+        val ageMs = (SystemClock.elapsedRealtimeNanos() - oldest) / 1_000_000L
+        val allowedMs = allowedFixAgeMs
+        meter.delivered(ageMs, allowedMs, System.currentTimeMillis())
+        processor.delivered(ageMs, allowedMs)
     }
 
     private fun requestSilentProviderAgain() {
-        val interval = if (currentProfile == TrackingStateStore.PROFILE_STATIONARY) {
-            configuration.stationaryIntervalMs
-        } else {
-            configuration.movingIntervalMs
+        val interval = when {
+            currentProfile != TrackingStateStore.PROFILE_STATIONARY -> configuration.movingIntervalMs
+            lowPowerStop -> StopSamplingPolicy.LOW_POWER_INTERVAL_MS
+            else -> configuration.stationaryIntervalMs
         }
         if (providerSilence.shouldRequestAgain(SystemClock.elapsedRealtime(), interval)) {
+            if (currentProfile == TrackingStateStore.PROFILE_MOVING) {
+                processor.asksSilentProvider(sleptSinceBootMs() - sleptAtDeliveryMs)
+            }
             requestLocationUpdates(currentProfile)
         }
     }
 
+    /** The user sees the app again: it wants the newest fixes at once. */
+    private fun onShown() = awake(ProcessorWork.READING) { reviewRequest() }
+
+    private fun currentPlan(profile: String): LocationRequestPlan = LocationRequestPlan.forProfile(
+        profile,
+        configuration,
+        batteryLow,
+        lowPowerStop,
+        unwatched = !AppVisibility.isVisible() &&
+            stationaryPolicy?.toleratesBatches(policyNowMs()) != false,
+    )
+
+    /** Asks again when the fixes may now arrive in batches, or no longer may. */
+    private fun reviewRequest() {
+        if (!captureStarted || pendingStop != null || providerRetryAttempt > 0) return
+        if (requestedPlan != currentPlan(currentProfile)) requestLocationUpdates(currentProfile)
+    }
+
+    /**
+     * Asks for the fixes [profile] needs. Another request replaces the one
+     * before, and Play services then drop the fixes they still hold back for
+     * it, up to 30 seconds of path. So those are fetched first.
+     */
     private fun requestLocationUpdates(profile: String) {
         if (!captureStarted) return
+        processor.needs()
         val generation = ++requestGeneration
         // The request, and the sampler choosing which stream fixes to record,
         // follow the configuration's sampling policy (LocationRequestPlan).
-        val plan = LocationRequestPlan.forProfile(profile, configuration, batteryLow)
-        turnSampler = plan.sampler?.create()
+        val plan = currentPlan(profile)
+        requestedPlan = plan
+        val work = processor.begin(ProcessorWork.REQUEST)
+        val replace = {
+            if (captureStarted && generation == requestGeneration) {
+                sendRequest(plan, generation, work)
+            } else {
+                processor.end(work)
+            }
+        }
+        if (activePlan == null) replace() else deliverHeldBackFixes(REQUEST_FLUSH_WAIT_MS, replace)
+    }
+
+    private fun sendRequest(
+        plan: LocationRequestPlan,
+        generation: Int,
+        work: CaptureProcessor.Token,
+    ) {
+        val before = activePlan
+        activePlan = plan
+        // Another request for the same stream goes on where it was.
+        if (turnSampler == null || plan.sampler != before?.sampler) {
+            turnSampler = plan.sampler?.create()
+        }
+        // A slow answer can still bring fixes of the request before.
+        allowedFixAgeMs = CaptureMeter.allowedAgeMs(
+            maxOf(plan.maxUpdateDelayMs, before?.maxUpdateDelayMs ?: 0L),
+        )
         stationaryPolicyFedPerProviderFix = configuration.usesSamplingPolicyV2
         val request = LocationRequest.Builder(plan.priority, plan.providerIntervalMs)
             .setMinUpdateIntervalMillis(plan.minUpdateIntervalMs)
@@ -1032,13 +1256,14 @@ class LocationTrackingService : Service() {
                 locationCallback,
                 workerThread.looper,
             ).addOnSuccessListener {
-                if (generation == requestGeneration) providerRetryAttempt = 0
+                if (generation == requestGeneration) endRetries()
             }.addOnFailureListener { error ->
                 if (captureStarted && generation == requestGeneration) {
                     handleLocationRequestFailure(error, generation)
                 }
-            }
+            }.addOnCompleteListener { processor.end(work) }
         } catch (error: SecurityException) {
+            processor.end(work)
             if (waitsInstead()) return
             failCapture(DiagnosticsMode.detail("Location permission was revoked.", error))
         }
@@ -1066,8 +1291,10 @@ class LocationTrackingService : Service() {
         }
         val attempt = ++providerRetryAttempt
         val delay = ProviderRetryPolicy.delayMs(attempt)
+        // Without a request nothing would wake the phone again.
+        if (retryWork == null) retryWork = processor.begin(ProcessorWork.RETRY)
         if (delay == null) {
-            providerRetryAttempt = 0
+            endRetries()
             interruptCapture(
                 DiagnosticsMode.detail("Location updates stayed unavailable after retrying.", error),
             )
@@ -1078,6 +1305,12 @@ class LocationTrackingService : Service() {
                 requestLocationUpdates(currentProfile)
             }
         }, delay)
+    }
+
+    private fun endRetries() {
+        providerRetryAttempt = 0
+        processor.end(retryWork)
+        retryWork = null
     }
 
     private fun isPlayServicesMissing(): Boolean = runCatching {
@@ -1226,6 +1459,7 @@ class LocationTrackingService : Service() {
         onDurablyHandled: (() -> Unit)? = null,
     ) {
         val recording = recording ?: return
+        processor.needs()
         // A fix recorded outside the stream is the turn reference too.
         if (captureOrigin != CAPTURE_ORIGIN_PROVIDER_STREAM) {
             turnSampler?.record(location.toTurnFix())
@@ -1395,6 +1629,7 @@ class LocationTrackingService : Service() {
         event: Map<String, Any?>,
     ) {
         if (!captureStarted || recording?.trackId != trackId) return
+        processor.needs()
         TrackingEventBus.emitLocation(event)
         // Dart publishes its own status after each commit, so the native
         // status (binder calls plus a channel message) is a liveness tick
@@ -1521,6 +1756,7 @@ class LocationTrackingService : Service() {
             val confidentStill =
                 type == "stationary" && confidence >= configuration.stationaryConfidenceThreshold
             if (confidentStill) {
+                awaitStop()
                 motionSensorFusion.requestAmbiguityProbe(stationaryCandidate = true)
             } else if (type !in MOVING_ACTIVITY_TYPES) {
                 motionSensorFusion.requestAmbiguityProbe()
@@ -1600,6 +1836,18 @@ class LocationTrackingService : Service() {
         }
     }
 
+    /**
+     * A phone that lies still reports nothing more. Where fixes need a distance
+     * too, only the heartbeat notices that the stop began.
+     */
+    private fun awaitStop() {
+        if (currentProfile != TrackingStateStore.PROFILE_MOVING || requestedPlan?.sampler != null) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - stopAwaitedMs < STOP_AWAITED_AGAIN_MS) return
+        stopAwaitedMs = now
+        processor.hold(ProcessorWork.STOP_ENTRY)
+    }
+
     private fun parseActivityProbabilities(value: String?): Map<String, Int> {
         if (value.isNullOrBlank()) return emptyMap()
         return runCatching {
@@ -1612,14 +1860,17 @@ class LocationTrackingService : Service() {
         }.getOrDefault(emptyMap())
     }
 
-    private fun newStationaryPolicy(): StationaryPolicyV2? =
+    private fun newStationaryPolicy(): StopSamplingPolicy? =
         if (configuration.usesStationaryPolicyV2) {
-            StationaryPolicyV2(
-                stationaryConfidenceThreshold = configuration.stationaryConfidenceThreshold,
-                movingConfidenceThreshold = configuration.movingConfidenceThreshold,
-                movingConfirmationCount = configuration.movingConfirmationCount,
-                confirmationMs = configuration.stationaryTimeoutMs,
-                maximumAcceptedAccuracyMeters = configuration.maximumAcceptedAccuracyMeters,
+            StopSamplingPolicy(
+                StationaryPolicyV2(
+                    stationaryConfidenceThreshold = configuration.stationaryConfidenceThreshold,
+                    movingConfidenceThreshold = configuration.movingConfidenceThreshold,
+                    movingConfirmationCount = configuration.movingConfirmationCount,
+                    confirmationMs = configuration.stationaryTimeoutMs,
+                    maximumAcceptedAccuracyMeters = configuration.maximumAcceptedAccuracyMeters,
+                ),
+                adaptsStops = configuration.usesSamplingPolicyV3,
             )
         } else {
             null
@@ -1631,12 +1882,13 @@ class LocationTrackingService : Service() {
      */
     private fun replaceStationaryPolicy() {
         stationaryPolicy = newStationaryPolicy()
+        lowPowerStop = false
         if (currentProfile == TrackingStateStore.PROFILE_STATIONARY) {
             switchProfile(TrackingStateStore.PROFILE_MOVING, PROFILE_REASON_CONFIGURATION_UPDATE)
         }
     }
 
-    private fun handleStationaryPolicyFix(policy: StationaryPolicyV2, location: Location) {
+    private fun handleStationaryPolicyFix(policy: StopSamplingPolicy, location: Location) {
         val mocked = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             location.isMock
         } else {
@@ -1653,6 +1905,7 @@ class LocationTrackingService : Service() {
             lastLocation = Location(location)
             lastLocationObservedAt = System.currentTimeMillis()
         }
+        policy.countsSteps = stepCounter.isCounting(recording?.session?.generationId)
         applyStationaryPolicy(
             policy.onFix(
                 StationaryPolicyV2.Fix(
@@ -1671,18 +1924,32 @@ class LocationTrackingService : Service() {
                     // their spacing and GPS-versus-device clock skew is moot.
                     observedAtMs = policyTimeOf(location),
                 ),
+                policyNowMs(),
             ),
         )
+        policy.takeSatelliteWake()?.let { meter.satellitesWoke(it, System.currentTimeMillis()) }
     }
 
-    private fun applyStationaryPolicy(profile: StationaryPolicyV2.Profile) {
-        val target = if (profile == StationaryPolicyV2.Profile.STATIONARY) {
+    private fun onSteps(generationId: String, steps: Long) {
+        if (!captureStarted || recording?.session?.generationId != generationId) return
+        stationaryPolicy?.let { applyStationaryPolicy(it.onSteps(steps, policyNowMs())) }
+    }
+
+    private fun applyStationaryPolicy(rate: StopSamplingPolicy.Rate) {
+        if (!captureStarted || isEnding(STOP_KIND_PAUSE)) return
+        val target = if (rate.isStop) {
             TrackingStateStore.PROFILE_STATIONARY
         } else {
             TrackingStateStore.PROFILE_MOVING
         }
-        if (captureStarted && target != currentProfile) {
+        val lowPower = rate == StopSamplingPolicy.Rate.LOW_POWER
+        val changesPower = lowPower != lowPowerStop
+        lowPowerStop = lowPower
+        if (target != currentProfile) {
             switchProfile(target, stationaryPolicy?.lastTransitionReason)
+        } else if (changesPower) {
+            noteCost()
+            requestLocationUpdates(currentProfile)
         }
     }
 
@@ -1691,8 +1958,10 @@ class LocationTrackingService : Service() {
         // A route being paused or stopped stays so on disk; another profile
         // would call it recording again.
         if (isEnding(STOP_KIND_PAUSE)) return
+        processor.needs()
         val previousProfile = currentProfile
         currentProfile = profile
+        noteCost()
         val exitedStationary = previousProfile == TrackingStateStore.PROFILE_STATIONARY &&
             profile == TrackingStateStore.PROFILE_MOVING
         // Journaled with the next fix; fixes captured before now keep the
@@ -1729,11 +1998,16 @@ class LocationTrackingService : Service() {
         requestLocationUpdates(profile)
         if (exitedStationary) requestStationaryExitProbe()
         updateNotification(force = true)
+        // The app hears of it and may upload what waits before a stop.
+        processor.hold(ProcessorWork.READING, CaptureProcessor.HAND_OVER_MS)
     }
 
     private fun requestStationaryExitProbe() {
         if (!captureStarted || !access.hasForegroundLocation) return
         val token = stationaryExitProbeCoordinator.begin()
+        val before = probeWork
+        probeWork = processor.begin(ProcessorWork.PROBE)
+        processor.end(before)
         stateStore.markStationaryExitProbeRequested()
         stateStore.emitCurrentStatus()
         // Some step counters went silent after this AP-waking request.
@@ -1886,6 +2160,7 @@ class LocationTrackingService : Service() {
             stationaryExitProbeTimeout = null
             stateStore.markStationaryExitProbeCompleted("timed_out")
             stateStore.emitCurrentStatus()
+            processor.end(probeWork)
         }
         stationaryExitProbeTimeout?.let(mainHandler::removeCallbacks)
         stationaryExitProbeTimeout = timeout
@@ -1903,12 +2178,14 @@ class LocationTrackingService : Service() {
             ).addOnSuccessListener { location ->
                 if (location == null || !location.hasPlace()) {
                     completeStationaryExitProbe(token, "no_fix")
-                } else {
-                    noteStepWatchdogFix(location)
-                    handleLocation(location, CAPTURE_ORIGIN_EXIT_PROBE) {
-                        completeStationaryExitProbe(token, "succeeded")
+                } else if (captureStarted) {
+                    awake(ProcessorWork.READING) {
+                        noteStepWatchdogFix(location)
+                        handleLocation(location, CAPTURE_ORIGIN_EXIT_PROBE) {
+                            completeStationaryExitProbe(token, "succeeded")
+                        }
+                        if (stationaryPolicyFedPerProviderFix) feedStationaryPolicyOnDelivery(location)
                     }
-                    if (stationaryPolicyFedPerProviderFix) feedStationaryPolicyOnDelivery(location)
                 }
             }.addOnFailureListener { error ->
                 stateStore.markLocationRequestFailure(
@@ -1933,6 +2210,7 @@ class LocationTrackingService : Service() {
         stationaryExitProbeCancellation = null
         stateStore.markStationaryExitProbeCompleted(outcome)
         stateStore.emitCurrentStatus()
+        processor.end(probeWork, CaptureProcessor.HAND_OVER_MS)
     }
 
     /**
@@ -2260,8 +2538,12 @@ class LocationTrackingService : Service() {
      * a process death leaves them behind.
      */
     private fun evaluateStepCounter() {
+        stepCounterDueMs = null
         val recording = recording ?: return
+        if (!stepCounter.isCounting(recording.session.generationId)) return
+        val work = processor.begin(ProcessorWork.UPKEEP)
         stepCounter.evaluate(flushFirst = FLUSH_STEPS_ON_HEARTBEAT) { snapshot ->
+            processor.end(work)
             if (this.recording === recording &&
                 snapshot.generationId == recording.session.generationId &&
                 snapshot.generationId != stepFinalPersistedFor
@@ -2273,6 +2555,7 @@ class LocationTrackingService : Service() {
 
     /** Checks the step counter again 60 s after a stationary exit or exit probe. */
     private fun scheduleStepCounterEvaluation() {
+        stepCounterDueMs = SystemClock.elapsedRealtime() + STEP_COUNTER_EVALUATION_DELAY_MS
         mainHandler.removeCallbacks(stepCounterEvaluation)
         mainHandler.postDelayed(stepCounterEvaluation, STEP_COUNTER_EVALUATION_DELAY_MS)
     }
@@ -2281,7 +2564,7 @@ class LocationTrackingService : Service() {
     private fun stepCounterEnvironment(): StepCounterEnvironment {
         val power = getSystemService(POWER_SERVICE) as PowerManager
         return StepCounterEnvironment(
-            wakeLockHeld = captureWakeLock?.isHeld == true,
+            wakeLockHeld = processor.isHeld,
             screenOn = power.isInteractive,
             deviceIdle = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 power.isDeviceIdleMode
@@ -2426,11 +2709,13 @@ class LocationTrackingService : Service() {
         private const val STATIONARY_EXIT_PROBE_TIMEOUT_MS = 15_000L
         private const val STATIONARY_EXIT_FLUSH_WAIT_MS = 2_000L
         private const val SHUTDOWN_FLUSH_WAIT_MS = 4_000L
+        private const val REQUEST_FLUSH_WAIT_MS = 2_000L
 
         // With the final steps, below the 5 s the app waits for a stop.
         private const val HELD_BACK_FIXES_WAIT_MS = 3_000L
         private const val FIX_STATUS_LIVENESS_INTERVAL_MS = 10_000L
         private const val STEP_COUNTER_EVALUATION_DELAY_MS = 60_000L
+        private const val STOP_AWAITED_AGAIN_MS = 5L * 60_000L
 
         // Kill switch for the heartbeat's step-counter flush (a liveness probe).
         private const val FLUSH_STEPS_ON_HEARTBEAT = true
@@ -2479,6 +2764,28 @@ class LocationTrackingService : Service() {
         internal fun flushStepCount(then: () -> Unit) {
             val counter = liveService?.takeIf { it.captureStarted }?.stepCounter
             if (counter == null) then() else counter.flush(then)
+        }
+
+        /** The user sees the app again. */
+        internal fun onAppShown() {
+            liveService?.takeIf { it.captureStarted }?.onShown()
+        }
+
+        /** The [CaptureWatchdog]'s check, [lateMs] after its time, for the running service. */
+        internal fun onCheck(lateMs: Long?) {
+            liveService?.onCheck(lateMs)
+        }
+
+        /**
+         * Keeps the phone awake for one batch the app uploads while a route
+         * records; the answer goes to [endUpload]. Null when nothing records:
+         * the app is on its own then, as before.
+         */
+        internal fun beginUpload(): CaptureProcessor.Token? =
+            liveService?.takeIf { it.captureStarted }?.processor?.begin(ProcessorWork.UPLOAD)
+
+        internal fun endUpload(work: CaptureProcessor.Token) {
+            liveService?.processor?.end(work)
         }
 
         /** What the phone allows may have changed, as after a permission dialog. */

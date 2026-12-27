@@ -23,6 +23,7 @@ import '../domain/permission_state.dart';
 import '../domain/persisted_tracking_config.dart';
 import '../domain/route_geometry.dart';
 import '../domain/route_recording_detail.dart';
+import '../domain/route_storage.dart';
 import '../domain/step_coverage.dart';
 import '../domain/stop_site.dart';
 import '../domain/track.dart';
@@ -45,10 +46,12 @@ import '../domain/tracking_quality.dart';
 import '../domain/tracking_session_snapshot.dart';
 import '../domain/tracking_settings.dart';
 import '../domain/tracking_start.dart';
+import '../export/running_exports.dart';
 import '../export/share_folder.dart';
 import '../export/track_export_service.dart';
 import 'route_detail_service.dart';
 import 'route_map_service.dart';
+import 'route_storage_service.dart';
 import 'route_upkeep.dart';
 import '../domain/route_map.dart';
 import '../storage/route_map_repository.dart';
@@ -59,6 +62,7 @@ import '../platform/tracker_adapter.dart';
 import 'point_ingest.dart';
 import '../storage/late_fix_repository.dart';
 import '../storage/redacted_error.dart';
+import '../storage/route_storage_repository.dart';
 import '../storage/sqlite_track_repository.dart';
 import '../storage/summary_upkeep_repository.dart';
 import '../storage/track_repository.dart';
@@ -73,8 +77,9 @@ import 'native_calls.dart';
 import 'route_decision_engine.dart';
 import 'derived_geometry_service.dart';
 import 'route_geometry_assembler.dart';
+import 'sleep_proof_timers.dart';
 import 'tracking_privacy_service.dart';
-import 'upload_threshold.dart';
+import 'upload_cadence.dart';
 
 /// Low-level route tracking contract implemented by [TrackingClient].
 ///
@@ -491,11 +496,12 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
   Future<void> _pointTail = Future<void>.value();
   Future<void> _commandTail = Future<void>.value();
   Future<void>? _initializing;
+  late final SleepProofTimers _timers = SleepProofTimers(_clock);
   Timer? _batchUploadTimer;
   Timer? _uploadRecoveryTimer;
   Timer? _firstFixTimer;
   Timer? _healthWatchdogTimer;
-  String? _batchUploadTrackId;
+  UploadCadence? _uploadCadence;
   bool _initialized = false;
   bool _disposed = false;
   int _readinessRevision = 0;
@@ -842,12 +848,79 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     if (_disposed) return;
     _startUploadRecoveryLoop();
     unawaited(_triggerAllUploads());
+    unawaited(_quietly(_replaceDamagedDatabase));
+  }
+
+  /// Longest check of a large route database. Nothing waits for it.
+  static const _databaseCheckLimit = Duration(minutes: 5);
+
+  /// Looks for damage in a route database too large to be checked before it
+  /// opens. On Android the first read of a damaged page would delete the
+  /// whole file, so what is readable moves to a new one right away; fixes
+  /// wait in the phone's journal meanwhile.
+  Future<void> _replaceDamagedDatabase() async {
+    final tracker = _tracker as Object;
+    final store = _store;
+    if (!_ownsRepository ||
+        store is! SqliteTrackRepository ||
+        tracker is! RouteDatabaseCheckAdapter ||
+        !await tracker
+            .isRouteDatabaseDamaged(store.path)
+            .timeout(_databaseCheckLimit)) {
+      return;
+    }
+    await _serialize(() async {
+      final replaced = _pointTail.then((_) async {
+        _decisionEngine = null;
+        _policyEpoch = null;
+        await store.replaceDamagedDatabase(
+          () => tellPhone(() => tracker.setAsideRouteDatabase(store.path)),
+        );
+      });
+      _pointTail = replaced.catchError((Object _) {});
+      await replaced;
+    });
+    await _applyRouteBackup(store);
+    _followPhoneSoon();
+    await _publishSessionSnapshot();
+    await _announceRestored();
+  }
+
+  /// Hears that routes came back from a damaged database.
+  void Function()? _onRoutesRestored;
+
+  /// Once they are all there, lists and maps show them, and the uploads that
+  /// waited go on.
+  Future<void> _announceRestored() async {
+    final store = _store;
+    if (store is! SummaryUpkeepRepository) return;
+    final restored = await (store as SummaryUpkeepRepository).routesRestored;
+    if (_disposed) return;
+    _onRoutesRestored?.call();
+    // The health report says that some have to wait.
+    if (!restored) await _observeHealth();
+    if (restored) await _triggerAllUploads();
+  }
+
+  /// Whether finished routes are still being read from a damaged database.
+  bool get _routesIncomplete {
+    final store = _store;
+    return store is SummaryUpkeepRepository &&
+        (store as SummaryUpkeepRepository).routesIncomplete;
+  }
+
+  bool get _routesWaitForOpening {
+    final store = _store;
+    return store is SummaryUpkeepRepository &&
+        (store as SummaryUpkeepRepository).routesWaitForOpening;
   }
 
   /// The user may come back from system settings, or a missed report may have
   /// left the app behind the phone.
   void _onAppResumed() {
     if (!_initialized || _disposed) return;
+    _timers.catchUp();
+    _uploadWhenDue();
     unawaited(_observeHealth());
     _followPhoneSoon();
   }
@@ -935,7 +1008,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
 
   void _retryLater() {
     if (_disposed || _retryTimer != null) return;
-    _retryTimer = Timer(_retryDelay, () {
+    _retryTimer = _timers.start(_retryDelay, () {
       _retryTimer = null;
       _followPhoneSoon();
     });
@@ -1030,8 +1103,45 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
       initialBackoff: configuration.uploadInitialBackoff,
       maximumBackoff: configuration.uploadMaximumBackoff,
       clock: _clock,
+      retryTimerFactory: _timers.start,
+      limitTimerFactory: _timers.start,
+      keepAwake: _keepPhoneAwake,
+      mayUpload: _hasAllFixes,
       owner: _uploadOwner,
     );
+  }
+
+  /// False while fixes of [trackId] are still being read from a damaged
+  /// database: a server that was told a route is complete takes no more.
+  Future<bool> _hasAllFixes(String trackId) async {
+    final store = _store;
+    return store is! SummaryUpkeepRepository ||
+        !await (store as SummaryUpkeepRepository).lacksFixes(trackId);
+  }
+
+  Future<void> _requireAllFixes(String trackId) async {
+    if (await _hasAllFixes(trackId)) return;
+    throw const TrackingExportException(
+      code: 'routes_not_restored',
+      message: 'Part of this route is still in the damaged database. The next '
+          'start of the app tries to read it again.',
+    );
+  }
+
+  /// Keeps the phone awake for one upload while a route records; the result
+  /// lets it go again. An upload never waits for it for long, nor fails.
+  Future<void Function()?> _keepPhoneAwake() async {
+    final tracker = _tracker as Object;
+    if (tracker is! ProcessorHoldAdapter) return null;
+    try {
+      final hold = await askPhone(tracker.holdProcessor);
+      if (hold == null) return null;
+      return () => unawaited(
+            _quietly(() => askPhone(() => tracker.releaseProcessor(hold))),
+          );
+    } on Object {
+      return null;
+    }
   }
 
   /// Uploads [owner]'s routes from now on. The previous owner's unsent work
@@ -2024,6 +2134,22 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
   }) async {
     if (configuration.recordRetentionPolicy !=
         TrackRecordRetentionPolicy.keepLatestOnly) {
+      return;
+    }
+    if (_routeStorage case final storage?) {
+      final deletion = RouteStorageService(
+        repository: _store,
+        tracker: _tracker,
+        owner: owner,
+      );
+      // Routes that are not uploaded yet wait for the next start.
+      for (final item
+          in await storage.cleanupItems(owner, uploads: _uploader != null)) {
+        if (item.keptBecause == null &&
+            !item.trackIds.contains(retainedTrackId)) {
+          await deletion.delete(item);
+        }
+      }
       return;
     }
     await _ownerStore.deleteTracksExceptForOwner(
@@ -3153,9 +3279,10 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     final limit = pointBatchLimitOverride ??
         (_drainAcknowledgements != null ? _drainBatchLimit : _liveBatchLimit);
     var waiting = _takeBatch(limit);
-    // Without a batch, or for the fix a batch stopped at, one fix alone.
+    // Without a batch, or for the fix a batch stopped at, one fix alone. A
+    // single fix is a batch too: its decision and its row need the same reads.
     var alone = 1;
-    if (waiting.length >= 2 && _batchEligible(waiting)) {
+    if (limit > 1 && _batchEligible(waiting)) {
       final stored = await _ingestBatch(waiting);
       if (stored == waiting.length) return;
       if (stored < 0) {
@@ -3219,11 +3346,16 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     final pendingClose = _pendingStopRecordClose;
     final sourceFailed = _stopActivitySourceFailed;
     final effects = <_FixEffects>[];
-    int? acceptedBefore;
-    Track? lastTrack;
     final int stored;
     try {
-      stored = await repository.ingestBatch((session) async {
+      stored = await repository
+          .ingestBatch(trackId: batch.first.trackId, eventIds: <String>[
+        for (final sample in batch)
+          if (sample.eventId case final id?) id,
+      ], captureGenerations: <String>{
+        for (final sample in batch)
+          if (sample.stepCount != null) sample.captureGenerationId ?? '',
+      }, (session) async {
         final store = _SessionPointStore(session);
         var count = 0;
         for (final sample in batch) {
@@ -3242,8 +3374,6 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
                   RouteDecisionEngine.policyVersion) {
             break;
           }
-          acceptedBefore ??= track.acceptedPointCount;
-          lastTrack = track;
           final effect = await _decideAndStore(sample, track, store);
           _batchStatus = effect.status;
           effects.add(effect);
@@ -3266,23 +3396,9 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
         await _applyEffects(effect, inBatch: true);
       }
     });
-    final track = lastTrack;
-    final before = acceptedBefore;
-    if (track != null &&
-        before != null &&
-        _batchUploader != null &&
-        effects.any((effect) => effect.accepted)) {
-      await _quietly(() async {
-        final updated = await _store.getTrack(track.id);
-        if (updated != null &&
-            crossesUploadThreshold(
-              acceptedBefore: before,
-              acceptedAfter: updated.acceptedPointCount,
-              batchPointCount: track.config.batchPointCount,
-            )) {
-          unawaited(_triggerUpload(track.id));
-        }
-      });
+    if (batch.first.trackId case final trackId?) {
+      final accepted = effects.where((effect) => effect.accepted).length;
+      _uploadStored(trackId, accepted);
     }
     return stored;
   }
@@ -3702,7 +3818,6 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
         // Keyed, so the replay of a fix committed before a crash adds none twice.
         await _recordJournaledProfileTransitions(track.id, sample);
         if (_timedTrackId == track.id) _lastCommittedAt = _clock();
-        _committedSinceUploadTick = true;
         final eventId = sample.eventId;
         if (eventId != null) {
           await _acknowledgeCommitted(eventId, trackId: track.id);
@@ -3741,19 +3856,8 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
         // The next fix's continuity builds on this one, also when it belongs
         // to a route that no longer records and the session does not change.
         _unshownStatus = status;
-        if (!inBatch &&
-            point.accepted &&
-            !appendResult.duplicate &&
-            _batchUploader != null) {
-          final updated = await _store.getTrack(track.id);
-          if (updated != null &&
-              crossesUploadThreshold(
-                acceptedBefore: updated.acceptedPointCount - 1,
-                acceptedAfter: updated.acceptedPointCount,
-                batchPointCount: track.config.batchPointCount,
-              )) {
-            unawaited(_triggerUpload(track.id));
-          }
+        if (!inBatch && point.accepted && !appendResult.duplicate) {
+          _uploadStored(track.id, 1);
         }
       },
     );
@@ -4680,6 +4784,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
   /// follows is shown at once, anything else is looked into.
   void _handleNativeStatus(TrackerStatus status) {
     if (_disposed) return;
+    _timers.catchUp();
     _recordSamplingProfileChange(status);
     final followed = _followedTrackId;
     final trackId = status.trackId;
@@ -4707,6 +4812,10 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
             before.captureGenerationId != status.captureGenerationId)) {
       // Another interval applies from now on, or another capture.
       _expectFixesFrom(_clock());
+      if (status.samplingProfile == SamplingProfile.stationary &&
+          before.samplingProfile != SamplingProfile.stationary) {
+        _uploadBeforeRest();
+      }
     }
     if (_currentStatus.lifecycle == TrackerLifecycle.starting) return;
     final shown = _currentStatus;
@@ -4937,7 +5046,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
       return;
     }
     _fixState = TrackingFixState.acquiringFix;
-    _firstFixTimer = Timer(track.config.firstFixTimeout, () {
+    _firstFixTimer = _timers.start(track.config.firstFixTimeout, () {
       if (_disposed || _followedTrackId != track.id) return;
       if (_currentStatus.lifecycle != TrackerLifecycle.tracking &&
           _currentStatus.lifecycle != TrackerLifecycle.starting) {
@@ -5028,7 +5137,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
       final quiet = _clock().difference(lastActivity);
       if (quiet < interval) {
         observeEvery = interval;
-        _healthWatchdogTimer = Timer(interval - quiet, onDeadline);
+        _healthWatchdogTimer = _timers.start(interval - quiet, onDeadline);
         return;
       }
       unawaited(_observeHealth().whenComplete(() {
@@ -5048,11 +5157,11 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
         } else {
           observeEvery = interval;
         }
-        _healthWatchdogTimer = Timer(observeEvery, onDeadline);
+        _healthWatchdogTimer = _timers.start(observeEvery, onDeadline);
       }));
     }
 
-    _healthWatchdogTimer = Timer(interval, onDeadline);
+    _healthWatchdogTimer = _timers.start(interval, onDeadline);
   }
 
   /// Renews a health report that names problems, now that something has ended
@@ -5075,22 +5184,70 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
   }
 
   void _scheduleBatchUploads(String trackId, TrackingConfig config) {
-    final uploader = _batchUploader;
-    if (uploader == null || config.batchMaxAge <= Duration.zero) return;
-    _batchUploadTimer?.cancel();
-    _batchUploadTrackId = trackId;
-    _committedSinceUploadTick = true;
-    _batchUploadTimer = Timer.periodic(config.batchMaxAge, (_) {
-      // LBO-17: nothing committed since the last tick means nothing new to
-      // send; failed uploads are retried by the recovery loop instead.
-      if (!_committedSinceUploadTick) return;
-      _committedSinceUploadTick = false;
-      unawaited(_triggerUpload(trackId));
-    });
+    if (_batchUploader == null) return;
+    _uploadCadence = UploadCadence(
+      trackId: trackId,
+      config: config,
+      startedAt: _clock(),
+    );
+    _uploadWhenDue();
   }
 
-  /// Whether a fix committed since the last periodic upload tick.
-  var _committedSinceUploadTick = false;
+  /// [accepted] more points of a route wait for their upload.
+  void _uploadStored(String trackId, int accepted) {
+    if (_batchUploader == null || accepted <= 0) return;
+    final cadence = _uploadCadence;
+    if (cadence?.trackId != trackId) {
+      // Late fixes of a route that no longer records.
+      if (_uploadRecoveryTimer == null) _startUploadRecoveryLoop();
+      return;
+    }
+    cadence!.add(accepted);
+    _uploadWhenDue();
+  }
+
+  /// Sends the waiting points of the recording, or looks again when they are
+  /// due. Failed uploads are retried by the recovery loop instead.
+  void _uploadWhenDue() {
+    _batchUploadTimer?.cancel();
+    _batchUploadTimer = null;
+    final cadence = _uploadCadence;
+    if (cadence == null || _disposed) return;
+    final now = _clock();
+    final wait = cadence.dueIn(now, hidden: _isAppHidden);
+    if (wait == null) return;
+    if (wait > Duration.zero) {
+      _batchUploadTimer = _timers.start(wait, _uploadWhenDue);
+      return;
+    }
+    cadence.sent(now);
+    unawaited(_triggerUpload(cadence.trackId));
+  }
+
+  /// At a stop a sleeping phone may not wake for a quarter of an hour, so what
+  /// waits goes now, with the fixes still being stored.
+  void _uploadBeforeRest() {
+    if (_batchUploader == null || !_isAppHidden) return;
+    unawaited(
+      _pointTail.then((_) {
+        final cadence = _uploadCadence;
+        if (_disposed || cadence == null || !cadence.hasWaiting) return;
+        _batchUploadTimer?.cancel();
+        _batchUploadTimer = null;
+        cadence.sent(_clock());
+        unawaited(_triggerUpload(cadence.trackId));
+      }),
+    );
+  }
+
+  static bool get _isAppHidden =>
+      switch (WidgetsBinding.instance.lifecycleState) {
+        AppLifecycleState.hidden ||
+        AppLifecycleState.paused ||
+        AppLifecycleState.detached =>
+          true,
+        _ => false,
+      };
 
   static const _maximumStationaryHealthInterval = Duration(minutes: 4);
 
@@ -5104,7 +5261,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     if (_batchUploader == null || _disposed) return;
     final wait = delay ?? configuration.uploadRecoveryInterval;
     _uploadRecoveryTimer?.cancel();
-    _uploadRecoveryTimer = Timer(wait, () async {
+    _uploadRecoveryTimer = _timers.start(wait, () async {
       _uploadRecoveryTimer = null;
       if (!await _triggerAllUploads()) return;
       final doubled = wait * 2;
@@ -5129,6 +5286,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
         type: 'upload_failed',
         details: <String, Object?>{'error': redactedError(error)},
       );
+      await _observeFailingUploads();
       if (_uploadRecoveryTimer == null) _startUploadRecoveryLoop();
     }
   }
@@ -5144,15 +5302,16 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
         type: 'upload_recovery_failed',
         details: <String, Object?>{'error': redactedError(error)},
       );
+      await _observeFailingUploads();
       return true;
     }
   }
 
   void _cancelBatchUploads(String trackId) {
-    if (_batchUploadTrackId != trackId) return;
+    if (_uploadCadence?.trackId != trackId) return;
     _batchUploadTimer?.cancel();
     _batchUploadTimer = null;
-    _batchUploadTrackId = null;
+    _uploadCadence = null;
   }
 
   /// Acknowledges a committed native event, retrying earlier failures with it.
@@ -5723,6 +5882,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
   }) async {
     await initialize();
     await _pointTail;
+    await _requireAllFixes(trackId);
     final exports = writer == null
         ? _exports
         : TrackExportService(repository: _store, fileWriter: writer);
@@ -5880,7 +6040,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     }
 
     const nothing = <String, Object?>{};
-    final (protocol, status, readiness, nativeState, journal) = await (
+    final (protocol, status, readiness, nativeState, journal, storage) = await (
       ask(
         tracker is NativeProtocolAdapter ? tracker.protocolInfo : null,
         NativeTrackingProtocol.legacy,
@@ -5898,6 +6058,14 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
             ? tracker.nativeJournalDiagnostic
             : null,
         () => nothing,
+      ),
+      ask(
+        tracker is StorageReportAdapter
+            ? () => tracker.storageReport(
+                  exportDirectoryName: configuration.exportDirectoryName,
+                )
+            : null,
+        () => (freeBytes: null, exportBytes: null),
       ),
     ).wait;
     final rawStats = journal['stats'];
@@ -5994,8 +6162,15 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
         const TrackingHealthIssue(
           code: 'route_database_replaced',
           blocking: false,
-          message: 'The route database was damaged and a new one was started. '
-              'The damaged file is kept on the phone for 30 days.',
+          message: 'The route database was damaged. What could be read moved '
+              'to a new one; the damaged file is deleted after 30 days.',
+        ),
+      if (_routesWaitForOpening)
+        const TrackingHealthIssue(
+          code: 'routes_not_restored',
+          blocking: false,
+          message: 'Not all routes could be read out of the damaged database. '
+              'The next start of the app tries again.',
         ),
       if (_backupChoiceFailure case final reason?)
         TrackingHealthIssue(
@@ -6004,6 +6179,28 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
           message: configuration.includeRoutesInBackup
               ? 'Phone backups may leave the routes out ($reason).'
               : 'Phone backups may contain the routes ($reason).',
+        ),
+      if ((storage.freeBytes ?? _fewFreeBytes) < _fewFreeBytes)
+        const TrackingHealthIssue(
+          code: TrackingHealthIssue.deviceStorageLow,
+          blocking: false,
+          message: 'The phone has almost no free space left. A full phone '
+              'stores no more fixes.',
+        ),
+      if (await _routesTakeTooMuch())
+        const TrackingHealthIssue(
+          code: 'route_storage_large',
+          blocking: false,
+          message: 'The stored routes take up more than the app allows. Old '
+              'ones can be deleted.',
+        ),
+      if (await _failingUploadAttempts() case final attempts
+          when attempts >= _manyUploadAttempts)
+        TrackingHealthIssue(
+          code: 'uploads_failing',
+          blocking: false,
+          message: 'An upload failed $attempts times in a row. The later '
+              'fixes of its route wait behind it.',
         ),
       if (pendingEvents != null && pendingEvents >= 8000)
         const TrackingHealthIssue(
@@ -6044,6 +6241,50 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     _currentHealth = snapshot;
     if (!_healthController.isClosed) _healthController.add(snapshot);
     return snapshot;
+  }
+
+  /// A day of recording takes less than a tenth of it.
+  static const _fewFreeBytes = 100 * 1024 * 1024;
+
+  /// The tenth attempt comes about 50 minutes after the first.
+  static const _manyUploadAttempts = 10;
+
+  RouteStorageRepository? get _routeStorage => switch (_store as Object) {
+        final RouteStorageRepository store => store,
+        _ => null,
+      };
+
+  Future<bool> _routesTakeTooMuch() async {
+    final limit = configuration.storageWarningBytes;
+    final store = _routeStorage;
+    if (limit == null || store == null) return false;
+    try {
+      return (await store.storageBytes()).database > limit;
+    } on Object {
+      return false;
+    }
+  }
+
+  Future<int> _failingUploadAttempts() async {
+    final owner = _uploadOwner;
+    final store = _routeStorage;
+    if (_uploader == null || owner == null || store == null) return 0;
+    try {
+      return await store.failedUploadAttempts(owner);
+    } on Object {
+      return 0;
+    }
+  }
+
+  /// Reports an upload that keeps failing once it has failed often.
+  Future<void> _observeFailingUploads() async {
+    if (_disposed) return;
+    final known = _currentHealth?.issues
+            .any((issue) => issue.code == 'uploads_failing') ??
+        false;
+    if ((await _failingUploadAttempts() >= _manyUploadAttempts) != known) {
+      await _observeHealth();
+    }
   }
 
   static List<TrackingHealthIssue> _readinessIssues(
@@ -6202,6 +6443,12 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
       batteryOptimization: battery,
       packageVersion: packageVersion,
       device: device,
+      recordingDays: switch (device['recordingDays']) {
+        final List<Object?> days => days
+            .whereType<Map<Object?, Object?>>()
+            .map((day) => day.map((key, value) => MapEntry('$key', value))),
+        _ => const <Map<String, Object?>>[],
+      },
     );
   }
 
@@ -6245,16 +6492,8 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
   Future<void> _close({Future<void> Function()? settled}) async {
     if (_disposed) return;
     _disposed = true;
-    for (final timer in <Timer?>[
-      _openingTimer,
-      _retryTimer,
-      _batchUploadTimer,
-      _uploadRecoveryTimer,
-      _firstFixTimer,
-      _healthWatchdogTimer,
-    ]) {
-      timer?.cancel();
-    }
+    _openingTimer?.cancel();
+    _timers.cancelAll();
     _appLifecycle?.dispose();
     await _locationSubscription?.cancel();
     await _activitySubscription?.cancel();
@@ -6294,6 +6533,7 @@ final class _OwnerBoundTrackingController
         TrackingExportController,
         TrackingManagedExportController,
         TrackingExportFilesController,
+        TrackingStorageController,
         TrackingPrivacyController {
   _OwnerBoundTrackingController(this._client, this._owner) {
     _sessionSubscription = _client.sessionStream.listen(
@@ -6306,6 +6546,8 @@ final class _OwnerBoundTrackingController
     final initial = _client.currentSession;
     if (initial != null) _sessions.add(_sanitize(initial));
     _client._onNativeUserAction = _afterNativeUserAction;
+    _client._onRoutesRestored = () => _changed(null);
+    if (_client._routesIncomplete) unawaited(_client._announceRestored());
     _upkeep = _upkeepFor(_owner)..catchUp();
   }
 
@@ -6465,10 +6707,20 @@ final class _OwnerBoundTrackingController
 
   @override
   Stream<TrackPoint> get pointStream => _client.pointStream
-      .asyncMap((point) async =>
-          await _ownedTrack(point.trackId) == null ? null : point)
+      .asyncMap((point) async => await _ownsPoint(point) ? point : null)
       .where((point) => point != null)
       .cast<TrackPoint>();
+
+  /// The route of the newest point, read once: its owner never changes.
+  Track? _pointRoute;
+
+  Future<bool> _ownsPoint(TrackPoint point) async {
+    var route = _pointRoute;
+    if (route?.id != point.trackId) {
+      _pointRoute = route = await _client.getTrack(point.trackId);
+    }
+    return route != null && _owner.owns(route);
+  }
 
   @override
   Stream<Track?> watchCurrentTrack() =>
@@ -7112,24 +7364,40 @@ final class _OwnerBoundTrackingController
     required MultiDayRoutePresentation? routePresentationOverride,
   }) async {
     await _client.initialize();
-    final bundle = await _tripStore.loadTripBundleForOwner(_owner, tripId);
-    if (bundle.summary?.isPending ?? false) {
-      for (final leg in bundle.legs) {
-        await _settleDetails(leg.trackId);
+    return _runningExports.run(() async {
+      final bundle = await _tripStore.loadTripBundleForOwner(_owner, tripId);
+      if ((bundle.summary?.isPending ?? false) || _client._routesIncomplete) {
+        for (final leg in bundle.legs) {
+          await _settleDetails(leg.trackId);
+        }
       }
-    }
-    return TripExportService(
-      repository: _client._store,
-      fileWriter: writer ?? _client._exportFileWriter!,
-    ).exportTrip(
-      owner: _owner,
-      tripId: tripId,
-      format: format,
-      options: _client._exportOptions(options),
-      fileName: fileName,
-      routePresentationOverride: routePresentationOverride,
-    );
+      final owner = _owner;
+      final result = await TripExportService(
+        repository: _client._store,
+        fileWriter: writer ?? _client._exportFileWriter!,
+      ).exportTrip(
+        owner: owner,
+        tripId: tripId,
+        format: format,
+        options: _client._exportOptions(options),
+        fileName: fileName,
+        routePresentationOverride: routePresentationOverride,
+      );
+      if (writer == null) await _rememberExport(owner, result.path);
+      return result;
+    });
   }
+
+  /// So that the file goes with everything else of [owner]
+  /// ([eraseEverything]).
+  Future<void> _rememberExport(TrackingOwner owner, String path) =>
+      TrackingClient._quietly(
+        () async => _client._routeStorage?.rememberExportFile(owner, path),
+      );
+
+  Future<void> _forgetExport(String path) => TrackingClient._quietly(
+        () async => _client._routeStorage?.forgetExportFile(path),
+      );
 
   @override
   Future<void> deleteTrip(String tripId) async {
@@ -7181,17 +7449,31 @@ final class _OwnerBoundTrackingController
   Future<TrackExportOperation> exportTrackV2(TrackExportRequest request) async {
     await _client.initialize();
     await _client._pointTail;
-    if (await _ownedTrack(request.trackId) != null) {
-      await _settleDetails(request.trackId);
+    final running = await _runningExports.begin();
+    try {
+      if (await _ownedTrack(request.trackId) != null) {
+        await _settleDetails(request.trackId);
+      }
+      final operation = await _exporter.exportTrackV2(
+        TrackExportRequest(
+          trackId: request.trackId,
+          format: request.format,
+          fileName: request.fileName,
+          options: _client._exportOptions(request.options),
+        ),
+      );
+      running.cancel = operation.cancel;
+      unawaited(
+        operation.result.then(
+          (_) => running.end(),
+          onError: (Object _) => running.end(),
+        ),
+      );
+      return operation;
+    } on Object {
+      running.end();
+      rethrow;
     }
-    return _exporter.exportTrackV2(
-      TrackExportRequest(
-        trackId: request.trackId,
-        format: request.format,
-        fileName: request.fileName,
-        options: _client._exportOptions(request.options),
-      ),
-    );
   }
 
   @override
@@ -7199,7 +7481,7 @@ final class _OwnerBoundTrackingController
     TrackExportResultV2 result,
   ) async {
     await _client.initialize();
-    return _exporter.prepareExportForSharing(result);
+    return _runningExports.run(() => _exporter.prepareExportForSharing(result));
   }
 
   @override
@@ -7286,13 +7568,142 @@ final class _OwnerBoundTrackingController
     EraseTrackRequest request,
   ) async {
     await _client.initialize();
-    final report = await _client._endCaptureWith(
-      request.confirmed ? await _ownedTrack(request.trackId) : null,
-      (stopped) => _privacyFor(stopped: stopped).eraseTrackEverywhere(request),
-    );
+    final report = await _runningExports.without((_) async {
+      final report = await _client._endCaptureWith(
+        request.confirmed ? await _ownedTrack(request.trackId) : null,
+        (stopped) =>
+            _privacyFor(stopped: stopped).eraseTrackEverywhere(request),
+      );
+      await TrackingClient._quietly(_exporter.deleteUnfinished);
+      return report;
+    });
     _changed(request.trackId, TrackHistoryChangeKind.deleted);
     await _client._showTrips();
     return report;
+  }
+
+  RouteStorageService get _routeStorage => RouteStorageService(
+        repository: _client._store,
+        tracker: _client._tracker,
+        owner: _owner,
+        managedExports:
+            _client._store is ManagedExportRepository ? _exporter : null,
+        exportWriter: _client._exportFileWriter,
+        deleteUnfinishedExports: _exporter.deleteUnfinished,
+      );
+
+  @override
+  Future<RouteStorageUse> storageUse() async {
+    await _client.initialize();
+    final bytes = await _routeStorage.store.storageBytes();
+    final tracker = _client._tracker as Object;
+    int? free;
+    int? exports;
+    if (tracker is StorageReportAdapter) {
+      await TrackingClient._quietly(() async {
+        final report = await askPhone(
+          () => tracker.storageReport(
+            exportDirectoryName: _client.configuration.exportDirectoryName,
+          ),
+        );
+        free = report.freeBytes;
+        exports = report.exportBytes;
+      });
+    }
+    return RouteStorageUse(
+      databaseBytes: bytes.database,
+      damagedCopyBytes: bytes.damagedCopy,
+      exportBytes: exports,
+      freeBytes: free,
+    );
+  }
+
+  @override
+  Future<RouteCleanup> previewRoutesBefore(DateTime date) async {
+    await _client.initialize();
+    return RouteCleanup(
+      before: date,
+      deleted: false,
+      items: await _routeStorage.store.cleanupItems(
+        _owner,
+        uploads: _client._uploader != null,
+        before: date,
+      ),
+    );
+  }
+
+  @override
+  Future<RouteCleanup> deleteRoutesBefore(
+    DateTime date, {
+    bool confirmed = false,
+  }) async {
+    RouteStorageService.requireConfirmed(confirmed);
+    final preview = await previewRoutesBefore(date);
+    final storage = _routeStorage;
+    final gone = <RouteCleanupItem>[];
+    final kept = <RouteCleanupItem>[...preview.kept];
+    try {
+      for (final item in preview.routes) {
+        // One at a time, so that a Pause in between does not wait long.
+        final result =
+            await _client._serializeCommand(() => storage.delete(item));
+        (result.keptBecause == null ? gone : kept).add(result);
+      }
+    } finally {
+      if (gone.isNotEmpty) {
+        await TrackingClient._quietly(
+          () => storage.clearNativeData(gone.expand((item) => item.trackIds)),
+        );
+        _changed(null, TrackHistoryChangeKind.deleted);
+        await _client._showTrips();
+      }
+    }
+    return RouteCleanup(
+      before: date,
+      deleted: true,
+      items: <RouteCleanupItem>[...gone, ...kept],
+    );
+  }
+
+  @override
+  Future<TrackErasureReport> eraseEverything({bool confirmed = false}) async {
+    RouteStorageService.requireConfirmed(confirmed);
+    await _client.initialize();
+    final storage = _routeStorage;
+    final owner = _owner;
+    storage.store;
+    // Routes that still come back from a damaged database are erased too, and
+    // those of other people have to be out of it first.
+    if (_client._repository case final SummaryUpkeepRepository upkeep) {
+      await upkeep.routesRestored;
+    }
+    final open = await _client._ownerStore.findActiveTrackForOwner(owner) ??
+        await _client._ownerStore.findLatestPausedTrackForOwner(owner);
+    if (open != null) {
+      await _client._endCaptureWith(
+        open,
+        (stopped) => _privacyFor(stopped: stopped).abortCurrentTrack(
+          const AbortTrackRequest(reason: 'erased_by_host'),
+        ),
+      );
+    }
+    unawaited(_upkeep.stop());
+    try {
+      return await _runningExports.without(
+        (allEnded) => _client._serializeCommand(() async {
+          final report = await storage.eraseEverything(exportsEnded: allEnded);
+          _client._bindOwner(owner);
+          // Fixes nobody has a route for any more.
+          await TrackingClient._quietly(_client._storeLateFixes);
+          await _client._showResting();
+          return report;
+        }),
+      );
+    } finally {
+      _upkeep = _upkeepFor(_owner)..catchUp();
+      _changed(null, TrackHistoryChangeKind.deleted);
+      await _client._showTrips();
+    }
   }
 
   @override
@@ -7490,6 +7901,7 @@ final class _OwnerBoundTrackingController
   Future<void> deleteExport(TrackExportResult result) async {
     await _requireNotForeign(result.trackId);
     await _client.deleteExport(result);
+    await _forgetExport(result.path);
   }
 
   @override
@@ -7497,6 +7909,7 @@ final class _OwnerBoundTrackingController
     // The first day of a Trip has the Trip's id.
     await _requireNotForeign(result.tripId);
     await _client._exportFileWriter!.delete(result.path);
+    await _forgetExport(result.path);
   }
 
   /// Refuses a route of another account. One that is gone is fine: its files
@@ -7515,22 +7928,27 @@ final class _OwnerBoundTrackingController
     required TrackExportOptions options,
     required String? fileName,
   }) async {
-    await _requireOwnedTrack(trackId);
     await _client.initialize();
-    await _settleDetails(trackId);
-    // Derived coordinates are owner-scoped: load them here, then write them
-    // with the same writer as a raw export.
-    final derived = options.geometry is DerivedTrackGeometry
-        ? await loadTrackGeometry(trackId, geometry: options.geometry)
-        : null;
-    return _client._exportTrack(
-      trackId: trackId,
-      format: format,
-      options: options,
-      fileName: fileName,
-      bundle: derived,
-      writer: writer,
-    );
+    return _runningExports.run(() async {
+      await _requireOwnedTrack(trackId);
+      await _settleDetails(trackId);
+      // Derived coordinates are owner-scoped: load them here, then write them
+      // with the same writer as a raw export.
+      final derived = options.geometry is DerivedTrackGeometry
+          ? await loadTrackGeometry(trackId, geometry: options.geometry)
+          : null;
+      final owner = _owner;
+      final result = await _client._exportTrack(
+        trackId: trackId,
+        format: format,
+        options: options,
+        fileName: fileName,
+        bundle: derived,
+        writer: writer,
+      );
+      if (writer == null) await _rememberExport(owner, result.path);
+      return result;
+    });
   }
 
   @override
@@ -7572,9 +7990,14 @@ final class _OwnerBoundTrackingController
   }
 
   /// Makes the details of [trackId] final before they are written to a file.
-  /// The export goes on with what is stored when that fails.
-  Future<void> _settleDetails(String trackId) =>
-      TrackingClient._quietly(() => _details.ensureDetails(trackId));
+  /// The export goes on with what is stored when that fails, but not without
+  /// fixes that are still in a damaged database.
+  Future<void> _settleDetails(String trackId) async {
+    await TrackingClient._quietly(() => _details.ensureDetails(trackId));
+    await _client._requireAllFixes(trackId);
+  }
+
+  final RunningExports _runningExports = RunningExports();
 
   RouteSummaryRepository _summaryStore() {
     final store = _client._store;

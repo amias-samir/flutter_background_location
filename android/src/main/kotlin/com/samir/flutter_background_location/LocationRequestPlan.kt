@@ -14,6 +14,11 @@ import com.google.android.gms.location.Priority
  * one fix per interval or a turn whatever the distance moved, so walking,
  * standing and driving all record at the interval. The stationary profile and
  * the balanced and low-power accuracies keep policy 1.
+ *
+ * Policy 3 adds a low-power request for stops that have lasted a while; when
+ * it applies is up to [StopSamplingPolicy]. While nobody looks at the app, its
+ * moving fixes arrive in batches, so that the phone can sleep in between. They
+ * are the same fixes, only later.
  */
 internal data class LocationRequestPlan(
     val priority: Int,
@@ -37,12 +42,18 @@ internal data class LocationRequestPlan(
     }
 
     companion object {
+        /** What an app that is killed can lose; the provider still has it then. */
+        const val BATCH_MS = 30_000L
+
         fun forProfile(
             profile: String,
             configuration: TrackingConfiguration,
             batteryLow: Boolean,
+            lowPowerStop: Boolean = false,
+            unwatched: Boolean = false,
         ): LocationRequestPlan {
             val stationary = profile == TrackingStateStore.PROFILE_STATIONARY
+            if (stationary && lowPowerStop) return lowPower(configuration)
             val priority = priorityFor(configuration.desiredAccuracy)
             val movingInterval = configuration.movingIntervalMs
             if (configuration.usesSamplingPolicyV2 && !stationary &&
@@ -55,7 +66,13 @@ internal data class LocationRequestPlan(
                     priority = priority,
                     providerIntervalMs = TurnCaptureSampler.PROVIDER_INTERVAL_MS,
                     minUpdateIntervalMs = TurnCaptureSampler.PROVIDER_INTERVAL_MS,
-                    maxUpdateDelayMs = movingInterval,
+                    // On a low battery a batch could die with the phone.
+                    maxUpdateDelayMs =
+                        if (unwatched && !batteryLow && configuration.usesSamplingPolicyV3) {
+                            maxOf(BATCH_MS, movingInterval)
+                        } else {
+                            movingInterval
+                        },
                     maxUpdateAgeMs = 0L,
                     minUpdateDistanceMeters = 0f,
                     granularity = Granularity.GRANULARITY_FINE,
@@ -68,6 +85,28 @@ internal data class LocationRequestPlan(
                 )
             }
             return policyOne(stationary, priority, configuration, batteryLow)
+        }
+
+        /** Wi-Fi and cells are enough to notice that the phone went away. */
+        private fun lowPower(configuration: TrackingConfiguration): LocationRequestPlan {
+            val interval = maxOf(
+                StopSamplingPolicy.LOW_POWER_INTERVAL_MS,
+                configuration.stationaryIntervalMs,
+            )
+            return LocationRequestPlan(
+                priority = Priority.PRIORITY_BALANCED_POWER_ACCURACY,
+                providerIntervalMs = interval,
+                minUpdateIntervalMs = interval / 2L,
+                maxUpdateDelayMs = interval,
+                maxUpdateAgeMs = interval,
+                minUpdateDistanceMeters = maxOf(
+                    StopSamplingPolicy.LOW_POWER_DISTANCE_METERS.toFloat(),
+                    configuration.stationaryDistanceFilterMeters,
+                ),
+                granularity = Granularity.GRANULARITY_PERMISSION_LEVEL,
+                waitForAccurateLocation = false,
+                sampler = null,
+            )
         }
 
         fun priorityFor(desiredAccuracy: String): Int = when (desiredAccuracy.lowercase()) {

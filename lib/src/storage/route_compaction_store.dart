@@ -67,33 +67,39 @@ abstract final class RouteCompactionStore {
   /// Clears the activity readings of [trackId]'s fixes with sequences in
   /// (`after`, `through`] while it is an ended, uncompacted clean route.
   /// Idempotent: [compact] clears whatever is left and claims the route.
-  static Future<int> clearReadingsChunk(
+  static Future<void> clearReadingsChunk(
     Transaction transaction,
     String trackId, {
     required int after,
     required int through,
-  }) =>
-      transaction.rawUpdate(
-        '''
-        UPDATE track_points SET activity_readings_json = NULL
+  }) async {
+    const where = '''
         WHERE track_id = ? AND sequence > ? AND sequence <= ?
-          AND activity_readings_json IS NOT NULL
           AND EXISTS (
             SELECT 1 FROM tracks
             WHERE id = ? AND recording_detail = ? AND compacted_at IS NULL
               AND status IN (?, ?)
-          )
-        ''',
-        <Object?>[
-          trackId,
-          after,
-          through,
-          trackId,
-          RouteRecordingDetail.clean.name,
-          TrackStatus.completed.name,
-          TrackStatus.failed.name,
-        ],
-      );
+          )''';
+    final arguments = <Object?>[
+      trackId,
+      after,
+      through,
+      trackId,
+      RouteRecordingDetail.clean.name,
+      TrackStatus.completed.name,
+      TrackStatus.failed.name,
+    ];
+    await transaction.rawDelete(
+      'DELETE FROM track_point_readings $where',
+      arguments,
+    );
+    // Points stored before schema 21 hold their readings themselves.
+    await transaction.rawUpdate(
+      'UPDATE track_points SET activity_readings_json = NULL $where '
+      'AND activity_readings_json IS NOT NULL',
+      arguments,
+    );
+  }
 
   /// Removes what a clean route [trackId] no longer needs once it has ended:
   /// the activity readings journaled with its fixes (only a restart of a live
@@ -122,6 +128,11 @@ abstract final class RouteCompactionStore {
       ],
     );
     if (claimed != 1) return false;
+    await transaction.delete(
+      'track_point_readings',
+      where: 'track_id = ?',
+      whereArgs: <Object?>[trackId],
+    );
     await transaction.rawUpdate(
       '''
       UPDATE track_points SET activity_readings_json = NULL

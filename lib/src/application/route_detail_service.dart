@@ -74,6 +74,13 @@ final class RouteDetailService {
     });
   }
 
+  /// Whether finished routes can lack points, because they are still being
+  /// read from a damaged database.
+  bool get routesIncomplete => _upkeep?.routesIncomplete ?? false;
+
+  /// Waits for them; false when some have to wait for the next opening.
+  Future<bool> routesRestored() async => await _upkeep?.routesRestored ?? true;
+
   /// Completes when the totals an older version stored are up to date.
   Future<void> totalsRefreshed() async =>
       _upkeep?.backgroundSummaryRefresh ?? Future<void>.value();
@@ -89,6 +96,7 @@ final class RouteDetailService {
   /// When that fails, the route keeps what it has and no longer counts as
   /// pending; the next time the app opens tries again.
   Future<bool> ensureDetails(String trackId) async {
+    if (routesIncomplete && !await routesRestored()) return false;
     final store = repository;
     if (store is! RouteSummaryRepository) return false;
     final summaries = store as RouteSummaryRepository;

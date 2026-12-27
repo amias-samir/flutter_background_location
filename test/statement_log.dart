@@ -4,6 +4,11 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 /// Records every statement a repository runs, so a test can prove a read
 /// writes nothing and binds a bounded number of arguments.
 final class StatementLog {
+  StatementLog({this.onStatement});
+
+  /// Called after each statement or batch, before the next one starts.
+  final void Function()? onStatement;
+
   /// Statements run inside batches, counted one by one.
   var batchedStatements = 0;
 
@@ -29,6 +34,7 @@ final class StatementLog {
               batchedStatements += operations.length;
             default:
           }
+          onStatement?.call();
         },
       ),
     );

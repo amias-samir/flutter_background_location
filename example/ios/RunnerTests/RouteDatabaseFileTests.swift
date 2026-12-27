@@ -7,6 +7,8 @@ import XCTest
 /// no route gets lost on the way.
 final class RouteDatabaseFileTests: XCTestCase {
   private var directory: URL!
+  private var suiteName: String!
+  private var defaults: UserDefaults!
   private var documents: URL { directory.appendingPathComponent("Documents", isDirectory: true) }
   private var support: URL { directory.appendingPathComponent("Support", isDirectory: true) }
   private var folder: URL { support.appendingPathComponent("flutter_background_location_routes") }
@@ -17,9 +19,12 @@ final class RouteDatabaseFileTests: XCTestCase {
     directory = FileManager.default.temporaryDirectory
       .appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+    suiteName = "fbl-route-database-tests-\(UUID().uuidString)"
+    defaults = UserDefaults(suiteName: suiteName)
   }
 
   override func tearDownWithError() throws {
+    defaults.removePersistentDomain(forName: suiteName)
     try FileManager.default.removeItem(at: directory)
   }
 
@@ -30,10 +35,12 @@ final class RouteDatabaseFileTests: XCTestCase {
   ) -> RouteDatabaseStatus {
     guard let canRead else {
       return RouteDatabaseFile.prepare(
-        path: usual.path, includeInBackup: includeInBackup, baseDirectory: support)
+        path: usual.path, includeInBackup: includeInBackup, baseDirectory: support,
+        defaults: defaults)
     }
     return RouteDatabaseFile.prepare(
-      path: usual.path, includeInBackup: includeInBackup, baseDirectory: support, canRead: canRead)
+      path: usual.path, includeInBackup: includeInBackup, baseDirectory: support,
+      defaults: defaults, canRead: canRead)
   }
 
   /// Creates a database as Dart does, in WAL mode.
@@ -233,6 +240,55 @@ final class RouteDatabaseFileTests: XCTestCase {
     XCTAssertEqual(try files(in: folder), [])
   }
 
+  /// Overwrites the last page of a database.
+  private func damageLastPage(_ file: URL) throws {
+    let handle = try FileHandle(forUpdating: file)
+    let size = try handle.seekToEnd()
+    try handle.seek(toOffset: size - 4_096)
+    try handle.write(contentsOf: Data(repeating: 0xA7, count: 4_096))
+    try handle.close()
+  }
+
+  func testOneDamagedPageIsFoundBeforeTheDatabaseOpens() throws {
+    let many = (0..<2_000).map { "route-\($0)" }
+    let database = try create(usual, routes: many)
+    _ = try database.value("PRAGMA wal_checkpoint(TRUNCATE)")
+    database.close()
+    try damageLastPage(usual)
+
+    XCTAssertEqual(prepare().path, wanted.path)
+
+    XCTAssertFalse(exists(wanted))
+    XCTAssertTrue(exists(wanted, ".damaged"))
+    // Dart reads the copy without a log.
+    XCTAssertFalse(exists(wanted, ".damaged-wal"))
+    XCTAssertEqual(
+      try TestDatabase(URL(fileURLWithPath: wanted.path + ".damaged"))
+        .value("SELECT id FROM tracks LIMIT 1"), "route-0")
+  }
+
+  func testAHealthyDatabaseIsCheckedOnceADay() throws {
+    let many = (0..<2_000).map { "route-\($0)" }
+    let database = try create(wanted, routes: many)
+    _ = try database.value("PRAGMA wal_checkpoint(TRUNCATE)")
+    database.close()
+    let now = Date()
+    XCTAssertFalse(RouteDatabaseFile.findsDamage(wanted, defaults: defaults, now: now))
+    try damageLastPage(wanted)
+    let later = now.addingTimeInterval(RouteDatabaseFile.checkInterval - 1)
+    XCTAssertFalse(RouteDatabaseFile.findsDamage(wanted, defaults: defaults, now: later))
+    // Every file counts for itself.
+    let other = folder.appendingPathComponent("other.sqlite")
+    try FileManager.default.copyItem(at: wanted, to: other)
+    XCTAssertTrue(RouteDatabaseFile.findsDamage(other, defaults: defaults, now: later))
+    let nextDay = now.addingTimeInterval(RouteDatabaseFile.checkInterval + 1)
+    XCTAssertTrue(RouteDatabaseFile.findsDamage(wanted, defaults: defaults, now: nextDay))
+
+    XCTAssertTrue(RouteDatabaseFile.setAside(path: wanted.path))
+    XCTAssertFalse(exists(wanted))
+    XCTAssertTrue(exists(wanted, ".damaged"))
+  }
+
   func testAnOlderDamagedCopyMovesAlong() throws {
     try create(usual, routes: ["a"]).close()
     try Data([9]).write(to: URL(fileURLWithPath: usual.path + ".damaged"))
@@ -246,6 +302,35 @@ final class RouteDatabaseFileTests: XCTestCase {
     XCTAssertEqual(try files(in: documents), [])
     XCTAssertTrue(exists(wanted, ".damaged"))
     XCTAssertEqual(try routes(wanted), "a")
+  }
+
+  func testASecondDamagedDatabaseDoesNotReplaceTheFirst() throws {
+    func damaged(_ byte: UInt8) -> Data { Data(repeating: byte, count: 8_192) }
+    func content(_ suffix: String) throws -> Data {
+      try Data(contentsOf: URL(fileURLWithPath: wanted.path + suffix))
+    }
+    // The first one is still beside the place the database had before.
+    try damaged(6).write(to: URL(fileURLWithPath: usual.path + ".damaged"))
+    try damaged(7).write(to: usual)
+    XCTAssertEqual(prepare().path, wanted.path)
+    XCTAssertEqual(try files(in: documents), [])
+    XCTAssertEqual(try content(".damaged"), damaged(7))
+    XCTAssertEqual(try content(".damaged-older"), damaged(6))
+
+    try damaged(8).write(to: wanted)
+    XCTAssertTrue(prepare().backupProtected)
+    XCTAssertEqual(try content(".damaged"), damaged(8))
+    XCTAssertEqual(try content(".damaged-older"), damaged(7))
+    XCTAssertEqual(
+      try excluded(URL(fileURLWithPath: wanted.path + ".damaged-older")), true)
+
+    let longAgo = Data(
+      String(Date().timeIntervalSince1970 - DamagedDatabaseCopy.lifetime - 60).utf8)
+    for copy in [".damaged", ".damaged-older"] {
+      try longAgo.write(to: URL(fileURLWithPath: wanted.path + copy + ".set-aside"))
+    }
+    prepare()
+    XCTAssertEqual(try files(in: folder), [])
   }
 
   func testMarksTheDatabaseAndItsLogsAndCanBeUndone() throws {
@@ -276,6 +361,16 @@ final class RouteDatabaseFileTests: XCTestCase {
     XCTAssertEqual(try excluded(exports), false)
     XCTAssertEqual(
       try Data(contentsOf: exports.appendingPathComponent("route.gpx")), Data("route".utf8))
+  }
+
+  func testTheSizeOfTheExports() throws {
+    XCTAssertEqual(ExportFolder.size(directoryName: "exports", documents: documents), 0)
+    let exports = documents.appendingPathComponent("exports", isDirectory: true)
+    try ExportFolder.prepare(path: exports.path, includeInBackup: false)
+    try Data(count: 1_000).write(to: exports.appendingPathComponent("a.gpx"))
+    try Data(count: 234).write(to: exports.appendingPathComponent("b.kml"))
+    try Data(count: 5_000).write(to: documents.appendingPathComponent("of-the-host"))
+    XCTAssertEqual(ExportFolder.size(directoryName: "exports", documents: documents), 1_234)
   }
 
   func testTheAnswerForDart() {

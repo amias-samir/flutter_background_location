@@ -12,18 +12,28 @@ import android.os.SystemClock
  * Looks 15 minutes after the last sign of life whether a route that should be
  * recording still is. Android restarts a service it killed when and if it
  * wants to, and tells nobody when it doesn't. The running service moves the
- * check ahead every minute: on some phones one that woke the app while Android
- * waits before its restart would cancel it, as
+ * check ahead every minute the processor is awake: on some phones one that woke
+ * the app while Android waits before its restart would cancel it, as
  * [TrackingServiceLifecycle.readingMayStartApp] explains.
+ *
+ * While the phone sleeps the check is also the clock of the running service
+ * ([CaptureProcessor]), which looks after a silent provider then.
  */
 internal object CaptureWatchdog {
     const val INTERVAL_MS = 15L * 60L * 1_000L
+
+    /** While moving, when a silent provider loses the route. */
+    const val MOVING_INTERVAL_MS = 5L * 60L * 1_000L
     private const val REQUEST_CHECK = 45_005
 
+    // When the waiting check is due, as far as this process knows.
+    private var dueAtMs: Long? = null
+
     /** The next check; replaces a check already waiting. */
-    fun arm(context: Context) {
+    fun arm(context: Context, intervalMs: Long = INTERVAL_MS) {
         val alarms = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        val at = SystemClock.elapsedRealtime() + INTERVAL_MS
+        val at = SystemClock.elapsedRealtime() + intervalMs
+        dueAtMs = at
         // Android refuses alarms of an app that has too many.
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -38,6 +48,11 @@ internal object CaptureWatchdog {
         }
     }
 
+    /** How late the check is that just arrived; null when it is not known. */
+    fun takeLateness(): Long? = dueAtMs
+        ?.let { (SystemClock.elapsedRealtime() - it).coerceAtLeast(0L) }
+        .also { dueAtMs = null }
+
     /**
      * Nobody records the route any more. That ends the activity readings too:
      * when the service died, nobody else asks Play services to stop them.
@@ -46,6 +61,7 @@ internal object CaptureWatchdog {
         store.newestActivityRecognitionGeneration?.let { generation ->
             runCatching { ActivityIntents.cancel(context, generation) }
         }
+        dueAtMs = null
         val alarms = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         runCatching { alarms.cancel(check(context)) }
     }
@@ -80,8 +96,9 @@ class CaptureWatchdogReceiver : BroadcastReceiver() {
             // A Pause or Stop may have been cut off before it ended the readings.
             TrackingServiceLifecycle.WatchdogAction.END -> CaptureWatchdog.cancel(context, store)
             TrackingServiceLifecycle.WatchdogAction.KEEP_WATCHING -> {
+                val lateMs = CaptureWatchdog.takeLateness()
                 CaptureWatchdog.arm(context)
-                LocationTrackingService.reviewAccess()
+                LocationTrackingService.onCheck(lateMs)
             }
             TrackingServiceLifecycle.WatchdogAction.RESTART ->
                 CaptureRestart.restart(context, store)

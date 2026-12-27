@@ -43,7 +43,7 @@
         "notificationText": "Recording your route",
         "iosTerminationRecoveryMode": "significantChange",
         "motionPolicyVersion": 2,
-        "samplingPolicyVersion": 2
+        "samplingPolicyVersion": 3
       },
       "expected": {
         "unfilteredMovingStream": false,
@@ -93,7 +93,7 @@
         "notificationText": "Recording your route",
         "iosTerminationRecoveryMode": "significantChange",
         "motionPolicyVersion": 2,
-        "samplingPolicyVersion": 2
+        "samplingPolicyVersion": 3
       },
       "expected": {
         "unfilteredMovingStream": false,
@@ -109,8 +109,8 @@
         "stationaryDesiredAccuracy": "precised",
         "movingDistanceFilterMeters": 5,
         "movingIntervalMs": 5000,
-        "stationaryDistanceFilterMeters": 20,
-        "stationaryIntervalMs": 20000,
+        "stationaryDistanceFilterMeters": 10,
+        "stationaryIntervalMs": 15000,
         "maximumAcceptedAccuracyMeters": 20.0,
         "maximumPlausibleSpeedMetersPerSecond": 70.0,
         "stationaryConfirmationMs": 90000,
@@ -143,7 +143,7 @@
         "notificationText": "Recording your route",
         "iosTerminationRecoveryMode": "significantChange",
         "motionPolicyVersion": 2,
-        "samplingPolicyVersion": 2
+        "samplingPolicyVersion": 3
       },
       "expected": {
         "unfilteredMovingStream": true,
@@ -193,7 +193,7 @@
         "notificationText": "Recording your route",
         "iosTerminationRecoveryMode": "significantChange",
         "motionPolicyVersion": 2,
-        "samplingPolicyVersion": 2
+        "samplingPolicyVersion": 3
       },
       "expected": {
         "unfilteredMovingStream": true,

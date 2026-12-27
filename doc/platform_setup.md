@@ -162,8 +162,22 @@ Android last ended the app.
 ### Google's wake-lock limit
 
 Google Play warns about apps that keep the processor awake for long in the
-background, and may show them less. A recording holds a partial wake lock
-while it runs, so an app that records for hours a day can go over the limit.
+background, and may show them less. A new route therefore holds its partial
+wake lock only while there is work to do, for example a second or less for each
+batch of fixes, and lets the phone sleep in between.
+
+Some phones wake up too late for that. The package finds out by itself:
+
+- For the first ten minutes after each update of your app it keeps the
+  processor awake as older versions did, and checks that nothing it does would
+  have been put off.
+- When fixes or its own checks arrive late, it keeps the processor awake again
+  for that recording and those of the next seven days.
+
+The support report shows how long the processor was kept awake
+(`processorHeldMs` in `recordingDays`), how long the phone slept (`asleepMs`)
+and, in `device`, why it may not sleep (`processorHeldBecause`). Routes with
+sensor fusion, and those started before version 2, keep the lock throughout.
 Check **Android vitals → Excessive partial wake locks** in Play Console after
 the release; [Store release](store_release.md#wake-locks) has the numbers.
 
@@ -316,10 +330,10 @@ active iOS manager continues collecting and journals fixes even if Flutter is
 temporarily suspended. The native manager is process-scoped, so rebuilding a
 Flutter engine or scene does not label the route interrupted.
 
-On Android, active tracking holds a partial wake lock for as long as native
-capture runs, so the processor stays awake with the screen off. It is released
-on Pause, End day, Complete, service
-failure, interruption, or service destruction. Motion fusion prefers wake-up
+On Android, the phone may sleep between two batches of fixes. Play services, the
+step counter, activity readings and an alarm wake it, and a partial wake lock
+keeps it awake until their work is done
+([details](#googles-wake-lock-limit)). Motion fusion prefers wake-up
 step, significant-motion, accelerometer, gyro, and rotation-vector sensors when
 the device provides them, which helps screen-off and pocketed routes keep fresh
 motion evidence. The wake lock does not improve satellite visibility; users may

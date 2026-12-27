@@ -72,6 +72,16 @@ final class _Pipeline {
     await _settle();
   }
 
+  /// The same, one fix after the other, as a phone delivers them live.
+  Future<void> runSlowly(SyntheticTrackingRoute route) async {
+    for (final fix in route.locations) {
+      final stored = (client as TrackingController).pointStream.first;
+      adapter.emitLocation(fix);
+      await stored.timeout(const Duration(seconds: 30));
+    }
+    await _settle();
+  }
+
   /// Waits until no statement has run for a few event-loop turns: session
   /// snapshots after a commit are published without being awaited.
   Future<void> _settle() async {
@@ -95,6 +105,7 @@ Future<(double, double)> _perFix(
   RouteRecordingDetail detail,
   SyntheticTrackingRoute Function(String trackId) route, {
   bool steps = false,
+  bool slowly = false,
 }) async {
   final pipeline = await _Pipeline.open(detail);
   final warm = syntheticWalk(
@@ -107,7 +118,7 @@ Future<(double, double)> _perFix(
   await pipeline.run(steps ? _withSteps(warm, 0) : warm);
   pipeline.log.clear();
   final measured = route(pipeline.trackId);
-  await pipeline.run(measured);
+  await (slowly ? pipeline.runSlowly(measured) : pipeline.run(measured));
   final fixes = measured.locations.length;
   return (
     pipeline.log.totalStatements / fixes,
@@ -153,48 +164,51 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   tearDown(() => pointBatchLimit = null);
 
-  for (final (mode, batchLimit, steadyCeiling, stepCeiling)
-      in <(String, int?, double, double)>[
-    // Fix by fix. Before the statement diet (2026-11-18): 25 per steady
-    // fix, about 35 with a step count.
-    ('per fix', 1, 18, 24),
-    // A burst stored in one transaction (FLT-02): one commit and one
-    // current-track read per batch instead of per fix.
-    ('batched', null, 16, 22),
+  // The most statements and round trips per fix, and the same with a step
+  // count on every fix.
+  for (final (mode, batchLimit, slowly, most, mostWithSteps)
+      in <(String, int?, bool, (double, double), (double, double))>[
+    // Without batches, for a fix that needs the slower path. Before the
+    // statement diet (2026-11-18): 25 per steady fix, about 35 with a step
+    // count.
+    ('per fix', 1, false, (16, 13), (21, 16)),
+    // One live fix after the other: 18 round trips, and 24 with steps, until
+    // the reads of its decision served its row too, and reads and writes went
+    // together (2026-12-27).
+    ('one by one', null, true, (14, 5), (18, 5)),
+    // Waiting fixes in one transaction (FLT-02): 15 and 21 round trips until
+    // the route's state stayed in memory and its rows were changed once per
+    // batch. At most 3 is the promise.
+    ('waiting', null, false, (2.1, 0.45), (2.3, 0.45)),
   ]) {
     for (final detail in <RouteRecordingDetail>[
       RouteRecordingDetail.clean,
       RouteRecordingDetail.full,
     ]) {
-      test(
-          'a steady walking fix stays within its SQLite budget '
-          '(${detail.name}, $mode)', () async {
-        pointBatchLimit = batchLimit;
-        final (statements, roundTrips) = await _perFix(detail, _steadyWalk);
-        // ignore: avoid_print
-        print('FLT-15 ${detail.name} $mode: '
-            '${statements.toStringAsFixed(1)} statements, '
-            '${roundTrips.toStringAsFixed(1)} round trips per fix');
-        expect(statements, lessThanOrEqualTo(steadyCeiling));
-        expect(roundTrips, lessThanOrEqualTo(steadyCeiling));
-      });
-
-      test(
-          'a walking fix with a step count stays within its budget '
-          '(${detail.name}, $mode)', () async {
-        pointBatchLimit = batchLimit;
-        final (statements, roundTrips) = await _perFix(
-          detail,
-          (trackId) => _withSteps(_steadyWalk(trackId), 100),
-          steps: true,
-        );
-        // ignore: avoid_print
-        print('FLT-15 ${detail.name} $mode with steps: '
-            '${statements.toStringAsFixed(1)} statements, '
-            '${roundTrips.toStringAsFixed(1)} round trips per fix');
-        expect(statements, lessThanOrEqualTo(stepCeiling));
-        expect(roundTrips, lessThanOrEqualTo(stepCeiling));
-      });
+      for (final (steps, ceiling) in <(bool, (double, double))>[
+        (false, most),
+        (true, mostWithSteps),
+      ]) {
+        test(
+            'a walking fix stays within its SQLite budget (${detail.name}, '
+            '$mode${steps ? ', with steps' : ''})', () async {
+          pointBatchLimit = batchLimit;
+          final (statements, roundTrips) = await _perFix(
+            detail,
+            steps
+                ? (trackId) => _withSteps(_steadyWalk(trackId), 100)
+                : _steadyWalk,
+            steps: steps,
+            slowly: slowly,
+          );
+          // ignore: avoid_print
+          print('FLT-15 ${detail.name} $mode${steps ? ' with steps' : ''}: '
+              '${statements.toStringAsFixed(1)} statements, '
+              '${roundTrips.toStringAsFixed(1)} round trips per fix');
+          expect(statements, lessThanOrEqualTo(ceiling.$1));
+          expect(roundTrips, lessThanOrEqualTo(ceiling.$2));
+        });
+      }
     }
   }
 }

@@ -81,7 +81,7 @@ void main() {
     expect(
       detail(RouteCaptureIntent.adaptive, TrackingAccuracy.high),
       'Moving: a fix every 5 s and at each turn. Still: slows to '
-      'every 20 s or 20 m. Records stops; keeps fixes within 20 m (35 m '
+      'every 15 s or 10 m. Records stops; keeps fixes within 20 m (35 m '
       'while riding).',
     );
     expect(

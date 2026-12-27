@@ -50,7 +50,8 @@ internal class StationaryPolicyV2(
         val observedAtMs: Long,
     )
 
-    private data class Evidence(
+    /** Where a usable fix was, or the centre of several. */
+    data class Evidence(
         val latitude: Double,
         val longitude: Double,
         val sigmaMeters: Double,
@@ -67,6 +68,14 @@ internal class StationaryPolicyV2(
     /** Whether a still episode is current. */
     val stillEpisodeActive: Boolean
         get() = episodeStartedAtMs != null
+
+    /** Where the phone stands during the stationary profile, once it is known. */
+    val place: Evidence?
+        get() = anchor
+
+    /** Where it stood when the stationary profile last ended. */
+    var leftPlace: Evidence? = null
+        private set
 
     private var candidateSinceMs: Long? = null
     private var episodeStartedAtMs: Long? = null
@@ -152,6 +161,21 @@ internal class StationaryPolicyV2(
         return evaluate(fix.observedAtMs)
     }
 
+    /**
+     * Back to the stop at [place]: what looked like a departure was none
+     * ([StopSamplingPolicy]).
+     */
+    fun returnTo(place: Evidence, nowMs: Long) {
+        window.clear()
+        movingRun = 0
+        candidateSinceMs = nowMs
+        episodeStartedAtMs = nowMs
+        enterStationary(place, REASON_RETURNED)
+    }
+
+    /** Ends the stop at a fix that shows movement inside its radius. */
+    fun endForSpeed(atMs: Long): Profile = endEpisode(atMs, REASON_SPEED_AT_STOP)
+
     /** Advances time-based rules: episode promotion and stationary entry. */
     fun evaluate(nowMs: Long): Profile {
         while (window.isNotEmpty() && nowMs - window.first().observedAtMs > confirmationMs) {
@@ -232,7 +256,10 @@ internal class StationaryPolicyV2(
     }
 
     private fun endEpisode(atMs: Long, reason: String): Profile {
-        if (profile == Profile.STATIONARY) lastTransitionReason = reason
+        if (profile == Profile.STATIONARY) {
+            lastTransitionReason = reason
+            leftPlace = anchor
+        }
         episodeStartedAtMs = null
         candidateSinceMs = null
         movingRun = 0
@@ -246,7 +273,7 @@ internal class StationaryPolicyV2(
         return profile
     }
 
-    private fun isMovingReading(reading: Reading): Boolean {
+    fun isMovingReading(reading: Reading): Boolean {
         if (reading.type !in MOVING_TYPES) return false
         val threshold = if (reading.type == AUTOMOTIVE) {
             max(movingConfidenceThreshold, VEHICLE_CONFIDENCE_THRESHOLD)
@@ -256,7 +283,7 @@ internal class StationaryPolicyV2(
         return reading.confidence >= threshold
     }
 
-    private fun evidenceOf(fix: Fix): Evidence? {
+    fun evidenceOf(fix: Fix): Evidence? {
         val accuracy = fix.accuracyMeters ?: return null
         if (fix.mocked || !accuracy.isFinite() || accuracy <= 0.0) return null
         if (accuracy > max(maximumAcceptedAccuracyMeters, ENTRY_MAXIMUM_ACCURACY_METERS)) return null
@@ -301,6 +328,10 @@ internal class StationaryPolicyV2(
         const val REASON_DOPPLER = "doppler"
         const val REASON_SUSTAINED_DISPLACEMENT = "sustained_displacement"
         const val REASON_ACTIVITY_UNAVAILABLE = "activity_unavailable"
+
+        // Sampling policy 3 only.
+        const val REASON_SPEED_AT_STOP = "speed_at_stop"
+        const val REASON_RETURNED = "returned_to_stop"
 
         // Uncertainty model v1, mirrored from Dart `UncertaintyModel`.
         private const val MINIMUM_SIGMA_METERS = 1.5
@@ -360,11 +391,18 @@ internal class StationaryPolicyV2(
             }
         }
 
-        private fun distanceMeters(from: Evidence, to: Evidence): Double {
+        /** Whether [fix] can still be at [place]. */
+        fun isInside(place: Evidence, fix: Evidence): Boolean =
+            distanceMeters(place, fix) <= holdRadiusMeters(place.sigmaMeters, fix.sigmaMeters)
+
+        private fun distanceMeters(from: Evidence, to: Evidence): Double =
+            distanceMeters(from, to.latitude, to.longitude)
+
+        fun distanceMeters(from: Evidence, latitude: Double, longitude: Double): Double {
             val phi1 = Math.toRadians(from.latitude)
-            val phi2 = Math.toRadians(to.latitude)
+            val phi2 = Math.toRadians(latitude)
             val deltaPhi = phi2 - phi1
-            val deltaLambda = Math.toRadians(to.longitude - from.longitude)
+            val deltaLambda = Math.toRadians(longitude - from.longitude)
             val h = sin(deltaPhi / 2) * sin(deltaPhi / 2) +
                 cos(phi1) * cos(phi2) * sin(deltaLambda / 2) * sin(deltaLambda / 2)
             return 2 * EARTH_RADIUS_METERS * asin(min(1.0, sqrt(h)))

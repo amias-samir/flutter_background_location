@@ -262,18 +262,39 @@ await tracking.privacy.deleteRecordedTrack(
 - Managed exports are the files `exportTrackV2` wrote. They are listed by
   `tracking.managedExports.listManagedExports(trackId)`
   and removed one by one with `deleteManagedExport(exportId)`.
-- The package keeps no list of files from `exportTrack` and `exportTrip`, and
-  Delete and Erase leave them. Keep the `TrackExportResult` and call
-  `deleteExport(result)`; delete a Trip's file yourself.
+- Files from `exportTrack` and `exportTrip` are left by Delete and Erase. Call
+  `tracking.exportFiles.deleteExport(result)` or `deleteTripExport(result)`
+  with the result you got.
 
 If you built the client yourself with the `TrackingClient()` constructor,
 create `TrackExportServiceV2` and `TrackingPrivacyService` with the same
 repository, adapter and owner.
 
 Retry a command with the same optional `operationId` for idempotent recovery.
-Erase is logical deletion across package-managed storage; SQLite and flash
-hardware do not provide a physical secure-erasure guarantee, and the package
-cannot remove a route file copied by another application or user.
+Whatever is deleted is overwritten in the database, its log and the phone's
+own store of waiting fixes. Flash memory may still hold old copies that only
+special equipment can read, and the package cannot remove a file that another
+app or person copied.
+
+## Erasing a person
+
+When somebody deletes their account, erase everything the phone has of them:
+
+```dart
+final report = await tracking.storage.eraseEverything(confirmed: true);
+if (report.status == 'partial') {
+  // Something could not be removed yet; report.artifacts says what. Call it
+  // again later.
+}
+```
+
+It ends a recording and exports in progress and removes all routes and Trips of
+the signed-in person, uploads still waiting, their export files, the files made for
+sharing and what is left of a damaged database. Other accounts on the phone
+keep their routes. When the app is closed in the middle, call it again.
+
+Two things are out of its reach: files somebody moved or shared elsewhere, and
+files that `exportTrack` or `exportTrip` wrote before version 2.0.0.
 
 ## Deleting a selected recorded route
 

@@ -85,7 +85,17 @@ class TrackingConfigurationTest {
         val custom = TrackingConfiguration.fromMap(mapOf("samplingPolicyVersion" to 2))
         assertEquals(2, custom.samplingPolicyVersion)
         assertEquals(true, custom.usesSamplingPolicyV2)
+        assertEquals(false, custom.usesSamplingPolicyV3)
+        val current = TrackingConfiguration.fromMap(mapOf("samplingPolicyVersion" to 3))
+        assertEquals(true, current.usesSamplingPolicyV2)
+        assertEquals(true, current.usesSamplingPolicyV3)
+        assertEquals(
+            false,
+            TrackingConfiguration.fromMap(mapOf("samplingPolicyVersion" to 3, "accuracy" to "medium"))
+                .usesSamplingPolicyV3,
+        )
         // Resume and recovery read the persisted JSON.
+        assertEquals(3, TrackingConfiguration.fromJson(current.toJson()).samplingPolicyVersion)
         assertEquals(2, TrackingConfiguration.fromJson(custom.toJson()).samplingPolicyVersion)
         assertEquals(1, TrackingConfiguration.fromJson(TrackingConfiguration().toJson()).samplingPolicyVersion)
     }

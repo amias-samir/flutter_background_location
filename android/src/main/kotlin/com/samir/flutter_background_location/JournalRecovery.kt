@@ -20,6 +20,9 @@ internal object JournalRecovery {
 
     fun damagedFile(database: File): File = File("${database.absolutePath}.damaged")
 
+    /** The copy from before that one; only the route database keeps it. */
+    fun olderFile(database: File): File = File("${database.absolutePath}.damaged-older")
+
     /**
      * Moves [database] and its log aside, as the damaged copy of
      * [replacement]; true when the path is free again.
@@ -42,14 +45,32 @@ internal object JournalRecovery {
         return true
     }
 
-    fun deleteDamaged(database: File) {
+    /** Makes room for the next copy; a third one replaces the older one. */
+    fun keepOlder(database: File, replacement: File) {
         val damaged = damagedFile(database)
-        for (suffix in listOf("", "-shm") + sidecars) File("${damaged.absolutePath}$suffix").delete()
+        if (damaged.exists()) deleteCopy(olderFile(database))
+        moveCopy(damaged, olderFile(replacement))
+    }
+
+    /** Moves a [copy] with its log; one that is already at [place] goes. */
+    fun moveCopy(copy: File, place: File) {
+        if (!copy.exists()) return
+        deleteCopy(place)
+        for (suffix in sidecars + "") {
+            File("${copy.absolutePath}$suffix").renameTo(File("${place.absolutePath}$suffix"))
+        }
+    }
+
+    fun deleteDamaged(database: File) = deleteCopy(damagedFile(database))
+
+    private fun deleteCopy(copy: File) {
+        for (suffix in listOf("", "-shm") + sidecars) File("${copy.absolutePath}$suffix").delete()
     }
 
     fun deleteExpired(database: File, nowMs: Long) {
-        val damaged = damagedFile(database)
-        if (damaged.exists() && nowMs - damaged.lastModified() > KEEP_MS) deleteDamaged(database)
+        for (copy in listOf(damagedFile(database), olderFile(database))) {
+            if (copy.exists() && nowMs - copy.lastModified() > KEEP_MS) deleteCopy(copy)
+        }
     }
 }
 

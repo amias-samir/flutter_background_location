@@ -15,6 +15,7 @@ List<Object> _all(Tracking tracking) => <Object>[
       tracking.managedExports,
       tracking.exportFiles,
       tracking.privacy,
+      tracking.storage,
       tracking.diagnostics,
       tracking.quality,
       tracking.geometry,
@@ -38,8 +39,8 @@ void main() {
   });
 
   test('the test fakes have the same features', () {
-    expect(_all(FakeTrackingController(owner: _owner)), hasLength(11));
-    expect(_all(FakeTrackingTripController(owner: _owner)), hasLength(11));
+    expect(_all(FakeTrackingController(owner: _owner)), hasLength(12));
+    expect(_all(FakeTrackingTripController(owner: _owner)), hasLength(12));
   });
 
   test('a fake returns what the test sets', () async {

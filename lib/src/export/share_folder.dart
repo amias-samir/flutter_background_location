@@ -19,14 +19,22 @@ final class ShareFolder {
   final Future<Directory> Function() _cache;
   final Duration staleAfter;
 
+  Future<Directory> _folder() async => Directory(
+        path_util.join(
+          (await _cache()).path,
+          'flutter_background_location_share',
+        ),
+      );
+
+  /// Deletes every copy.
+  Future<void> clear() async {
+    final folder = await _folder();
+    if (await folder.exists()) await folder.delete(recursive: true);
+  }
+
   /// The folder, without old copies.
   Future<Directory> open() async {
-    final folder = Directory(
-      path_util.join(
-        (await _cache()).path,
-        'flutter_background_location_share',
-      ),
-    );
+    final folder = await _folder();
     await folder.create(recursive: true);
     final threshold = DateTime.now().toUtc().subtract(staleAfter);
     await for (final entity in folder.list(followLinks: false)) {

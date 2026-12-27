@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../domain/tracking_start.dart';
+import '../storage/point_layout_repository.dart';
 import '../storage/track_repository.dart';
 import 'route_detail_service.dart';
 
@@ -107,6 +108,13 @@ final class RouteUpkeep {
   Future<void> _run() async {
     // The read that asked returns first.
     await Future<void>.delayed(Duration.zero);
+    if (details.routesIncomplete) {
+      if (!await details.routesRestored()) {
+        // The next opening goes on.
+        _wanted.clear();
+        _catchUp = false;
+      }
+    }
     while (!_stopped && (_wanted.isNotEmpty || _catchUp)) {
       await _prepareWanted();
       if (_stopped || !_catchUp) continue;
@@ -116,6 +124,7 @@ final class RouteUpkeep {
         () => details.backfillReviews(owner: owner, beforeEach: _betweenRoutes),
         () => details.backfillStops(owner: owner, beforeEach: _betweenRoutes),
         _compact,
+        _pack,
       ]) {
         if (_stopped) return;
         try {
@@ -199,6 +208,21 @@ final class RouteUpkeep {
     final compaction = store as RecordingDetailRepository;
     while (!_stopped && await compaction.compactCleanRoutes(owner: owner) > 0) {
       await _prepareWanted();
+    }
+  }
+
+  /// Moves the points of finished routes to the smaller layout, which changes
+  /// nothing anyone reads.
+  Future<void> _pack() async {
+    final store = details.repository;
+    if (store is! PointLayoutRepository) return;
+    final layout = store as PointLayoutRepository;
+    while (!_stopped) {
+      final waiting = await layout.tracksAwaitingPacking();
+      if (waiting.isEmpty) return;
+      for (final trackId in waiting) {
+        await layout.packTrack(trackId, betweenSteps: _betweenRoutes);
+      }
     }
   }
 

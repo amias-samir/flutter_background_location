@@ -306,6 +306,33 @@ final class TrackExportServiceV2
     );
   }
 
+  /// Deletes files of exports that never ended, whatever their age. No export
+  /// may run meanwhile.
+  Future<void> deleteUnfinished() async {
+    if (_useAndroidNativeDestination) {
+      final protocol = await _nativeProtocol();
+      if (!protocol.supports(
+        NativeTrackingCapabilities.unfinishedExportDeletion,
+      )) {
+        return;
+      }
+      await callExport<Object?>(
+        _methodChannel,
+        'deleteUnfinishedExports',
+        <String, Object?>{'directoryName': directoryName},
+      );
+      return;
+    }
+    final Directory folder;
+    try {
+      folder = await _exportFolder();
+    } on MissingPluginException {
+      // Without a folder nothing was ever exported to it.
+      return;
+    }
+    await deleteUnfinishedExports(folder, olderThan: Duration.zero);
+  }
+
   Future<Directory> _exportFolder() async {
     final provider = _exportDirectoryProvider;
     if (provider != null) {

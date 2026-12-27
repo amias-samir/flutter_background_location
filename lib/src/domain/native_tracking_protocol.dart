@@ -125,6 +125,15 @@ abstract final class NativeTrackingCapabilities {
   /// interval or a turn from an unfiltered 1 Hz stream.
   static const fixSamplingV2 = 'fix_sampling_v2';
 
+  /// Native code applies `samplingPolicyVersion` 3: what looked like a
+  /// departure and was none ends at the stop rate again, and a long stop
+  /// needs no satellites until something moves.
+  static const stopSamplingV3 = 'stop_sampling_v3';
+
+  /// Android keeps the phone awake for an upload (`holdProcessor`,
+  /// `releaseProcessor`), because it may sleep while a route records.
+  static const processorHold = 'processor_hold';
+
   /// Native code honours `recordingDetail` (`full` or `clean`) sent with
   /// `initialize` and keeps it for starts before Dart runs: in `clean` it
   /// keeps no step-counter diagnostics and replaces raw platform error text
@@ -138,6 +147,18 @@ abstract final class NativeTrackingCapabilities {
   /// `prepareRouteDatabase` can say whether the route database is where the
   /// host's backup choice wants it, and why not (`detailed`).
   static const routeDatabaseStatus = 'route_database_status';
+
+  /// Native code looks for damage in the route database, once a day, and can
+  /// set the file aside (`checkRouteDatabase`, `setAsideRouteDatabase`).
+  static const routeDatabaseCheck = 'route_database_check';
+
+  /// Native code can say how much space is left, and how much the exports
+  /// take up (`getStorageReport`).
+  static const storageReport = 'storage_report';
+
+  /// Android can delete the files of exports that never ended
+  /// (`deleteUnfinishedExports`). On an iPhone Dart does it.
+  static const unfinishedExportDeletion = 'unfinished_export_deletion';
 
   /// Native code waits while the phone cannot record (`captureBlocker` in
   /// status), and continues by itself.

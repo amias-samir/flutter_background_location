@@ -95,13 +95,82 @@ class RouteDatabaseLocationTest {
         assertTrue(noBackup.isDirectory)
         val copy = File("${protected.absolutePath}.damaged")
         assertEquals("damaged routes", copy.readText())
-        assertEquals("log", File("${copy.absolutePath}-wal").readText())
+        // Dart opens the copy without a log.
+        assertFalse(File("${copy.absolutePath}-wal").exists())
 
         // Its age counts from now, although nobody recorded for months.
         assertEquals(at(protected), resolve())
         assertTrue(copy.exists())
         resolve(nowMs = System.currentTimeMillis() + JournalRecovery.KEEP_MS + 60_000L)
         assertFalse(copy.exists())
+    }
+
+    @Test
+    fun `a second damaged database does not replace the first one`() {
+        noBackup.mkdirs()
+        val copy = File("${protected.absolutePath}.damaged")
+        val older = File("${protected.absolutePath}.damaged-older")
+        for (name in listOf("first", "second", "third")) {
+            protected.writeText(name)
+            resolve(damaged = true)
+        }
+        assertEquals("third", copy.readText())
+        assertEquals("second", older.readText())
+
+        protected.writeText("fourth")
+        assertTrue(RouteDatabaseLocation.setAside(protected))
+        assertEquals("fourth", copy.readText())
+        assertEquals("third", older.readText())
+
+        val setAsideAt = 1_000_000_000L
+        copy.setLastModified(setAsideAt)
+        older.setLastModified(setAsideAt)
+        resolve(nowMs = setAsideAt + JournalRecovery.KEEP_MS + 1L)
+        assertFalse(copy.exists())
+        assertFalse(older.exists())
+    }
+
+    @Test
+    fun `damaged copies go where the database goes`() {
+        noBackup.mkdirs()
+        usual.writeText("routes")
+        File("${usual.absolutePath}.damaged").writeText("damaged")
+        File("${usual.absolutePath}.damaged-wal").writeText("log")
+        File("${usual.absolutePath}.damaged-older").writeText("older")
+
+        assertEquals(at(protected), resolve())
+        assertEquals(emptyList<String>(), usual.parentFile!!.list()!!.toList())
+        assertEquals("damaged", File("${protected.absolutePath}.damaged").readText())
+        assertEquals("log", File("${protected.absolutePath}.damaged-wal").readText())
+        assertEquals("older", File("${protected.absolutePath}.damaged-older").readText())
+
+        // Damaged and moved at once: the copy from before comes along too.
+        assertEquals(at(usual), resolve(include = true, damaged = true))
+        assertEquals(emptyList<String>(), noBackup.list()!!.toList())
+        assertEquals("routes", File("${usual.absolutePath}.damaged").readText())
+        assertEquals("damaged", File("${usual.absolutePath}.damaged-older").readText())
+    }
+
+    @Test
+    fun `copies stay beside a database that could not be moved`() {
+        usual.writeText("routes")
+        File("${usual.absolutePath}.damaged").writeText("damaged")
+        assertEquals(at(usual, "open_elsewhere"), resolve { "wal" })
+        assertEquals("damaged", File("${usual.absolutePath}.damaged").readText())
+    }
+
+    @Test
+    fun `a copy too damaged for SQLite is kept with its log`() {
+        usual.writeText("damaged routes")
+        File("${usual.absolutePath}-wal").writeText("log")
+
+        assertEquals(
+            at(protected),
+            resolve(damaged = true) { throw IllegalStateException("damaged") },
+        )
+        val copy = File("${protected.absolutePath}.damaged")
+        assertEquals("damaged routes", copy.readText())
+        assertEquals("log", File("${copy.absolutePath}-wal").readText())
     }
 
     @Test

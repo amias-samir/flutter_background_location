@@ -9,6 +9,8 @@ import '../domain/step_coverage.dart';
 import '../domain/track.dart';
 import '../domain/track_point.dart';
 import '../domain/tracking_continuity.dart';
+import 'point_layout_store.dart';
+import 'sqlite_question.dart';
 
 /// Schema 17: route details kept in the route database as a route records,
 /// so hosts read them instead of computing them.
@@ -19,7 +21,7 @@ import '../domain/tracking_continuity.dart';
 abstract final class RouteSummaryStore {
   /// Bumped when a summary's definition changes; rows written under an older
   /// definition are recomputed when the database opens. Version 3 counts
-  /// recording time by the evidence for it ([_recordingMs]) and takes out
+  /// recording time by the evidence for it ([_timesQuestion]) and takes out
   /// steps of another route.
   static const summaryVersion = 3;
 
@@ -171,43 +173,57 @@ abstract final class RouteSummaryStore {
         ],
       );
 
-  /// After a point of [trackId] was stored.
-  static Future<void> onPointStored(
-    DatabaseExecutor database, {
-    required String trackId,
-    required bool accepted,
-    required DateTime capturedAt,
-    required double? speed,
-    required double? speedAccuracy,
-    required double maximumPlausibleSpeedMetersPerSecond,
-    required DateTime now,
+  /// After points of [trackId] were stored, in the order they were.
+  ///
+  /// [summary] is the summary row as it was before them, and [writes] what is
+  /// still to be written for them.
+  static Future<void> onPointsStored(
+    DatabaseExecutor database,
+    String trackId,
+    AddedPoints added, {
     Map<String, Object?>? summary,
+    Batch? writes,
   }) async {
+    if (summary == null) {
+      await writes?.commit(noResult: true);
+      writes = null;
+    }
     final current = summary ?? await _summaryRow(database, trackId);
     if (current == null) return;
-    final recording = await _recordingMs(database, trackId, summary: current);
-    final stopped = (current['stopped_ms'] as num?)?.toInt() ?? 0;
+    final answers = await SqliteQuestion.askAll(
+      database,
+      <SqliteQuestion>[
+        await _timesQuestion(database, trackId, summary: current),
+        if (added.steps != null)
+          await _stepsQuestion(database, trackId, summary: current),
+      ],
+      writes: writes,
+    );
+    final times = _RouteTimes.of(answers.first);
+    final stopped = added.changesStops
+        ? times.stoppedMs
+        : (current['stopped_ms'] as num?)?.toInt() ?? 0;
     final fastest = (current['max_speed_mps'] as num?)?.toDouble();
-    final measured = accepted &&
-            speed != null &&
-            speed.isFinite &&
-            speed >= 0 &&
-            speed <= maximumPlausibleSpeedMetersPerSecond &&
-            (speedAccuracy == null ||
-                speedAccuracy <= maximumSpeedAccuracyMetersPerSecond)
-        ? speed
-        : null;
     await database.update(
       'track_summaries',
       <String, Object?>{
-        if (accepted && current['first_fix_at'] == null)
-          'first_fix_at': _timestamp(capturedAt),
-        if (accepted) 'last_fix_at': _timestamp(capturedAt),
-        if (measured != null && (fastest == null || measured > fastest))
+        if (added.firstAcceptedAt case final first?
+            when current['first_fix_at'] == null)
+          'first_fix_at': _timestamp(first),
+        if (added.lastAcceptedAt case final last?)
+          'last_fix_at': _timestamp(last),
+        if (added.fastest case final measured?
+            when fastest == null || measured > fastest)
           'max_speed_mps': measured,
-        'recording_ms': recording,
-        'moving_ms': math.max(0, recording - stopped),
-        'updated_at': _timestamp(now),
+        if (added.changesStops) ...<String, Object?>{
+          'stop_count': times.stopCount,
+          'stopped_ms': stopped,
+        },
+        if (added.steps case (final generation, final count)?)
+          ..._stepTotals(answers.last, generation, count),
+        'recording_ms': times.recordingMs,
+        'moving_ms': math.max(0, times.recordingMs - stopped),
+        'updated_at': _timestamp(added.now!),
       },
       where: 'track_id = ?',
       whereArgs: <Object?>[trackId],
@@ -223,12 +239,13 @@ abstract final class RouteSummaryStore {
   }) async {
     final current = await _summaryRow(database, trackId);
     if (current == null) return;
-    final (count, stopped) = await _stops(database, trackId);
+    final times = await _times(database, trackId);
+    final stopped = times.stoppedMs;
     final recording = (current['recording_ms'] as num?)?.toInt() ?? 0;
     await database.update(
       'track_summaries',
       <String, Object?>{
-        'stop_count': count,
+        'stop_count': times.stopCount,
         'stopped_ms': stopped,
         'moving_ms': math.max(0, recording - stopped),
         'updated_at': _timestamp(now),
@@ -325,88 +342,104 @@ abstract final class RouteSummaryStore {
     required int stepCount,
     StepCoverage? coverage,
     required DateTime now,
-    Map<String, Object?>? summary,
   }) async {
-    final current = summary ?? await _summaryRow(database, trackId);
+    final current = await _summaryRow(database, trackId);
     if (current == null) return (null, null);
     final key = generation ?? '';
-    final rows = await database.query(
-      'track_step_generations',
-      where: 'track_id = ? AND capture_generation_id = ? '
-          'AND review_run_id IS NULL',
-      whereArgs: <Object?>[trackId, key],
-      limit: 1,
+    final (stored, previous) =
+        await stepGeneration(database, trackId, key, summary: current);
+    final change = StepCountChange.of(
+      stored: stored,
+      previousCount: previous,
+      trackId: trackId,
+      segmentId: segmentId,
+      generation: key,
+      stepCount: stepCount,
+      coverage: coverage,
+      now: now,
     );
-    final existing = rows.isEmpty ? null : rows.single;
-    // A route recording across the schema 18 upgrade kept its newest
-    // generation's count in the summary row.
-    final previous = (existing?['step_count'] as num?)?.toInt() ??
-        (current['step_generation'] == key
-            ? (current['step_last_count'] as num?)?.toInt()
-            : null);
-    final delta = stepCount - (previous ?? 0);
-    final before = existing?['coverage_state'] as String?;
-    final stoppedBefore = existing?['stopped_at'] as String?;
-    final stoppedAt = _stepsStoppedAtAfter(
-      stoppedBefore,
-      coverage,
-      rose: delta > 0,
-    );
-    final rowSegment = existing?['segment_id'] as String? ?? segmentId;
-    final values = <String, Object?>{
-      'step_count': math.max(stepCount, previous ?? 0),
-      if (coverage?.lastRiseAt case final rise?)
-        'last_rise_at': _timestamp(rise),
-      if (coverage?.countedThrough case final through?)
-        'counted_through': _timestamp(through),
-      if (coverage != null) 'coverage_state': coverage.state.name,
-      if (coverage != null) 'decided_by': 'native',
-      'stopped_at': stoppedAt,
-      'updated_at': _timestamp(now),
-    };
-    if (existing == null) {
-      await database.insert('track_step_generations', <String, Object?>{
-        'id': 'live:$trackId:$key',
-        'track_id': trackId,
-        'segment_id': rowSegment,
-        'capture_generation_id': key,
-        ...values,
-      });
-    } else if (delta > 0 ||
-        coverage != null && coverage.state.name != before ||
-        stoppedAt != stoppedBefore) {
-      await database.update(
-        'track_step_generations',
-        values,
-        where: 'id = ?',
-        whereArgs: <Object?>[existing['id']],
-      );
-    }
-    if (delta > 0) {
-      await database.rawUpdate(
-        '''
-        UPDATE track_segments SET step_count = COALESCE(step_count, 0) + ?
-        WHERE id = ?
-        ''',
-        <Object?>[delta, rowSegment],
-      );
-    }
-    if (delta > 0 || stoppedAt != stoppedBefore || existing == null) {
+    final batch = database.batch();
+    change.write(batch);
+    await batch.commit(noResult: true);
+    if (change.changesTotals) {
       await database.update(
         'track_summaries',
         <String, Object?>{
-          'step_generation': key,
-          'step_last_count': math.max(stepCount, previous ?? 0),
-          'step_count': await _steps(database, trackId),
-          'step_count_stopped_at':
-              await _stepsStoppedAt(database, trackId, summary: current),
+          ..._stepTotals(
+            await (await _stepsQuestion(database, trackId, summary: current))
+                .ask(database),
+            key,
+            change.count,
+          ),
           'updated_at': _timestamp(now),
         },
         where: 'track_id = ?',
         whereArgs: <Object?>[trackId],
       );
     }
-    return (before, coverage?.state.name ?? before);
+    return (change.coverageBefore, change.coverageAfter);
+  }
+
+  static Map<String, Object?> _stepTotals(
+    SqliteRows answer,
+    String generation,
+    int count,
+  ) =>
+      <String, Object?>{
+        'step_generation': generation,
+        'step_last_count': count,
+        'step_count': _stepsFrom(answer),
+        'step_count_stopped_at': answer.single['stopped_at'],
+      };
+
+  /// The live row of a capture generation, null for a new one, and the count
+  /// it goes on from.
+  static Future<(Map<String, Object?>?, int?)> stepGeneration(
+    DatabaseExecutor database,
+    String trackId,
+    String generation, {
+    Map<String, Object?>? summary,
+  }) async {
+    final rows =
+        await stepGenerationQuestion(trackId, generation).ask(database);
+    final stored = rows.firstOrNull;
+    return stepGenerationFrom(
+      stored,
+      generation,
+      stored?['step_count'] == null
+          ? summary ?? await _summaryRow(database, trackId)
+          : null,
+    );
+  }
+
+  static SqliteQuestion stepGenerationQuestion(
+    String trackId,
+    String generation,
+  ) =>
+      SqliteQuestion(
+        'SELECT * FROM track_step_generations WHERE track_id = ? '
+        'AND capture_generation_id = ? AND review_run_id IS NULL LIMIT 1',
+        <Object?>[trackId, generation],
+      );
+
+  /// What [stepGeneration] returns for the [stored] row, with the route's
+  /// [summary] row.
+  static (Map<String, Object?>?, int?) stepGenerationFrom(
+    Map<String, Object?>? stored,
+    String generation,
+    Map<String, Object?>? summary,
+  ) {
+    if (stored?['step_count'] case final num count) {
+      return (stored, count.toInt());
+    }
+    // A route recording across the schema 18 upgrade kept its newest
+    // generation's count in the summary row.
+    return (
+      stored,
+      summary?['step_generation'] == generation
+          ? (summary?['step_last_count'] as num?)?.toInt()
+          : null,
+    );
   }
 
   /// Whether the steps of capture generation [generation] were counted for
@@ -449,12 +482,15 @@ abstract final class RouteSummaryStore {
       <Object?>[trackId],
     );
     for (final row in shared) {
-      final fixes = await database.query(
-        'track_points',
-        columns: <String>['id'],
-        where: 'track_id = ? AND capture_generation_id = ?',
-        whereArgs: <Object?>[trackId, row['capture_generation_id']],
-        limit: 1,
+      final fixes = await database.rawQuery(
+        '''
+        SELECT 1 FROM track_points AS point
+        LEFT JOIN capture_contexts AS context ON context.id = point.context_id
+        WHERE point.track_id = ?
+          AND ${PointLayoutStore.valueSql('capture_generation_id')} = ?
+        LIMIT 1
+        ''',
+        <Object?>[trackId, row['capture_generation_id']],
       );
       if (fixes.isNotEmpty) continue;
       await database.delete(
@@ -477,36 +513,6 @@ abstract final class RouteSummaryStore {
     }
   }
 
-  /// Where a generation's count stops being complete after [coverage]
-  /// arrives: the last rise of a stalled counter or the last count of a
-  /// generation that ended unflushed, kept at its earliest; a rise while
-  /// counting with nothing uncounted clears it.
-  static String? _stepsStoppedAtAfter(
-    String? before,
-    StepCoverage? coverage, {
-    required bool rose,
-  }) {
-    if (coverage == null) return before;
-    final state = coverage.state;
-    if (state == StepCoverageState.stalled) {
-      return before ??
-          _optionalTimestamp(coverage.lastRiseAt ?? coverage.countedThrough);
-    }
-    if (state == StepCoverageState.endedUnflushed) {
-      return before ??
-          _optionalTimestamp(coverage.countedThrough ?? coverage.lastRiseAt);
-    }
-    if (state == StepCoverageState.counting &&
-        rose &&
-        coverage.uncounted == Duration.zero) {
-      return null;
-    }
-    return before;
-  }
-
-  static String? _optionalTimestamp(DateTime? value) =>
-      value == null ? null : _timestamp(value);
-
   /// After [trackId]'s segment step counts changed.
   static Future<void> onStepsChanged(
     DatabaseExecutor database,
@@ -516,7 +522,9 @@ abstract final class RouteSummaryStore {
       database.update(
         'track_summaries',
         <String, Object?>{
-          'step_count': await _steps(database, trackId),
+          'step_count': _stepsFrom(
+            await (await _stepsQuestion(database, trackId)).ask(database),
+          ),
           'updated_at': _timestamp(now),
         },
         where: 'track_id = ?',
@@ -589,10 +597,9 @@ abstract final class RouteSummaryStore {
     if (hasRuns) await _fillRunDecisions(database, trackId);
     if (hasGaps) await _fillGapDecisions(database, trackId);
     if (hasStepRows) await _dropForeignSteps(database, trackId);
-    final (stopCount, stopped) = tables.contains('track_stops')
-        ? await _stops(database, trackId)
-        : (0, 0);
-    final recording = hasSegments ? await _recordingMs(database, trackId) : 0;
+    final _RouteTimes(:recordingMs, :stopCount, :stoppedMs) = hasSegments
+        ? await _times(database, trackId)
+        : const _RouteTimes(recordingMs: 0, stopCount: 0, stoppedMs: 0);
     final pointColumns = tables.contains('track_points')
         ? await _columnNames(database, 'track_points')
         : const <String>{};
@@ -659,21 +666,23 @@ abstract final class RouteSummaryStore {
             .single['count']
         : 0;
     final existing = await _summaryRow(database, trackId);
+    final steps = hasSegments
+        ? await (await _stepsQuestion(database, trackId)).ask(database)
+        : null;
     final values = <String, Object?>{
       'summary_version': summaryVersion,
       'first_fix_at': fixes['first_fix_at'],
       'last_fix_at': fixes['last_fix_at'],
-      'recording_ms': recording,
-      'moving_ms': math.max(0, recording - stopped),
-      'stopped_ms': stopped,
+      'recording_ms': recordingMs,
+      'moving_ms': math.max(0, recordingMs - stoppedMs),
+      'stopped_ms': stoppedMs,
       'stop_count': stopCount,
       'max_speed_mps': (fastest as num?)?.toDouble(),
       'quality_event_count': (runs['quality_events'] as num?)?.toInt() ?? 0,
       'stop_evidence_run_count': (runs['stop_evidence'] as num?)?.toInt() ?? 0,
       'visible_gap_count': (visibleGaps as num?)?.toInt() ?? 0,
-      'step_count': hasSegments ? await _steps(database, trackId) : null,
-      if (hasStepRows)
-        'step_count_stopped_at': await _stepsStoppedAt(database, trackId),
+      'step_count': steps == null ? null : _stepsFrom(steps),
+      if (hasStepRows) 'step_count_stopped_at': steps?.single['stopped_at'],
       'updated_at': _timestamp(now),
     };
     // Decided once, from the live rows: a later review adds its own.
@@ -987,8 +996,9 @@ abstract final class RouteSummaryStore {
     Map<String, Object?> track,
   ) {
     if (row['summary_version'] != _placeholderVersion) return row;
-    final started = _microseconds(track['started_at']);
-    final ended = _microseconds(track['ended_at'] ?? track['last_point_at']);
+    final started = _RouteTimes._microseconds(track['started_at']);
+    final ended =
+        _RouteTimes._microseconds(track['ended_at'] ?? track['last_point_at']);
     final elapsed = started == null || ended == null
         ? 0
         : math.max(0, (ended - started) ~/ 1000);
@@ -1065,27 +1075,16 @@ abstract final class RouteSummaryStore {
         : ('track_id = ? AND review_run_id = ?', <Object?>[trackId, runId]);
   }
 
-  /// [trackId]'s summary row, for the per-fix writers to share: a row read
-  /// after the fix's stop change serves [onStepCount] and [onPointStored],
-  /// which neither read nor write each other's fields.
-  static Future<Map<String, Object?>?> summaryRow(
-    DatabaseExecutor database,
-    String trackId,
-  ) =>
-      _summaryRow(database, trackId);
+  static SqliteQuestion summaryQuestion(String trackId) => SqliteQuestion(
+        'SELECT * FROM track_summaries WHERE track_id = ? LIMIT 1',
+        <Object?>[trackId],
+      );
 
   static Future<Map<String, Object?>?> _summaryRow(
     DatabaseExecutor database,
     String trackId,
-  ) async {
-    final rows = await database.query(
-      'track_summaries',
-      where: 'track_id = ?',
-      whereArgs: <Object?>[trackId],
-      limit: 1,
-    );
-    return rows.isEmpty ? null : rows.single;
-  }
+  ) async =>
+      (await summaryQuestion(trackId).ask(database)).firstOrNull;
 
   /// How long [trackId] recorded: each segment from its start to its newest
   /// fix, and its stops.
@@ -1094,7 +1093,15 @@ abstract final class RouteSummaryStore {
   /// recording is often noticed hours later, and a route waits for location
   /// as long as it is off. A stop counts in full, also while the phone
   /// recorded nothing because it did not move.
-  static Future<int> _recordingMs(
+  static Future<_RouteTimes> _times(
+    DatabaseExecutor database,
+    String trackId,
+  ) async =>
+      _RouteTimes.of(
+        await (await _timesQuestion(database, trackId)).ask(database),
+      );
+
+  static Future<SqliteQuestion> _timesQuestion(
     DatabaseExecutor database,
     String trackId, {
     Map<String, Object?>? summary,
@@ -1108,15 +1115,23 @@ abstract final class RouteSummaryStore {
     String fixAt(String column) => hasFixes && segmentColumns.contains(column)
         ? '(SELECT captured_at FROM track_points WHERE id = segment.$column)'
         : 'NULL';
+    // The newest kept or held fix, whichever came later: each is one step in
+    // the index of its kind.
+    String newestSequence(int accepted) => pointColumns.contains('accepted')
+        ? 'COALESCE((SELECT MAX(sequence) FROM track_points '
+            'WHERE segment_id = segment.id AND accepted = $accepted), -1)'
+        : 'COALESCE((SELECT MAX(sequence) FROM track_points '
+            'WHERE segment_id = segment.id), -1)';
     final newestAt = hasFixes
         ? '(SELECT captured_at FROM track_points '
-            'WHERE segment_id = segment.id ORDER BY sequence DESC LIMIT 1)'
+            'WHERE track_id = segment.track_id AND sequence = '
+            'MAX(${newestSequence(1)}, ${newestSequence(0)}))'
         : 'segment.ended_at';
     final hasStops = (await _columnNames(database, 'track_stops')).isNotEmpty;
     final (stopWhere, stopArgs) = hasStops
         ? await rowsOf(database, 'track_stops', trackId, summary: summary)
         : ('', const <Object?>[]);
-    final rows = await database.rawQuery(
+    return SqliteQuestion(
       '''
       SELECT 0 AS is_stop, started_at, ended_at,
         ${fixAt('start_point_id')} AS first_accepted_at,
@@ -1131,127 +1146,46 @@ abstract final class RouteSummaryStore {
       ''',
       <Object?>[trackId, ...stopArgs],
     );
-    final segments = <(int, int)>[];
-    final stops = <(int, int)>[];
-    for (final row in rows) {
-      var start = _microseconds(row['started_at']);
-      final closed = _microseconds(row['ended_at']);
-      if (start == null) continue;
-      if (row['is_stop'] == 1) {
-        if (closed != null && closed > start) stops.add((start, closed));
-        continue;
-      }
-      // A route the phone went on with by itself was opened later than its
-      // first fix.
-      final firstAccepted = _microseconds(row['first_accepted_at']);
-      if (firstAccepted != null) start = math.min(start, firstAccepted);
-      var end = _microseconds(row['newest_at']);
-      if (end != null && closed != null) end = math.min(end, closed);
-      // A clock that was set back dates later fixes, and the end, earlier.
-      final lastAccepted = _microseconds(row['last_accepted_at']);
-      if (lastAccepted != null && (end == null || lastAccepted > end)) {
-        end = lastAccepted;
-      }
-      if (end != null && end > start) segments.add((start, end));
-    }
-    var total = 0;
-    for (final (start, end) in segments) {
-      total += end - start;
-    }
-    if (stops.isNotEmpty) {
-      final covered = _merged(segments);
-      for (final (start, end) in stops) {
-        total += end - start;
-        for (final (from, until) in covered) {
-          final int sharedFrom = math.max(start, from);
-          final int sharedUntil = math.min(end, until);
-          total -= math.max(0, sharedUntil - sharedFrom);
-        }
-      }
-    }
-    return total ~/ Duration.microsecondsPerMillisecond;
   }
 
-  /// [spans] in order, with overlapping ones joined.
-  static List<(int, int)> _merged(List<(int, int)> spans) {
-    final sorted = spans.toList()..sort((a, b) => a.$1.compareTo(b.$1));
-    final merged = <(int, int)>[];
-    for (final (start, end) in sorted) {
-      if (merged.isNotEmpty && start <= merged.last.$2) {
-        merged.last = (merged.last.$1, math.max(merged.last.$2, end));
-      } else {
-        merged.add((start, end));
-      }
-    }
-    return merged;
-  }
-
-  static int? _microseconds(Object? timestamp) => timestamp is String
-      ? DateTime.tryParse(timestamp)?.microsecondsSinceEpoch
-      : null;
-
-  static Future<(int, int)> _stops(
-    DatabaseExecutor database,
-    String trackId,
-  ) async {
-    final (where, args) = await rowsOf(database, 'track_stops', trackId);
-    final rows = await database.query(
-      'track_stops',
-      columns: <String>['started_at', 'last_seen_at', 'ended_at'],
-      where: where,
-      whereArgs: args,
-    );
-    var stopped = 0;
-    for (final row in rows) {
-      final start = DateTime.parse(row['started_at']! as String);
-      final end = DateTime.parse(
-        (row['ended_at'] ?? row['last_seen_at'])! as String,
-      );
-      final duration = end.difference(start).inMilliseconds;
-      if (duration > 0) stopped += duration;
-    }
-    return (rows.length, stopped);
-  }
-
-  /// The earliest time a capture generation of [trackId] stopped counting
-  /// while the device walked, from its live or current review rows.
-  static Future<String?> _stepsStoppedAt(
+  /// The steps of [trackId]'s segments, and the earliest time one of its
+  /// capture generations stopped counting while the device walked, from its
+  /// live or current review rows.
+  static Future<SqliteQuestion> _stepsQuestion(
     DatabaseExecutor database,
     String trackId, {
     Map<String, Object?>? summary,
   }) async {
+    if ((await _columnNames(database, 'track_step_generations')).isEmpty) {
+      return SqliteQuestion(
+        'SELECT SUM(step_count) AS steps, COUNT(step_count) AS counted, '
+        'NULL AS stopped_at FROM track_segments WHERE track_id = ?',
+        <Object?>[trackId],
+      );
+    }
     final (where, args) = await rowsOf(
       database,
       'track_step_generations',
       trackId,
       summary: summary,
     );
-    final row = (await database.rawQuery(
-      'SELECT MIN(stopped_at) AS stopped_at FROM track_step_generations '
-      'WHERE $where AND stopped_at IS NOT NULL',
-      args,
-    ))
-        .single;
-    return row['stopped_at'] as String?;
-  }
-
-  /// The steps of [trackId]'s segments; null when nothing counted them.
-  static Future<int?> _steps(DatabaseExecutor database, String trackId) async {
     // A drive counts no step, which is not the same as not counting.
-    final hasStepRows =
-        (await _columnNames(database, 'track_step_generations')).isNotEmpty;
-    final row = (await database.rawQuery(
+    return SqliteQuestion(
       '''
       SELECT SUM(step_count) AS steps, COUNT(step_count)
-        ${hasStepRows ? '''
         + (SELECT COUNT(step_count) FROM track_step_generations
-           WHERE track_id = ? AND review_run_id IS NULL)''' : ''}
-        AS counted
+           WHERE track_id = ? AND review_run_id IS NULL) AS counted,
+        (SELECT MIN(stopped_at) FROM track_step_generations
+         WHERE $where AND stopped_at IS NOT NULL) AS stopped_at
       FROM track_segments WHERE track_id = ?
       ''',
-      <Object?>[if (hasStepRows) trackId, trackId],
-    ))
-        .single;
+      <Object?>[trackId, ...args, trackId],
+    );
+  }
+
+  /// Null when nothing counted the steps.
+  static int? _stepsFrom(SqliteRows answer) {
+    final row = answer.single;
     return ((row['counted'] as num?)?.toInt() ?? 0) == 0
         ? null
         : (row['steps'] as num?)?.toInt() ?? 0;
@@ -1357,4 +1291,286 @@ abstract final class RouteSummaryStore {
   }
 
   static String _timestamp(DateTime value) => value.toUtc().toIso8601String();
+}
+
+/// How long a route recorded and stood still.
+final class _RouteTimes {
+  const _RouteTimes({
+    required this.recordingMs,
+    required this.stopCount,
+    required this.stoppedMs,
+  });
+
+  /// From the answer to [RouteSummaryStore._timesQuestion].
+  factory _RouteTimes.of(SqliteRows rows) {
+    final segments = <(int, int)>[];
+    final stops = <(int, int)>[];
+    var stopCount = 0;
+    var stoppedMs = 0;
+    for (final row in rows) {
+      var start = _microseconds(row['started_at']);
+      final closed = _microseconds(row['ended_at']);
+      if (start == null) continue;
+      if (row['is_stop'] == 1) {
+        stopCount += 1;
+        if (closed != null && closed > start) {
+          stops.add((start, closed));
+          stoppedMs += (closed - start) ~/ Duration.microsecondsPerMillisecond;
+        }
+        continue;
+      }
+      // A route the phone went on with by itself was opened later than its
+      // first fix.
+      final firstAccepted = _microseconds(row['first_accepted_at']);
+      if (firstAccepted != null) start = math.min(start, firstAccepted);
+      var end = _microseconds(row['newest_at']);
+      if (end != null && closed != null) end = math.min(end, closed);
+      // A clock that was set back dates later fixes, and the end, earlier.
+      final lastAccepted = _microseconds(row['last_accepted_at']);
+      if (lastAccepted != null && (end == null || lastAccepted > end)) {
+        end = lastAccepted;
+      }
+      if (end != null && end > start) segments.add((start, end));
+    }
+    var total = 0;
+    for (final (start, end) in segments) {
+      total += end - start;
+    }
+    if (stops.isNotEmpty) {
+      final covered = _merged(segments);
+      for (final (start, end) in stops) {
+        total += end - start;
+        for (final (from, until) in covered) {
+          final int sharedFrom = math.max(start, from);
+          final int sharedUntil = math.min(end, until);
+          total -= math.max(0, sharedUntil - sharedFrom);
+        }
+      }
+    }
+    return _RouteTimes(
+      recordingMs: total ~/ Duration.microsecondsPerMillisecond,
+      stopCount: stopCount,
+      stoppedMs: stoppedMs,
+    );
+  }
+
+  /// [spans] in order, with overlapping ones joined.
+  static List<(int, int)> _merged(List<(int, int)> spans) {
+    final sorted = spans.toList()..sort((a, b) => a.$1.compareTo(b.$1));
+    final merged = <(int, int)>[];
+    for (final (start, end) in sorted) {
+      if (merged.isNotEmpty && start <= merged.last.$2) {
+        merged.last = (merged.last.$1, math.max(merged.last.$2, end));
+      } else {
+        merged.add((start, end));
+      }
+    }
+    return merged;
+  }
+
+  static int? _microseconds(Object? timestamp) => timestamp is String
+      ? DateTime.tryParse(timestamp)?.microsecondsSinceEpoch
+      : null;
+
+  final int recordingMs;
+  final int stopCount;
+  final int stoppedMs;
+}
+
+/// What fixes stored in one transaction add to their route's totals
+/// ([RouteSummaryStore.onPointsStored]).
+final class AddedPoints {
+  DateTime? firstAcceptedAt;
+  DateTime? lastAcceptedAt;
+
+  /// The highest plausible speed measured well enough to count.
+  double? fastest;
+
+  bool changesStops = false;
+
+  /// The newest capture generation whose count changed, and that count.
+  (String, int)? steps;
+
+  /// When the last of them was stored.
+  DateTime? now;
+
+  void add({
+    required bool accepted,
+    required DateTime capturedAt,
+    required double? speed,
+    required double? speedAccuracy,
+    required double maximumPlausibleSpeedMetersPerSecond,
+    required DateTime now,
+  }) {
+    this.now = now;
+    if (!accepted) return;
+    firstAcceptedAt ??= capturedAt;
+    lastAcceptedAt = capturedAt;
+    if (speed != null &&
+        speed.isFinite &&
+        speed >= 0 &&
+        speed <= maximumPlausibleSpeedMetersPerSecond &&
+        (speedAccuracy == null ||
+            speedAccuracy <=
+                RouteSummaryStore.maximumSpeedAccuracyMetersPerSecond) &&
+        speed > (fastest ?? -1)) {
+      fastest = speed;
+    }
+  }
+}
+
+/// What one count of the step counter changes in the row of its capture
+/// generation, its segment and the route's totals; see
+/// [RouteSummaryStore.onStepCount] for the rules.
+final class StepCountChange {
+  StepCountChange._({
+    required this.row,
+    required this.count,
+    required this.coverageBefore,
+    required this.coverageAfter,
+    required this.changesTotals,
+    required int rise,
+    required bool isNew,
+    required Map<String, Object?>? values,
+  })  : _rise = rise,
+        _isNew = isNew,
+        _values = values;
+
+  factory StepCountChange.of({
+    required Map<String, Object?>? stored,
+    required int? previousCount,
+    required String trackId,
+    required String segmentId,
+    required String generation,
+    required int stepCount,
+    required StepCoverage? coverage,
+    required DateTime now,
+  }) {
+    final rise = stepCount - (previousCount ?? 0);
+    final before = stored?['coverage_state'] as String?;
+    final stoppedBefore = stored?['stopped_at'] as String?;
+    final stoppedAt =
+        _stepsStoppedAtAfter(stoppedBefore, coverage, rose: rise > 0);
+    final count = math.max(stepCount, previousCount ?? 0);
+    final values = <String, Object?>{
+      'step_count': count,
+      if (coverage?.lastRiseAt case final rise?)
+        'last_rise_at': RouteSummaryStore._timestamp(rise),
+      if (coverage?.countedThrough case final through?)
+        'counted_through': RouteSummaryStore._timestamp(through),
+      if (coverage != null) 'coverage_state': coverage.state.name,
+      if (coverage != null) 'decided_by': 'native',
+      'stopped_at': stoppedAt,
+      'updated_at': RouteSummaryStore._timestamp(now),
+    };
+    final changes = stored == null ||
+        rise > 0 ||
+        coverage != null && coverage.state.name != before ||
+        stoppedAt != stoppedBefore;
+    return StepCountChange._(
+      row: <String, Object?>{
+        if (stored == null) ...<String, Object?>{
+          'id': 'live:$trackId:$generation',
+          'track_id': trackId,
+          'capture_generation_id': generation,
+        },
+        ...?stored,
+        // The steps of a generation belong to the segment it began in.
+        'segment_id': stored?['segment_id'] ?? segmentId,
+        if (changes) ...values,
+      },
+      count: count,
+      coverageBefore: before,
+      coverageAfter: coverage?.state.name ?? before,
+      changesTotals: rise > 0 || stoppedAt != stoppedBefore || stored == null,
+      rise: rise,
+      isNew: stored == null,
+      values: changes ? values : null,
+    );
+  }
+
+  /// The generation's row afterwards.
+  final Map<String, Object?> row;
+
+  /// The generation's highest count.
+  final int count;
+
+  final String? coverageBefore;
+  final String? coverageAfter;
+
+  /// Whether the route's totals have to be read again.
+  final bool changesTotals;
+
+  final int _rise;
+  final bool _isNew;
+  final Map<String, Object?>? _values;
+
+  /// This change and the one [before] it as one.
+  StepCountChange after(StepCountChange? before) => before == null
+      ? this
+      : StepCountChange._(
+          row: row,
+          count: count,
+          coverageBefore: before.coverageBefore,
+          coverageAfter: coverageAfter,
+          changesTotals: changesTotals || before.changesTotals,
+          rise: math.max(0, _rise) + math.max(0, before._rise),
+          isNew: before._isNew || _isNew,
+          values: before._values == null && _values == null
+              ? null
+              : <String, Object?>{...?before._values, ...?_values},
+        );
+
+  /// Adds the statements to [batch], without those for the totals.
+  void write(Batch batch) {
+    if (_isNew) {
+      batch.insert('track_step_generations', row);
+    } else if (_values case final values?) {
+      batch.update(
+        'track_step_generations',
+        values,
+        where: 'id = ?',
+        whereArgs: <Object?>[row['id']],
+      );
+    }
+    if (_rise > 0) {
+      batch.rawUpdate(
+        '''
+        UPDATE track_segments SET step_count = COALESCE(step_count, 0) + ?
+        WHERE id = ?
+        ''',
+        <Object?>[_rise, row['segment_id']],
+      );
+    }
+  }
+
+  /// Where a generation's count stops being complete after [coverage]
+  /// arrives: the last rise of a stalled counter or the last count of a
+  /// generation that ended unflushed, kept at its earliest; a rise while
+  /// counting with nothing uncounted clears it.
+  static String? _stepsStoppedAtAfter(
+    String? before,
+    StepCoverage? coverage, {
+    required bool rose,
+  }) {
+    if (coverage == null) return before;
+    final state = coverage.state;
+    if (state == StepCoverageState.stalled) {
+      return before ??
+          _optionalTimestamp(coverage.lastRiseAt ?? coverage.countedThrough);
+    }
+    if (state == StepCoverageState.endedUnflushed) {
+      return before ??
+          _optionalTimestamp(coverage.countedThrough ?? coverage.lastRiseAt);
+    }
+    if (state == StepCoverageState.counting &&
+        rose &&
+        coverage.uncounted == Duration.zero) {
+      return null;
+    }
+    return before;
+  }
+
+  static String? _optionalTimestamp(DateTime? value) =>
+      value == null ? null : RouteSummaryStore._timestamp(value);
 }

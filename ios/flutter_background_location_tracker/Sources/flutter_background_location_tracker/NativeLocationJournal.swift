@@ -480,6 +480,8 @@ final class NativeLocationJournal {
       }
 
       try execute("PRAGMA page_size = \(Self.requestedPageSize)")
+      // What is deleted is overwritten, so an erased route is gone from the file.
+      try execute("PRAGMA secure_delete = ON")
       try execute("PRAGMA auto_vacuum = INCREMENTAL")
       try execute("PRAGMA journal_mode = TRUNCATE")
       try execute("PRAGMA synchronous = FULL")

@@ -194,6 +194,32 @@ abstract interface class RouteDatabaseStatusAdapter {
   });
 }
 
+/// Optional adapter capability (`route_database_check`): finding damage in the
+/// route database before a read stumbles over it.
+///
+/// `prepareRouteDatabase` checks a database of ordinary size once a day before
+/// it is opened. A larger one is checked while the app runs.
+abstract interface class RouteDatabaseCheckAdapter {
+  /// Whether SQLite finds damage in the open database at [path]. It reads the
+  /// whole file on a connection of its own, unless that was done within the
+  /// last day; the answer is false then.
+  Future<bool> isRouteDatabaseDamaged(String path);
+
+  /// Moves the closed, damaged database at [path] aside, as
+  /// `prepareRouteDatabase` does; returns whether the place is free.
+  Future<bool> setAsideRouteDatabase(String path);
+}
+
+/// Optional adapter capability (`storage_report`): how many bytes the phone
+/// has free, and how many the files in the export folder take up.
+abstract interface class StorageReportAdapter {
+  /// A part the phone does not know is null. Apple forbids sending the free
+  /// space, or anything derived from it, off the phone.
+  Future<({int? freeBytes, int? exportBytes})> storageReport({
+    required String exportDirectoryName,
+  });
+}
+
 /// Fixes native code journaled in one capture generation of a route.
 final class JournaledFixCount {
   const JournaledFixCount({
@@ -220,6 +246,16 @@ abstract interface class JournaledFixCountAdapter {
 /// coordinates or free text from the system.
 abstract interface class DeviceReportAdapter {
   Future<Map<String, Object?>> deviceReport();
+}
+
+/// Optional adapter capability (`processor_hold`): keeps the phone awake for
+/// one upload while a route records. Android may let it sleep in between.
+abstract interface class ProcessorHoldAdapter {
+  /// What to give [releaseProcessor], or null when nothing needs to be held.
+  /// The phone ends a hold by itself after 30 seconds.
+  Future<int?> holdProcessor();
+
+  Future<void> releaseProcessor(int hold);
 }
 
 /// Optional destructive native-journal capability used by confirmed erase.

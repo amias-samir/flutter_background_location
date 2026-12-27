@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
@@ -75,6 +76,18 @@ Future<void> _run(TrackingController tracking, String command) async {
   }
 }
 
+/// The longest time between two fixes of the newest part, in seconds.
+int _longestGap(TrackBundle? bundle) {
+  var longest = 0;
+  DateTime? before;
+  for (final point in bundle?.segments.lastOrNull?.points ?? <TrackPoint>[]) {
+    final at = point.capturedAt;
+    if (before != null) longest = max(longest, at.difference(before).inSeconds);
+    before = at;
+  }
+  return longest;
+}
+
 Future<Map<String, Object?>> _seen(TrackingController tracking) async {
   final session = tracking.currentSession;
   final actions = session.allowedActions;
@@ -101,6 +114,7 @@ Future<Map<String, Object?>> _seen(TrackingController tracking) async {
         .expand((part) => part.points)
         .expand((point) => point.activityReadings)
         .length,
+    'longestGap': _longestGap(bundle),
     'newestFixAt': switch (route?.lastPointAt) {
       final time? => time.millisecondsSinceEpoch ~/ 1000,
       null => null,

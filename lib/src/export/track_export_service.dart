@@ -128,6 +128,7 @@ final class FileSystemExportWriter implements ExportFileWriter {
   }) async {
     final directory = Directory(directoryPath);
     await directory.create(recursive: true);
+    await deleteUnfinishedExports(directory);
     final safeName = sanitizeExportFileName(fileName);
     final temporary = File(
       path_util.join(directory.path, '$safeName.${const Uuid().v4()}.tmp'),

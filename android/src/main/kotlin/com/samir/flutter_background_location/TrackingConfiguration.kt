@@ -90,6 +90,10 @@ internal data class TrackingConfiguration(
     val usesStationaryPolicyV2: Boolean
         get() = motionPolicyVersion >= 2 && captureIntent == "adaptive"
 
+    /** Whether the phone's motion sensors are read, which the app has to ask for. */
+    val usesMotionSensors: Boolean
+        get() = motionFusionMode != "platformActivityOnly"
+
     /**
      * Whether sampling policy 2 applies: the moving profile of the High and
      * Precised presets samples an unfiltered 1 Hz stream, one fix per
@@ -97,6 +101,14 @@ internal data class TrackingConfiguration(
      */
     val usesSamplingPolicyV2: Boolean
         get() = samplingPolicyVersion >= 2 && accuracy in UNFILTERED_PRESETS
+
+    /**
+     * Whether sampling policy 3 applies: policy 2 with stops that need less
+     * energy ([StopSamplingPolicy]).
+     */
+    val usesSamplingPolicyV3: Boolean
+        get() = samplingPolicyVersion >= StopSamplingPolicy.SAMPLING_POLICY_VERSION &&
+            usesSamplingPolicyV2
 
     companion object {
         const val LEGACY_MOTION_POLICY_VERSION = 1
@@ -107,7 +119,7 @@ internal data class TrackingConfiguration(
         const val LEGACY_SAMPLING_POLICY_VERSION = 1
 
         /** Newest sampling policy this build applies; newer values fall back to it. */
-        const val CURRENT_SAMPLING_POLICY_VERSION = 2
+        const val CURRENT_SAMPLING_POLICY_VERSION = 3
 
         private const val KEY_MOVING_INTERVAL = "movingIntervalMs"
         private const val KEY_MOVING_DISTANCE = "movingDistanceFilterMeters"

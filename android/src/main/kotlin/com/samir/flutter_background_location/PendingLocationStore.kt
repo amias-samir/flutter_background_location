@@ -98,6 +98,7 @@ internal class PendingLocationStore(context: Context) : Closeable {
 
     private fun prepare() {
         database.enableWriteAheadLogging()
+        overwriteDeletedRows()
         database.execSQL("PRAGMA auto_vacuum = INCREMENTAL")
         database.execSQL(
             """
@@ -451,11 +452,9 @@ internal class PendingLocationStore(context: Context) : Closeable {
         counters.recordDelete(deleted, deletedLength)
         // A damaged copy may still hold fixes of this route.
         JournalRecovery.deleteDamaged(databaseFile)
-        // Erasing a route's evidence also shrinks the files.
-        if (counters.rows == 0) {
-            reclaimFreePagesIfEmpty(force = true)
-            stats(performMaintenance = true)
-        }
+        // Erasing a route's evidence also shrinks the files, and empties the log.
+        reclaimFreePagesIfEmpty(force = true)
+        checkpointWal()
         return deleted
     }
 
@@ -675,6 +674,18 @@ internal class PendingLocationStore(context: Context) : Closeable {
             if (cursor.moveToFirst()) {
                 counters.load(cursor.getInt(0), cursor.getLong(1), cursor.getLong(2))
             }
+        }
+    }
+
+    /** So that an erased route is gone from the file. */
+    private fun overwriteDeletedRows() {
+        // A query outside a transaction may run on a connection that only reads.
+        database.beginTransactionNonExclusive()
+        try {
+            database.rawQuery("PRAGMA secure_delete = ON", null).use { it.moveToFirst() }
+            database.setTransactionSuccessful()
+        } finally {
+            database.endTransaction()
         }
     }
 

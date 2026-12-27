@@ -53,7 +53,7 @@ struct TrackingConfiguration {
   static let legacyMotionPolicyVersion = 1
   static let currentMotionPolicyVersion = 2
   static let legacySamplingPolicyVersion = 1
-  static let currentSamplingPolicyVersion = 2
+  static let currentSamplingPolicyVersion = 3
 
   /// Whether motion policy 2 decides the moving/stationary profile.
   var usesStationaryPolicyV2: Bool {
@@ -65,11 +65,23 @@ struct TrackingConfiguration {
   /// presets with an interval above a second do; the stationary profile and
   /// the Medium and Low presets keep their distance filter.
   var samplesUnfilteredMovingStream: Bool {
-    samplingPolicyVersion >= 2
-      && accuracyPreset.map { $0 == "high" || $0 == "precised" } ?? true
+    samplingPolicyVersion >= 2 && usesHighAccuracyPreset
       && movingDesiredAccuracy <= kCLLocationAccuracyBest
       && movingIntervalMs > 1_000
   }
+
+  /// Whether sampling policy 3 applies: policy 2 with stops that need less
+  /// energy (``StopSamplingPolicy``).
+  var usesSamplingPolicyV3: Bool {
+    samplingPolicyVersion >= StopSamplingPolicy.samplingPolicyVersion && usesHighAccuracyPreset
+  }
+
+  private var usesHighAccuracyPreset: Bool {
+    accuracyPreset.map { $0 == "high" || $0 == "precised" } ?? true
+  }
+
+  /// What a long stop asks for: Wi-Fi and cells often suffice for it.
+  static let lowPowerStopAccuracy = kCLLocationAccuracyNearestTenMeters
 
   static let defaults = TrackingConfiguration(dictionary: [:])
 
@@ -114,18 +126,26 @@ struct TrackingConfiguration {
       180
     )
     accuracyPreset = (dictionary["accuracy"] as? String)?.lowercased()
+    samplingPolicyVersion = Self.samplingPolicy(dictionary["samplingPolicyVersion"])
     let resolvedMovingDesiredAccuracy = Self.accuracy(
       dictionary["desiredAccuracy"],
       defaultValue: kCLLocationAccuracyBestForNavigation
     )
-    movingDesiredAccuracy = resolvedMovingDesiredAccuracy
-    stationaryDesiredAccuracy = Self.accuracy(
+    let resolvedStationaryDesiredAccuracy = Self.accuracy(
       dictionary["stationaryDesiredAccuracy"],
       // A missing stationary override must not ask Core Location for fixes
       // looser than the active moving/acceptance profile. The interval and
       // distance filter still provide the stationary battery savings.
       defaultValue: resolvedMovingDesiredAccuracy
     )
+    // Apple means "best for navigation" for phones on a charger. From sampling
+    // policy 3 on only Precised asks for it.
+    let forNavigation = samplingPolicyVersion < 3 || accuracyPreset != "high"
+    func resolved(_ accuracy: CLLocationAccuracy) -> CLLocationAccuracy {
+      forNavigation ? accuracy : max(accuracy, kCLLocationAccuracyBest)
+    }
+    movingDesiredAccuracy = resolved(resolvedMovingDesiredAccuracy)
+    stationaryDesiredAccuracy = resolved(resolvedStationaryDesiredAccuracy)
     activityType = Self.activityType(dictionary["activityType"])
     allowBackgroundLocationUpdates = Self.boolean(
       dictionary["allowBackgroundLocationUpdates"],
@@ -201,7 +221,6 @@ struct TrackingConfiguration {
       (Self.legacyMotionPolicyVersion...Self.currentMotionPolicyVersion)
         .contains(requestedMotionPolicy)
       ? requestedMotionPolicy : Self.currentMotionPolicyVersion
-    samplingPolicyVersion = Self.samplingPolicy(dictionary["samplingPolicyVersion"])
   }
 
   var dictionary: [String: Any] {

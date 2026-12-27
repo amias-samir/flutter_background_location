@@ -1256,7 +1256,8 @@ final class FakeTrackerAdapter
 ///
 /// It has every feature an opened controller has (`tracking.summaries`,
 /// `tracking.maps`, ...). What the package would measure is set by the test:
-/// [setRouteSummary], [setTrackStops] and [setHealthIssues].
+/// [setRouteSummary], [setTrackStops], [setHealthIssues], [setStorageUse] and
+/// [setNotUploaded].
 final class FakeTrackingController
     implements
         TrackingController,
@@ -1268,6 +1269,7 @@ final class FakeTrackingController
         TrackingManagedExportController,
         TrackingExportFilesController,
         TrackingPrivacyController,
+        TrackingStorageController,
         TrackingDiagnosticsController,
         TrackingQualityController,
         TrackingGeometryController {
@@ -2514,9 +2516,163 @@ final class FakeTrackingController
     );
   }
 
+  RouteStorageUse _storageUse =
+      const RouteStorageUse(databaseBytes: 0, damagedCopyBytes: 0);
+  final Set<String> _notUploaded = <String>{};
+
+  /// Sets the answer of [storageUse].
+  void setStorageUse(RouteStorageUse use) => _storageUse = use;
+
+  /// Sets whether [trackId] still waits for its upload, so that
+  /// [deleteRoutesBefore] keeps it.
+  void setNotUploaded(String trackId, {bool waiting = true}) =>
+      waiting ? _notUploaded.add(trackId) : _notUploaded.remove(trackId);
+
+  @override
+  Future<RouteStorageUse> storageUse() async => _storageUse;
+
+  @override
+  Future<RouteCleanup> previewRoutesBefore(DateTime date) async => RouteCleanup(
+        before: date,
+        deleted: false,
+        items: _cleanupItems(date),
+      );
+
+  @override
+  Future<RouteCleanup> deleteRoutesBefore(
+    DateTime date, {
+    bool confirmed = false,
+  }) async {
+    _requireConfirmed(confirmed);
+    final cleanup =
+        RouteCleanup(before: date, deleted: true, items: _cleanupItems(date));
+    calls.add(FakeTrackingCall('deleteRoutesBefore', <String, Object?>{
+      'date': date,
+    }));
+    if (cleanup.routes.isNotEmpty) {
+      cleanup.routes.expand((item) => item.trackIds).forEach(_erase);
+      _history
+          .add(const TrackHistoryEvent(kind: TrackHistoryChangeKind.deleted));
+      _publish();
+    }
+    return cleanup;
+  }
+
+  @override
+  Future<TrackErasureReport> eraseEverything({bool confirmed = false}) async {
+    _requireConfirmed(confirmed);
+    calls.add(const FakeTrackingCall('eraseEverything'));
+    final owned = <String>[
+      for (final track in _tracks.values)
+        if (_owner.owns(track)) track.id,
+    ];
+    owned.forEach(_erase);
+    _history.add(const TrackHistoryEvent(kind: TrackHistoryChangeKind.deleted));
+    _publish();
+    return TrackErasureReport(
+      operationId: 'fake-operation-${_nextOperation++}',
+      status: 'completed',
+      artifacts: <TrackArtifactActionResult>[
+        for (final artifact in const <String>[
+          TrackArtifactKinds.canonicalRoute,
+          TrackArtifactKinds.nativeJournal,
+          TrackArtifactKinds.uploadOutbox,
+          TrackArtifactKinds.managedExport,
+          TrackArtifactKinds.damagedCopy,
+        ])
+          TrackArtifactActionResult(
+            artifact: artifact,
+            status: TrackArtifactActionStatuses.removed,
+          ),
+        const TrackArtifactActionResult(
+          artifact: TrackArtifactKinds.externalCopies,
+          status: TrackArtifactActionStatuses.unmanaged,
+        ),
+      ],
+    );
+  }
+
+  Iterable<_FakeTrip> get _storedTrips =>
+      _tracks.keys.map((trackId) => _FakeTrip(trackId));
+
+  List<RouteCleanupItem> _cleanupItems(DateTime date) {
+    final items = <RouteCleanupItem>[];
+    for (final fake in _storedTrips) {
+      final last = _tracks[fake.legs.last]!;
+      if (!_owner.owns(last)) continue;
+      final trip = _tripOf(fake);
+      final ended = trip.status == TripStatus.completed ||
+          trip.status == TripStatus.failed;
+      final until = ended ? last.endedAt ?? trip.updatedAt : trip.startedAt;
+      if (!until.isBefore(date)) continue;
+      items.add(
+        RouteCleanupItem(
+          trip: trip,
+          trackIds: fake.legs,
+          keptBecause: !ended
+              ? RouteKeptReasons.notEnded
+              : _exports.values.any((export) =>
+                      fake.legs.contains(export.trackId) &&
+                      export.state == 'committed')
+                  ? RouteKeptReasons.hasExports
+                  : fake.legs.any(_notUploaded.contains)
+                      ? RouteKeptReasons.notUploaded
+                      : null,
+        ),
+      );
+    }
+    return items..sort((a, b) => a.trip.startedAt.compareTo(b.trip.startedAt));
+  }
+
+  TripStatus _statusOf(_FakeTrip trip) =>
+      switch (_tracks[trip.legs.last]!.status) {
+        TrackStatus.completed =>
+          trip.dayEnded ? TripStatus.suspended : TripStatus.completed,
+        // Aborting a day keeps the Trip and its earlier days.
+        TrackStatus.failed => trip.legs.length == 1
+            ? TripStatus.failed
+            : trip.completed
+                ? TripStatus.completed
+                : TripStatus.suspended,
+        TrackStatus.paused || TrackStatus.interrupted => TripStatus.suspended,
+        _ => TripStatus.active,
+      };
+
+  Trip _tripOf(_FakeTrip trip) {
+    final legs = <Track>[for (final id in trip.legs) _tracks[id]!];
+    final last = legs.last;
+    final status = _statusOf(trip);
+    return Trip(
+      id: trip.id,
+      organizationId: last.organizationId,
+      userId: last.userId,
+      routeId: last.routeId,
+      status: status,
+      startedAt: legs.first.startedAt,
+      suspendedAt:
+          status == TripStatus.suspended ? last.endedAt ?? last.pausedAt : null,
+      endedAt: status == TripStatus.completed ? last.endedAt : null,
+      currentLegTrackId: last.id,
+      legCount: legs.length,
+      acceptedPointCount:
+          legs.fold(0, (sum, leg) => sum + leg.acceptedPointCount),
+      rejectedPointCount:
+          legs.fold(0, (sum, leg) => sum + leg.rejectedPointCount),
+      measuredDistanceMeters:
+          legs.fold(0, (sum, leg) => sum + leg.totalDistanceMeters),
+      lifecycleRevision: trip.revision,
+      createdAt: legs.first.startedAt,
+      updatedAt: last.lastPointAt ?? last.startedAt,
+      routePresentation: trip.presentation,
+      captureIntent: last.config.captureIntent,
+      qualityPolicyVersion: TrackingPolicyVersions.qualityPolicy,
+    );
+  }
+
   /// Forgets a route and everything kept for it.
   void _erase(String trackId) {
     _tracks.remove(trackId);
+    _notUploaded.remove(trackId);
     _points.remove(trackId);
     _summaries.remove(trackId);
     _stops.remove(trackId);
@@ -2735,6 +2891,9 @@ final class FakeTrackingTripController extends FakeTrackingController
   });
 
   final Map<String, _FakeTrip> _trips = <String, _FakeTrip>{};
+
+  @override
+  Iterable<_FakeTrip> get _storedTrips => _trips.values;
 
   @override
   Future<TrackStartResult> startNewTrack(TrackStartRequest request) async {
@@ -3175,51 +3334,6 @@ final class FakeTrackingTripController extends FakeTrackingController
       );
     }
     return trip;
-  }
-
-  TripStatus _statusOf(_FakeTrip trip) =>
-      switch (_tracks[trip.legs.last]!.status) {
-        TrackStatus.completed =>
-          trip.dayEnded ? TripStatus.suspended : TripStatus.completed,
-        // Aborting a day keeps the Trip and its earlier days.
-        TrackStatus.failed => trip.legs.length == 1
-            ? TripStatus.failed
-            : trip.completed
-                ? TripStatus.completed
-                : TripStatus.suspended,
-        TrackStatus.paused || TrackStatus.interrupted => TripStatus.suspended,
-        _ => TripStatus.active,
-      };
-
-  Trip _tripOf(_FakeTrip trip) {
-    final legs = <Track>[for (final id in trip.legs) _tracks[id]!];
-    final last = legs.last;
-    final status = _statusOf(trip);
-    return Trip(
-      id: trip.id,
-      organizationId: last.organizationId,
-      userId: last.userId,
-      routeId: last.routeId,
-      status: status,
-      startedAt: legs.first.startedAt,
-      suspendedAt:
-          status == TripStatus.suspended ? last.endedAt ?? last.pausedAt : null,
-      endedAt: status == TripStatus.completed ? last.endedAt : null,
-      currentLegTrackId: last.id,
-      legCount: legs.length,
-      acceptedPointCount:
-          legs.fold(0, (sum, leg) => sum + leg.acceptedPointCount),
-      rejectedPointCount:
-          legs.fold(0, (sum, leg) => sum + leg.rejectedPointCount),
-      measuredDistanceMeters:
-          legs.fold(0, (sum, leg) => sum + leg.totalDistanceMeters),
-      lifecycleRevision: trip.revision,
-      createdAt: legs.first.startedAt,
-      updatedAt: last.lastPointAt ?? last.startedAt,
-      routePresentation: trip.presentation,
-      captureIntent: last.config.captureIntent,
-      qualityPolicyVersion: TrackingPolicyVersions.qualityPolicy,
-    );
   }
 
   List<TripLeg> _legsOf(_FakeTrip trip) => <TripLeg>[

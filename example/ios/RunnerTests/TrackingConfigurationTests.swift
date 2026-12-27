@@ -61,7 +61,26 @@ final class TrackingConfigurationTests: XCTestCase {
     }
     XCTAssertEqual(configuration(samplingPolicyVersion: "2").samplingPolicyVersion, 2)
     // A newer version than this side knows samples with the newest it does.
-    XCTAssertEqual(configuration(samplingPolicyVersion: 9).samplingPolicyVersion, 2)
+    XCTAssertEqual(configuration(samplingPolicyVersion: 9).samplingPolicyVersion, 3)
+  }
+
+  /// Apple means "best for navigation" for phones on a charger.
+  func testOnlyPrecisedAsksForNavigationAccuracyFromSamplingPolicy3On() {
+    func accuracies(_ preset: String, _ policy: Int) -> [CLLocationAccuracy] {
+      let configuration = TrackingConfiguration(dictionary: [
+        "accuracy": preset, "desiredAccuracy": "precised", "samplingPolicyVersion": policy,
+      ])
+      // Resume and recovery read what was persisted.
+      let restored = TrackingConfiguration(dictionary: configuration.dictionary)
+      XCTAssertEqual(restored.movingDesiredAccuracy, configuration.movingDesiredAccuracy)
+      XCTAssertEqual(restored.usesSamplingPolicyV3, policy >= 3)
+      return [configuration.movingDesiredAccuracy, configuration.stationaryDesiredAccuracy]
+    }
+    let best = kCLLocationAccuracyBest
+    let navigation = kCLLocationAccuracyBestForNavigation
+    XCTAssertEqual(accuracies("high", 3), [best, best])
+    XCTAssertEqual(accuracies("high", 2), [navigation, navigation])
+    XCTAssertEqual(accuracies("precised", 3), [navigation, navigation])
   }
 
   func testOnlyHighAccuracyMovingCaptureSamplesAnUnfilteredStream() {
@@ -99,6 +118,8 @@ final class TrackingConfigurationTests: XCTestCase {
           expected["unfilteredMovingStream"] as? Bool,
           name
         )
+        XCTAssertEqual(
+          configuration.usesSamplingPolicyV3, expected["unfilteredMovingStream"] as? Bool, name)
         XCTAssertEqual(
           configuration.movingIntervalMs, expected["movingIntervalMs"] as? Double, name)
         XCTAssertEqual(

@@ -11,7 +11,11 @@ abstract final class TrackingPolicyVersions {
   /// Version 6 samples every preset under [samplingPolicy] 2
   /// ([TrackingConfig.samplingPolicyVersion]): High and Precised record one
   /// fix per moving interval or a turn on both platforms.
-  static const int presetDefinition = 6;
+  ///
+  /// Version 7 samples every preset under [samplingPolicy] 3, and High
+  /// samples a stop as closely as Precised, every 15 seconds after 10 metres,
+  /// so a departure is noticed while it is still near.
+  static const int presetDefinition = 7;
 
   /// Version of the point acceptance/rejection policy.
   ///
@@ -63,7 +67,13 @@ abstract final class TrackingPolicyVersions {
   ///
   /// Version 2 records one fix per moving interval or a turn from an
   /// unfiltered 1 Hz stream in the High and Precised moving profile.
-  static const int samplingPolicy = 2;
+  ///
+  /// Version 3 is version 2, and saves energy at the stops of adaptive High
+  /// and Precised routes: after a departure that was none the phone goes back to the stop
+  /// rate, a measured speed at the place starts the moving rate at once, and
+  /// a stop of ten minutes or more needs no satellites until something moves.
+  /// Which fixes belong to a stop is decided as before.
+  static const int samplingPolicy = 3;
 
   /// Preset label for routes recorded before epochs stored policy versions.
   ///
@@ -101,7 +111,7 @@ abstract final class TrackingPolicyVersions {
   static const List<int> supportedMotionPolicies = <int>[1, 2];
 
   /// Sampling policy versions this build can apply, oldest first.
-  static const List<int> supportedSamplingPolicies = <int>[1, 2];
+  static const List<int> supportedSamplingPolicies = <int>[1, 2, 3];
 
   /// The quality policy that evaluates points recorded under [recorded].
   ///

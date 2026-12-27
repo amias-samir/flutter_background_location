@@ -1,5 +1,8 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
 // ignore: implementation_imports
 import 'package:flutter_background_location_tracker/src/storage/sqlite_track_repository.dart';
@@ -144,5 +147,85 @@ void main() {
       File('$noBackup/$name.damaged').readAsBytesSync(),
       List<int>.filled(4096, 9),
     );
+  }, skip: !Platform.isAndroid);
+
+  testWidgets('one damaged page costs the fixes on it, not the routes', (
+    _,
+  ) async {
+    final name = 'damaged_${DateTime.now().microsecondsSinceEpoch}.sqlite';
+    final source = SqliteTrackRepository(path: '$databases/$name');
+    await source.initialize();
+    final trackId = await source.createTrack(
+      userId: owner.userId,
+      organizationId: owner.organizationId,
+      config: const TrackingConfig(),
+    );
+    await source.markTrackActive(trackId);
+    const count = 2000;
+    final random = math.Random(1);
+    final start = DateTime.now().toUtc().subtract(const Duration(hours: 5));
+    await source.ingestBatch((session) async {
+      for (var index = 0; index < count; index += 1) {
+        await session.append(
+          PointWriteRequest(
+            trackId: trackId,
+            sample: LocationSample(
+              latitude: 0.5 + index * 4e-5,
+              longitude: 0.5 + random.nextDouble() * 1e-5,
+              capturedAt: start.add(Duration(seconds: 5 * index)),
+              horizontalAccuracy: 5,
+              speed: 1.3,
+              eventId: 'fix-$index',
+              trackId: trackId,
+            ),
+            activity: ActivitySnapshot.unknown(),
+            motionState: MotionState.moving,
+            accepted: true,
+            qualityFlags: 0,
+          ),
+          null,
+          null,
+        );
+      }
+    });
+    await source.completeTrack(trackId, reason: 'test');
+    await source.close();
+
+    // The middle one of the pages that hold the fixes.
+    final file = File('$databases/$name');
+    final bytes = file.readAsBytesSync();
+    final pageSize = bytes[16] * 256 + bytes[17];
+    final mark = ascii.encode('fix-');
+    final pages = <int>[
+      for (var page = 1; page < bytes.length ~/ pageSize; page += 1)
+        if (bytes[page * pageSize] == 0x0d &&
+            latin1
+                    .decode(
+                      bytes.sublist(page * pageSize, (page + 1) * pageSize),
+                    )
+                    .split(ascii.decode(mark))
+                    .length >
+                3)
+          page,
+    ];
+    final damaged = pages[pages.length ~/ 2] * pageSize;
+    bytes.fillRange(damaged, damaged + pageSize, 7);
+    file.writeAsBytesSync(bytes, flush: true);
+
+    final controller = await open(name);
+    expect(filesOf(name), contains('no_backup/$name.damaged'));
+    final restored = (await controller.getTrack(trackId))!;
+    expect(restored.status, TrackStatus.completed);
+    var fixes = 0;
+    final giveUp = DateTime.now().add(const Duration(seconds: 30));
+    while (DateTime.now().isBefore(giveUp)) {
+      final bundle = await controller.loadTrackBundle(trackId);
+      fixes = bundle.segments.fold(0, (sum, part) => sum + part.points.length);
+      if (fixes >= count * 0.98) break;
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    }
+    expect(fixes, inInclusiveRange(count * 0.98, count - 1));
+    debugPrint('Restored on Android: $fixes of $count fixes');
+    await controller.dispose();
   }, skip: !Platform.isAndroid);
 }

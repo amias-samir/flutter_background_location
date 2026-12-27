@@ -395,7 +395,7 @@ void main() {
   test('SYS-8 a storage error after a stored batch never stops recording',
       () async {
     // Fails the first read of the route after a batch committed: the fixes
-    // are stored, and only the upload check that follows them breaks.
+    // are stored, and only the upload that follows them breaks.
     var batching = false;
     var failNextRead = false;
     var failed = false;
@@ -425,7 +425,11 @@ void main() {
     final tracker = LeasedFakeTracker(device);
     final controller = await open(tracker, uploader: _RecordingUploader());
     final started = await controller.startNewTrack(
-      const TrackStartRequest(owner: _first, routeId: 'storage error'),
+      TrackStartRequest(
+        owner: _first,
+        routeId: 'storage error',
+        config: TrackingConfig(batchPointCount: 5),
+      ),
     );
     LocationSample walking(int index) => _fix(
           started.trackId,
@@ -529,6 +533,24 @@ void main() {
       const TrackStartRequest(owner: _first, routeId: 'after the repair'),
     );
     await controller.completeCurrentTrack();
+    await controller.dispose();
+  });
+
+  test('a support report says what recording cost, and nothing else', () async {
+    final controller = await open(LeasedFakeTracker(device));
+    final report = await (controller as TrackingDiagnosticsController)
+        .createSupportReport();
+    const days = <Map<String, int>>[
+      {
+        'epochDay': 20000,
+        'recordingMs': 3600000,
+        'lateDeliveries': 1,
+        'lowPowerMs': 600000,
+      },
+    ];
+    expect(report.recordingDays, days);
+    expect(report.toRedactedMap()['recordingDays'], days);
+    expect(report.device, isNot(contains('recordingDays')));
     await controller.dispose();
   });
 }

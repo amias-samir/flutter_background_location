@@ -103,9 +103,10 @@ If people can create an account in your app, they must be able to ask for its
 deletion in the app and on a web page
 ([Google's page](https://support.google.com/googleplay/android-developer/answer/13327111);
 Apple asks for the same in the app). On the phone,
-`tracking.privacy.eraseTrackEverywhere()` removes one route with everything
-derived from it; see [Export and deletion](export.md). Your server's copy is
-yours to delete.
+`tracking.storage.eraseEverything(confirmed: true)` does it: it removes
+everything of the signed-in person and leaves other accounts alone; see
+[Erasing a person](export.md#erasing-a-person). Your server's copy is yours to
+delete.
 
 ### Wake locks
 
@@ -115,12 +116,14 @@ that happens in more than 5 % of sessions over 28 days, the app can become less
 visible in the store
 ([Google's page](https://developer.android.com/topic/performance/vitals/excessive-wakelock)).
 
-This package holds one partial wake lock while a route records, and none while
-it is paused or finished. Google leaves out wake locks "created by audio,
-location" and some job APIs, but does not say whether an app's own lock beside
-a location service is among them. So count on it being counted: an app that
-records whole working days can go over the limit. Look at **Android vitals →
-Excessive partial wake locks** in the weeks after a release.
+This package holds one partial wake lock while a route has work to do, and lets
+the phone sleep in between. On a phone that wakes up too late for that it holds
+the lock for the whole recording ([Platform
+setup](platform_setup.md#googles-wake-lock-limit)). Google leaves out wake locks
+"created by audio, location" and some job APIs, but does not say whether an
+app's own lock beside a location service is among them. So count on it being
+counted, and look at **Android vitals → Excessive partial wake locks** in the
+weeks after a release.
 
 ## App Store
 

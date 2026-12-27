@@ -112,5 +112,15 @@ void main() {
       contains('native_journal_repaired'),
     );
     await controller.dispose();
+
+    // Nothing of an erased route stays in the journal, its log or the copy.
+    await NativeTrackerAdapter().clearNativeTrackData('journal-test');
+    expect(<String>[
+      for (final suffix in const <String>['', '-wal', '.damaged'])
+        if (File('$path$suffix') case final file
+            when file.existsSync() &&
+                latin1.decode(file.readAsBytesSync()).contains('event-0'))
+          suffix,
+    ], isEmpty);
   }, skip: !Platform.isAndroid);
 }

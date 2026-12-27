@@ -30,8 +30,8 @@ void main() {
     expect(config.locationAccuracy, TrackingAccuracy.precised);
     expect(config.movingInterval, const Duration(seconds: 5));
     expect(config.movingDistanceFilterMeters, 5);
-    expect(config.stationaryInterval, const Duration(seconds: 20));
-    expect(config.stationaryDistanceFilterMeters, 20);
+    expect(config.stationaryInterval, const Duration(seconds: 15));
+    expect(config.stationaryDistanceFilterMeters, 10);
     expect(config.maximumAcceptedAccuracyMeters, 20);
     expect(config.maximumProviderFixAge, const Duration(minutes: 5));
     expect(config.movingConfirmationCount, 1);
@@ -61,8 +61,8 @@ void main() {
       TrackingAccuracy.high: (
         Duration(seconds: 5),
         5,
-        Duration(seconds: 20),
-        20,
+        Duration(seconds: 15),
+        10,
         20.0,
         TrackingAccuracy.precised,
       ),
@@ -277,7 +277,7 @@ void main() {
     expect(config.locationAccuracy, TrackingAccuracy.precised);
     expect(config.movingInterval, const Duration(seconds: 12));
     expect(config.movingDistanceFilterMeters, 5);
-    expect(config.stationaryInterval, const Duration(seconds: 20));
+    expect(config.stationaryInterval, const Duration(seconds: 15));
     expect(config.stationaryDistanceFilterMeters, 45);
     expect(config.maximumAcceptedAccuracyMeters, 20);
   });

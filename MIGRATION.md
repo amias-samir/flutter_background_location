@@ -18,6 +18,7 @@ points:
 | **Stop** in the Android notification ends the day of a multi-day Trip | Offer **Continue** and **Complete Trip** for `suspended` Trips; name the button with `androidNotificationStopLabel` |
 | Release builds record clean routes | To see gaps, quality events or rejected points in a release build, set `recordingDetail: RouteRecordingDetail.full` |
 | `high` and `precised` record one fix per `movingInterval`, whatever the distance | Set a longer `movingInterval` if you used `movingDistanceFilterMeters` to get fewer points: it thins out only `low` and `medium` now |
+| While the app is hidden, points are uploaded every five minutes, and Android delivers fixes in batches of 30 seconds | If somebody follows the route live, set `TrackingConfig.batchMaxAge` or `batchPointCount` |
 | Stops are recorded: stays of five minutes or more | Change `TrackingConfig.minimumStopDuration` if your product needs another limit |
 | Exports contain stops and a route summary | Set `TrackExportOptions(includeStops: false)` if a reader of yours cannot handle them |
 | Export files are named after the route identifier | Pass `fileName` to keep your own names |
@@ -85,7 +86,7 @@ upgrade can restore existing native state.
 ## Accuracy preset retuning
 
 The four preset names remain source-compatible, but their resolved sampling
-values are intentionally more accuracy-focused. Version 6, the current one,
+values are intentionally more accuracy-focused. Version 7, the current one,
 uses moving intervals of 20/10/5/3 seconds for
 `low`/`medium`/`high`/`precised`. `high` and `precised` record one fix per
 interval whatever the distance, and one more at a turn; `low` and `medium` also
