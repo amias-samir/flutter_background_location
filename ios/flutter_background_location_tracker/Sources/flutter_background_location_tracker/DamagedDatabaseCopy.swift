@@ -44,18 +44,34 @@ struct DamagedDatabaseCopy {
     return now
   }
 
-  /// Moves the database and its logs aside, replacing an older copy. The
-  /// database must be closed.
-  func setAside() throws {
+  /// Moves the database and its logs aside, replacing an older copy; `source`
+  /// when they lie elsewhere. The database must be closed.
+  func setAside(from source: URL? = nil) throws {
+    let source = source ?? database
     delete()
     // Shared memory only indexes the log and is rebuilt from it.
-    try? fileManager.removeItem(at: sibling(database, "-shm"))
+    try? fileManager.removeItem(at: sibling(source, "-shm"))
     for suffix in Self.fileSuffixes {
-      let source = sibling(database, suffix)
-      guard fileManager.fileExists(atPath: source.path) else { continue }
-      try fileManager.moveItem(at: source, to: sibling(url, suffix))
+      let file = sibling(source, suffix)
+      guard fileManager.fileExists(atPath: file.path) else { continue }
+      try fileManager.moveItem(at: file, to: sibling(url, suffix))
     }
     writeNote()
+  }
+
+  /// Takes over the copy kept beside the database's previous place, unless
+  /// there is one here. The copy itself moves last, so an interrupted takeover
+  /// goes on the next time.
+  func adopt(_ other: DamagedDatabaseCopy) {
+    guard other.url != url, !fileManager.fileExists(atPath: url.path) else { return }
+    for suffix in [Self.noteSuffix] + Self.fileSuffixes.reversed() {
+      let source = sibling(other.url, suffix)
+      guard fileManager.fileExists(atPath: source.path) else { continue }
+      try? fileManager.moveItem(at: source, to: sibling(url, suffix))
+    }
+    // An interrupted takeover had moved the note already, and `date` wrote a
+    // new one.
+    try? fileManager.removeItem(at: sibling(other.url, Self.noteSuffix))
   }
 
   func delete() {

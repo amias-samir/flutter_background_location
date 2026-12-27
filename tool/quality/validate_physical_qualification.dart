@@ -3,17 +3,24 @@ import 'dart:io';
 
 const _protocolPath = 'tool/quality/physical_qualification_protocol.json';
 
+/// Checks the evidence of the full protocol, or with `--release` of the
+/// smaller tier a release needs.
 void main(List<String> arguments) {
-  if (arguments.length != 1) {
+  final isRelease = arguments.contains('--release');
+  final paths = <String>[
+    for (final argument in arguments)
+      if (argument != '--release') argument,
+  ];
+  if (paths.length != 1) {
     stderr.writeln(
       'Usage: dart run tool/quality/validate_physical_qualification.dart '
-      '<private-aggregate-evidence.json>',
+      '[--release] <private-aggregate-evidence.json>',
     );
     exitCode = 64;
     return;
   }
   final protocolFile = File(_protocolPath);
-  final evidenceFile = File(arguments.single);
+  final evidenceFile = File(paths.single);
   if (!protocolFile.existsSync() || !evidenceFile.existsSync()) {
     stderr.writeln('Protocol or evidence file does not exist.');
     exitCode = 66;
@@ -21,10 +28,9 @@ void main(List<String> arguments) {
   }
   final protocol = _map(jsonDecode(protocolFile.readAsStringSync()));
   final evidence = _map(jsonDecode(evidenceFile.readAsStringSync()));
-  final errors = validatePhysicalQualification(
-    protocol: protocol,
-    evidence: evidence,
-  );
+  final errors = isRelease
+      ? validateReleaseQualification(protocol: protocol, evidence: evidence)
+      : validatePhysicalQualification(protocol: protocol, evidence: evidence);
   if (errors.isNotEmpty) {
     for (final error in errors) {
       stderr.writeln('Qualification failure: $error');
@@ -32,7 +38,119 @@ void main(List<String> arguments) {
     exitCode = 1;
     return;
   }
+  if (isRelease) {
+    final notTested = _strings(_map(protocol['releaseTier'])['notTested']);
+    stdout.writeln(
+      'The evidence satisfies the release tier. The full protocol stays open. '
+      'Not tested on phones: ${notTested.join('; ')}.',
+    );
+    return;
+  }
   stdout.writeln('Physical qualification evidence satisfies protocol v1.');
+}
+
+/// Validates the evidence of the release tier: 30 recorded days, the checks
+/// every phone passes and the first try of a new integrator.
+///
+/// As with [validatePhysicalQualification], an empty result means that the
+/// numbers pass, not that anyone checked where they come from.
+List<String> validateReleaseQualification({
+  required Map<String, Object?> protocol,
+  required Map<String, Object?> evidence,
+}) {
+  final tier = _map(protocol['releaseTier']);
+  final errors = <String>[];
+  _rejectSensitiveKeys(evidence, protocol, errors);
+  if (evidence['schemaVersion'] != protocol['schemaVersion']) {
+    errors.add('Evidence schemaVersion must match the protocol.');
+  }
+  _requiredText(evidence, 'candidateCommit', errors);
+  _requiredText(evidence, 'toolchainId', errors);
+  _requiredText(evidence, 'approvedBaselineCommit', errors);
+
+  final phones = _maps(evidence['phones']);
+  final platforms = <Object?, Object?>{
+    for (final phone in phones) phone['id']: phone['platform'],
+  };
+  if (platforms.length != phones.length) {
+    errors.add('Every phone needs an id of its own.');
+  }
+  for (final MapEntry(key: platform, value: minimum)
+      in _map(tier['minimumPhones']).entries) {
+    final count = phones.where((item) => item['platform'] == platform).length;
+    if (count < (minimum! as int)) {
+      errors.add('$count $platform phones, at least $minimum are needed.');
+    }
+  }
+
+  final presets = _strings(tier['presets']);
+  final hours = tier['recordedDayHours']! as int;
+  final days = <Map<String, Object?>>[];
+  for (final day in _maps(evidence['recordedDays'])) {
+    final length = day['hours'];
+    if (!platforms.containsKey(day['phone'])) {
+      errors.add('A recorded day names no known phone.');
+    } else if (!presets.contains(day['preset'])) {
+      errors.add('A recorded day has invalid preset: ${day['preset']}.');
+    } else if (length is num && length >= hours) {
+      days.add(day);
+    }
+  }
+  void needsDays(String label, int count, Object? minimum) {
+    if (count < (minimum! as int)) {
+      errors.add('$count recorded days of $hours hours$label, at least '
+          '$minimum are needed.');
+    }
+  }
+
+  needsDays('', days.length, tier['minimumRecordedDays']);
+  for (final MapEntry(key: platform, value: minimum)
+      in _map(tier['minimumRecordedDaysPerPlatform']).entries) {
+    final count = days.where((day) => platforms[day['phone']] == platform);
+    needsDays(' on $platform', count.length, minimum);
+  }
+  for (final preset in presets) {
+    if (!days.any((day) => day['preset'] == preset)) {
+      errors.add('No recorded day with preset $preset.');
+    }
+  }
+
+  for (final phone in phones) {
+    final results = phone['results'] is Map
+        ? _map(phone['results'])
+        : const <String, Object?>{};
+    for (final check in _maps(tier['phoneChecks'])) {
+      final platform = check['platform'];
+      if (platform != null && platform != phone['platform']) continue;
+      final id = check['id']! as String;
+      final value = results[id];
+      final maximum = check['maximum'] as num?;
+      final minimum = check['minimum'] as num?;
+      if (value is! num || !value.isFinite) {
+        errors.add('${phone['id']} has no result for $id.');
+      } else if (value < 0 && maximum != null) {
+        errors.add('${phone['id']} $id must not be negative.');
+      } else if (maximum != null && value > maximum) {
+        errors.add('${phone['id']} $id is $value, at most $maximum passes.');
+      } else if (minimum != null && value < minimum) {
+        errors.add('${phone['id']} $id is $value, at least $minimum passes.');
+      }
+    }
+  }
+
+  final firstTry = evidence['newIntegratorSteps'] is Map
+      ? _map(evidence['newIntegratorSteps'])
+      : const <String, Object?>{};
+  for (final MapEntry(key: platform, value: maximum)
+      in _map(tier['newIntegratorSteps']).entries) {
+    final steps = firstTry[platform];
+    if (steps is! num || steps <= 0 || steps > (maximum! as int)) {
+      errors.add('A new integrator needed $steps steps on $platform, at most '
+          '$maximum pass.');
+    }
+  }
+  _requireStoreApprovals(evidence, errors);
+  return errors;
 }
 
 /// Validates coordinate-free physical qualification aggregates.
@@ -158,11 +276,18 @@ List<String> validatePhysicalQualification({
     }
   }
 
+  _requireStoreApprovals(evidence, errors);
+  return errors;
+}
+
+void _requireStoreApprovals(
+  Map<String, Object?> evidence,
+  List<String> errors,
+) {
   if (evidence['appStorePrivacyWordingApproved'] != true ||
       evidence['googlePlayDataSafetyWordingApproved'] != true) {
     errors.add('Store privacy/Data Safety wording approvals are required.');
   }
-  return errors;
 }
 
 void _allowedValue(

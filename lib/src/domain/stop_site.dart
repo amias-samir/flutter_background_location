@@ -119,9 +119,10 @@ abstract final class StopSitePolicy {
 /// phone's Doppler noise or one Activity Recognition reading split stops on
 /// one phone and not on another. Here nothing inside the hold radius ends a
 /// stay. Outside it, a stay ends on a Doppler speed whose lower bound shows
-/// movement, on confirmed activity (never one reading), or on steady outward
-/// progress; a fresh confident still reading with no measured speed blocks
-/// the activity and progress exits. The radius comes from effective
+/// movement, on confirmed activity (never one reading), on steady outward
+/// progress, or once its fixes agree on another place for long enough; a
+/// fresh confident still reading with no measured speed blocks the activity
+/// and progress exits. The radius comes from effective
 /// uncertainty and is clamped, so neither an optimistic chipset nor a few
 /// network fixes change it much. Network fixes never set the radius, never
 /// count as members and never confirm a departure.
@@ -151,6 +152,14 @@ abstract final class StopSitePolicyV5 {
   /// The newest confirming reading must be this recent.
   static const confirmedReadingFreshness = Duration(seconds: 30);
 
+  /// Shortest run of riding readings that shows a ride. Two readings confirm
+  /// moving, but a phone on a desk reports two in a row now and then.
+  static const rideSpan = Duration(seconds: 60);
+
+  /// Longest time without riding readings, such as at a red light, or walking
+  /// to the vehicle, that still belongs to a ride.
+  static const rideBreak = Duration(minutes: 3);
+
   /// Consecutive outside fixes, each farther out, that leave a pause.
   static const int pauseProgressFixes = 3;
 
@@ -175,11 +184,53 @@ abstract final class StopSitePolicyV5 {
   /// Largest Doppler speed, in m/s, that lets a still reading block an exit.
   static const double blockerMaximumSpeedMetersPerSecond = 0.3;
 
-  /// Consecutive agreeing outside fixes that re-anchor a pause once.
+  /// Fewest consecutive agreeing outside fixes that re-anchor a pause once.
   static const int reanchorFixes = 3;
 
   /// Shortest span of those fixes.
   static const reanchorSpan = Duration(seconds: 15);
+
+  /// Longest time between the first fix that can't be at a stop's place and
+  /// the fix that proves the departure for the stop to end with the first.
+  static const leavingWindow = Duration(minutes: 3);
+
+  /// A quiet fix starts no pause while the route goes on: at least this fast,
+  /// in m/s, from its newest fix [advanceSpan] to [advanceWindow] before.
+  static const double advanceSpeedMetersPerSecond = 0.5;
+
+  /// See [advanceSpeedMetersPerSecond].
+  static const advanceSpan = Duration(seconds: 20);
+
+  /// See [advanceSpeedMetersPerSecond].
+  static const advanceWindow = Duration(seconds: 45);
+
+  /// Largest accuracy, in metres, of a fix too poor for the route that still
+  /// tells one place from another.
+  static const double placeAccuracyMeters = 100;
+
+  /// Without activity readings, fixes this long at one place with no net
+  /// progress start a pause.
+  static const unreadPauseSpan = Duration(seconds: 45);
+
+  /// Without activity readings, a pause also ends at least this far from its
+  /// centre, in metres, when the fixes of the last [unreadExitWindow],
+  /// spanning [unreadExitSpan], progress at
+  /// [unreadProgressMetersPerSecond].
+  static const double unreadExitMeters = 60;
+
+  /// See [unreadExitMeters].
+  static const unreadExitWindow = Duration(seconds: 60);
+
+  /// See [unreadExitMeters].
+  static const unreadExitSpan = Duration(seconds: 45);
+
+  /// Net progress, in m/s ([DwellRun.progressSpeedMetersPerSecond]), that
+  /// shows movement where no activity reading can.
+  static const double unreadProgressMetersPerSecond = 0.3;
+
+  /// Fixes over the minimum stop duration that tell whether they stayed at
+  /// one place: at most this many, evenly spread, are looked at.
+  static const int placeSamples = 60;
 
   /// Fewest member fixes, spanning [promotionSpan], that make a stay a stop.
   static const int promotionMembers = 3;
@@ -377,6 +428,14 @@ final class DwellRun {
     final variance = math.max(residualVariance, sigma * sigma);
     final standardError = math.sqrt(variance / trend.timeSumOfSquares);
     return math.max(0, trend.speed - 2 * standardError);
+  }
+
+  /// Per-axis scatter of [fixes] about their constant-velocity line, in
+  /// metres: what is left when steady movement is taken out.
+  static double residualSigmaMeters(List<DwellFix> fixes) {
+    final trend = _Trend.of(fixes);
+    if (trend == null || fixes.length < 3) return double.infinity;
+    return math.sqrt(trend.residualSumOfSquares / (2 * (fixes.length - 2)));
   }
 
   static double _median(Iterable<double> values) {

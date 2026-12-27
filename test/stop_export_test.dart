@@ -247,8 +247,9 @@ void main() {
           as Map<String, Object?>)['properties']! as Map<String, Object?>;
       expect(routeProperties['stopCount'], 1);
       expect(routeProperties['stoppedSeconds'], 425);
-      expect(routeProperties['recordingSeconds'], 600);
-      expect(routeProperties['movingSeconds'], 175);
+      // The last fix came after 460 s; the route was completed at 600 s.
+      expect(routeProperties['recordingSeconds'], 460);
+      expect(routeProperties['movingSeconds'], 35);
       expect(routeProperties['geometrySource'], 'raw');
       final line = (route.first! as Map<String, Object?>)['geometry']!
           as Map<String, Object?>;

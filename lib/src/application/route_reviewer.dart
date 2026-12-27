@@ -202,6 +202,7 @@ final class RouteReviewer {
           stayExplainsGap: step.stayExplainsGap,
           clockMovedBack: step.clockMovedBack,
           impossibleJump: step.impossibleJump,
+          heldAtPlace: step.heldAtPlace,
         );
         final before = lastAcceptedInSegment ?? lastAccepted;
         if (gap != null && before != null) {

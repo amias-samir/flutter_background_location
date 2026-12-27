@@ -19,10 +19,9 @@ abstract final class TrackStopSource {
 /// What a route recorded, kept in the route database and updated as it
 /// records, so hosts show and upload route details without computing them.
 ///
-/// Durations exclude nothing but what their names say: [recording] covers
-/// the route's segments (pauses excluded), [stopped] its stops, and [moving]
-/// the rest of the recording time. [elapsed] runs from start to end,
-/// pauses included.
+/// [recording] is the time the phone recorded: moving ([moving]) or at a stop
+/// ([stopped]). [elapsed] runs from start to end; [paused] is the rest of it,
+/// when the route was paused or the phone could not record.
 final class RouteSummary {
   const RouteSummary({
     required this.trackId,
@@ -49,6 +48,7 @@ final class RouteSummary {
     this.cleanedRunId,
     this.correctedDistanceMeters,
     this.stepCountStoppedAt,
+    this.isPending = false,
   });
 
   final String trackId;
@@ -88,8 +88,8 @@ final class RouteSummary {
   final int rejectedPointCount;
   final int segmentCount;
 
-  /// Time inside the route's segments, pauses excluded; while recording, up
-  /// to the newest fix.
+  /// How long the phone recorded: from each start or resume to the last fix
+  /// before the next pause, interruption or end. Stops count in full.
   final Duration recording;
 
   /// [recording] less [stopped].
@@ -122,6 +122,14 @@ final class RouteSummary {
   final String stopsSource;
   final DateTime updatedAt;
 
+  /// Whether these numbers may still change although the route has ended.
+  ///
+  /// An older version of the package recorded it, and its stops, gaps and
+  /// totals are being worked out again in the background. A
+  /// `TrackHistoryEvent` tells when they are ready. The recorded distance and
+  /// the points never change.
+  final bool isPending;
+
   /// From start to end (or the newest fix while recording), pauses included.
   Duration get elapsed {
     final end = endedAt ?? lastFixAt ?? startedAt;
@@ -129,7 +137,8 @@ final class RouteSummary {
     return value.isNegative ? Duration.zero : value;
   }
 
-  /// [elapsed] less [recording]: time the route was paused.
+  /// [elapsed] less [recording]: the route was paused, or the phone recorded
+  /// nothing, for example because location was turned off.
   Duration get paused {
     final value = elapsed - recording;
     return value.isNegative ? Duration.zero : value;
@@ -168,6 +177,7 @@ final class TripSummary {
     this.cleanedDistanceMeters,
     this.correctedDistanceMeters,
     this.stepCountStoppedAt,
+    this.isPending = false,
   });
 
   final String tripId;
@@ -208,6 +218,9 @@ final class TripSummary {
   final int stopEvidenceRunCount;
   final int visibleGapCount;
   final DateTime updatedAt;
+
+  /// Whether any day's numbers may still change ([RouteSummary.isPending]).
+  final bool isPending;
 
   /// From the Trip's start to its end (or newest fix), overnight breaks and
   /// pauses included.

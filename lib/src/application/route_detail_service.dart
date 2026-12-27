@@ -14,8 +14,9 @@ import '../domain/tracking_config.dart';
 import '../domain/tracking_configuration_epoch.dart';
 import '../domain/tracking_error.dart';
 import '../domain/tracking_start.dart';
-import '../storage/track_repository.dart';
 import '../storage/route_map_repository.dart';
+import '../storage/summary_upkeep_repository.dart';
+import '../storage/track_repository.dart';
 import 'derived_geometry_service.dart';
 import 'route_reviewer.dart';
 import 'stop_episode_detector.dart';
@@ -23,11 +24,15 @@ import 'stop_episode_detector.dart';
 /// Optional facade capability: route details kept in the route database
 /// ([RouteSummary], [TripSummary]) and the current cleaned view.
 abstract interface class TrackingSummaryController {
-  /// [trackId]'s stored summary; a completed route recorded without live
-  /// stop records has its stops derived first.
+  /// [trackId]'s stored summary, at once.
+  ///
+  /// The numbers of a route recorded by an older version of the package are
+  /// worked out again in the background. Until then the summary shows what
+  /// is stored, marked [RouteSummary.isPending]; a `TrackHistoryEvent` tells
+  /// when to read it again.
   Future<RouteSummary> routeSummary(String trackId);
 
-  /// Totals over [tripId]'s legs.
+  /// Totals over [tripId]'s legs, at once ([TripSummary.isPending]).
   Future<TripSummary> tripSummary(String tripId);
 
   /// [trackId]'s current stop-aware cleaned view: the newest completed run
@@ -44,11 +49,72 @@ final class RouteDetailService {
 
   final TrackRepository repository;
 
+  SummaryUpkeepRepository? get _upkeep {
+    final store = repository;
+    return store is SummaryUpkeepRepository
+        ? store as SummaryUpkeepRepository
+        : null;
+  }
+
+  /// The work under way on each repository's routes: the end of a route, an
+  /// export and the background queue may ask for the same at the same time.
+  static final Expando<Map<String, Future<void>>> _underWay =
+      Expando<Map<String, Future<void>>>();
+
+  /// Runs [work], or awaits it when it is under way for [trackId] already.
+  Future<void> _once(
+    String name,
+    String trackId,
+    Future<void> Function() work,
+  ) {
+    final underWay = _underWay[repository] ??= <String, Future<void>>{};
+    final key = '$name/$trackId';
+    return underWay[key] ??= work().whenComplete(() {
+      underWay.remove(key);
+    });
+  }
+
+  /// Completes when the totals an older version stored are up to date.
+  Future<void> totalsRefreshed() async =>
+      _upkeep?.backgroundSummaryRefresh ?? Future<void>.value();
+
+  /// Brings [trackId]'s totals up to date when an older version stored them;
+  /// returns whether it did.
+  Future<bool> refreshTotals(String trackId) async =>
+      await _upkeep?.refreshOutdatedSummary(trackId) ?? false;
+
+  /// Works out whatever [trackId], once ended, still lacks: its totals, its
+  /// review, its stops. Returns whether it lacked something.
+  ///
+  /// When that fails, the route keeps what it has and no longer counts as
+  /// pending; the next time the app opens tries again.
+  Future<bool> ensureDetails(String trackId) async {
+    final store = repository;
+    if (store is! RouteSummaryRepository) return false;
+    final summaries = store as RouteSummaryRepository;
+    Future<bool> lacksDetails() async =>
+        (await summaries.routeSummary(trackId))?.isPending ?? false;
+    if (!await lacksDetails()) return false;
+    try {
+      await refreshTotals(trackId);
+      await ensureReviewed(trackId);
+      await ensureStops(trackId);
+    } on Object {
+      _upkeep?.stopWaitingFor(trackId);
+      return true;
+    }
+    if (await lacksDetails()) _upkeep?.stopWaitingFor(trackId);
+    return true;
+  }
+
   /// Derives and stores [trackId]'s stops once it has completed, when its
   /// stops are still [TrackStopSource.pending]. Stops come from the stored
   /// points with the offline stay rule ([StopEpisodeDetector]); the points
   /// never change.
-  Future<void> ensureStops(String trackId) async {
+  Future<void> ensureStops(String trackId) =>
+      _once('stops', trackId, () => _deriveStopsOf(trackId));
+
+  Future<void> _deriveStopsOf(String trackId) async {
     final store = repository;
     if (store is! RouteSummaryRepository) return;
     final summaries = store as RouteSummaryRepository;
@@ -75,7 +141,10 @@ final class RouteDetailService {
   /// recorded: its stops, gaps, quality runs, step decisions and corrected
   /// distance then come from the review. Its points, their acceptance, its
   /// measured distance and its uploads never change.
-  Future<void> ensureReviewed(String trackId) async {
+  Future<void> ensureReviewed(String trackId) =>
+      _once('review', trackId, () => _review(trackId));
+
+  Future<void> _review(String trackId) async {
     final store = repository;
     if (store is! RouteReviewRepository) return;
     final reviews = store as RouteReviewRepository;
@@ -158,7 +227,7 @@ final class RouteDetailService {
   /// Runs [prepare] once for every route [awaiting] lists, oldest first. A
   /// route that fails stays listed and is passed over, so it never holds
   /// back the routes behind it; its next read reports what is wrong.
-  static Future<void> _backfill({
+  Future<void> _backfill({
     required int batch,
     required Future<List<String>> Function(int limit) awaiting,
     required Future<void> Function()? beforeEach,
@@ -186,6 +255,7 @@ final class RouteDetailService {
           await prepare(trackId);
         } on Object {
           // Passed over; a closed database ends the pass at the next list.
+          _upkeep?.stopWaitingFor(trackId);
         }
       }
     }
@@ -292,7 +362,13 @@ final class RouteDetailService {
         )
         .toList()
       ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
-    final newestSequence = track.nextSequence - 1;
+    // Settings changed twice between two fixes skip a sequence, so the next
+    // one does not tell the newest.
+    final newestSequence = store is ContinuityTrackRepository
+        ? (await (store as ContinuityTrackRepository).findLastRawPoint(trackId))
+                ?.sequence ??
+            0
+        : track.nextSequence - 1;
     final reusable = runs.isNotEmpty &&
         runs.first.sourceMaximumSequence >= newestSequence &&
         runs.first.algorithmVersion ==

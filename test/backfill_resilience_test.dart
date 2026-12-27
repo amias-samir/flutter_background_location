@@ -103,6 +103,31 @@ void main() {
     await harness.repository.close();
   });
 
+  test('a route is reviewed once, however many ask for it at the same time',
+      () async {
+    final harness = await routes(1, broken: 0);
+    final repository = harness.repository;
+    await withDatabase((database) async {
+      await database.execute('CREATE TABLE made (run_id TEXT)');
+      await database.execute(
+        'CREATE TRIGGER log_reviews AFTER INSERT ON derived_geometry_runs '
+        'BEGIN INSERT INTO made VALUES (NEW.id); END',
+      );
+    });
+    // The end of the route, an export and the background queue.
+    await Future.wait(<Future<Object?>>[
+      RouteDetailService(repository).ensureReviewed('route-00'),
+      RouteDetailService(repository).ensureDetails('route-00'),
+      RouteDetailService(repository).backfillReviews(),
+    ]);
+    expect(await repository.awaitsReview('route-00'), isFalse);
+    expect(
+      await withDatabase((database) => database.query('made')),
+      hasLength(1),
+    );
+    await repository.close();
+  });
+
   test('DAT-3: a segment the source run saw only part of is derived again',
       () async {
     final harness = RepositoryHarness(path: path);

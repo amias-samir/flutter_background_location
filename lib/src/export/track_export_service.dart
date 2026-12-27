@@ -4,7 +4,6 @@ import 'dart:isolate';
 
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as path_util;
-import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 import 'package:xml/xml.dart';
 
@@ -19,6 +18,7 @@ import '../domain/tracking_continuity.dart';
 import '../domain/tracking_error.dart';
 import '../storage/track_repository.dart';
 import 'export_diagnostics.dart';
+import 'export_folder.dart';
 import 'export_stops.dart';
 import 'export_summary.dart';
 
@@ -37,16 +37,20 @@ abstract interface class ExportFileWriter {
 /// Android uses MediaStore so files appear in
 /// `Download/flutter_background_location` without broad storage permissions.
 /// iOS has no shared Downloads folder, so it writes to
-/// `Documents/flutter_background_location`.
+/// `Documents/flutter_background_location`, which the Files app shows when the
+/// host sets `UIFileSharingEnabled` and `LSSupportsOpeningDocumentsInPlace`.
+/// Backups of the phone skip that folder unless [includeInBackup].
 final class PublicDownloadsExportWriter implements ExportFileWriter {
   PublicDownloadsExportWriter({
     this.directoryName = 'flutter_background_location',
+    this.includeInBackup = false,
     MethodChannel? methodChannel,
   }) : _methodChannel = methodChannel ?? const MethodChannel(_methodsName);
 
   static const String _methodsName = 'flutter_background_location/methods';
 
   final String directoryName;
+  final bool includeInBackup;
   final MethodChannel _methodChannel;
 
   @override
@@ -72,7 +76,7 @@ final class PublicDownloadsExportWriter implements ExportFileWriter {
       return path;
     }
 
-    final directory = await _fallbackExportDirectory();
+    final directory = await _folder();
     return FileSystemExportWriter(directory.path).write(
       fileName: safeName,
       contents: contents,
@@ -93,18 +97,16 @@ final class PublicDownloadsExportWriter implements ExportFileWriter {
       return;
     }
 
-    final directory = await _fallbackExportDirectory();
-    await FileSystemExportWriter(directory.path).delete(exportPath);
+    final directory = await _folder();
+    await FileSystemExportWriter(directory.path)
+        .delete(currentExportPath(exportPath, directory));
   }
 
-  Future<Directory> _fallbackExportDirectory() async {
-    final downloads = await getDownloadsDirectory();
-    if (downloads != null) {
-      return Directory(path_util.join(downloads.path, directoryName));
-    }
-    final documents = await getApplicationDocumentsDirectory();
-    return Directory(path_util.join(documents.path, directoryName));
-  }
+  Future<Directory> _folder() => exportFolder(
+        directoryName,
+        channel: _methodChannel,
+        includeInBackup: includeInBackup,
+      );
 }
 
 final class FileSystemExportWriter implements ExportFileWriter {

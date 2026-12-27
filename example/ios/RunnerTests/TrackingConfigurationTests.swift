@@ -1,86 +1,10 @@
 import CoreLocation
-import SQLite3
 import XCTest
 
 @testable import flutter_background_location_tracker
 
 /// `samplingPolicyVersion`: parsing, persistence, and the moving stream it
 /// selects.
-final class RouteDatabaseFileTests: XCTestCase {
-  private var folder: URL!
-
-  override func setUpWithError() throws {
-    folder = FileManager.default.temporaryDirectory
-      .appendingPathComponent(UUID().uuidString, isDirectory: true)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-  }
-
-  override func tearDownWithError() throws {
-    try FileManager.default.removeItem(at: folder)
-  }
-
-  private func files() throws -> [String] {
-    try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
-  }
-
-  func testAReadableDatabaseIsLeftAlone() throws {
-    let path = folder.appendingPathComponent("routes.sqlite").path
-    RouteDatabaseFile.prepare(path: path)
-    XCTAssertEqual(try files(), [])
-
-    var database: OpaquePointer?
-    XCTAssertEqual(sqlite3_open(path, &database), SQLITE_OK)
-    XCTAssertEqual(
-      sqlite3_exec(database, "CREATE TABLE routes(id TEXT)", nil, nil, nil), SQLITE_OK)
-    sqlite3_close(database)
-    RouteDatabaseFile.prepare(path: path)
-    XCTAssertEqual(try files(), ["routes.sqlite"])
-  }
-
-  func testADamagedDatabaseIsSetAsideForThirtyDays() throws {
-    let path = folder.appendingPathComponent("routes.sqlite").path
-    let damage = Data(repeating: 7, count: 8192)
-    try damage.write(to: URL(fileURLWithPath: path))
-    try Data([1]).write(to: URL(fileURLWithPath: path + "-wal"))
-
-    RouteDatabaseFile.prepare(path: path)
-    XCTAssertFalse(FileManager.default.fileExists(atPath: path))
-    XCTAssertFalse(FileManager.default.fileExists(atPath: path + "-wal"))
-    let copy = URL(fileURLWithPath: path + ".damaged")
-    XCTAssertEqual(try Data(contentsOf: copy), damage)
-
-    RouteDatabaseFile.prepare(path: path)
-    XCTAssertTrue(FileManager.default.fileExists(atPath: copy.path))
-    let longAgo = Date().timeIntervalSince1970 - DamagedDatabaseCopy.lifetime - 60
-    try Data(String(longAgo).utf8)
-      .write(to: URL(fileURLWithPath: copy.path + ".set-aside"))
-    RouteDatabaseFile.prepare(path: path)
-    XCTAssertEqual(try files(), [])
-  }
-
-  func testMarksTheDatabaseAndItsLogsAndCanBeUndone() throws {
-    let database = folder.appendingPathComponent("routes.sqlite")
-    let log = folder.appendingPathComponent("routes.sqlite-wal")
-    let unrelated = folder.appendingPathComponent("host.sqlite")
-    for file in [database, log, unrelated] { try Data([1]).write(to: file) }
-
-    func excluded(_ file: URL) throws -> Bool? {
-      // A new URL, because values are cached in the old one.
-      try URL(fileURLWithPath: file.path)
-        .resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup
-    }
-
-    try RouteDatabaseFile.applyBackup(path: database.path, include: false)
-    XCTAssertEqual(try excluded(database), true)
-    XCTAssertEqual(try excluded(log), true)
-    XCTAssertEqual(try excluded(unrelated), false)
-
-    try RouteDatabaseFile.applyBackup(path: database.path, include: true)
-    XCTAssertEqual(try excluded(database), false)
-    XCTAssertEqual(try excluded(log), false)
-  }
-}
-
 final class TrackingConfigurationTests: XCTestCase {
   private func configuration(
     accuracy: Any = "precised",

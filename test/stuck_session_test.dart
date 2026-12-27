@@ -378,15 +378,16 @@ void main() {
     expect(device.journal, isEmpty);
     final stored = (await reopened.getTrack(second.trackId))!;
     expect(stored.acceptedPointCount + stored.rejectedPointCount, 0);
-    // The leftover evidence is kept with the route it belongs to.
-    final database = await databaseFactoryFfi.openDatabase(
-      inMemoryDatabasePath,
-      options: OpenDatabaseOptions(singleInstance: true),
+    // The leftover fix is in the route it belongs to, which stays paused;
+    // nothing of the erased route is kept.
+    final before = await harness.repository.loadTrackBundle(first.trackId);
+    expect(before.track.status, TrackStatus.paused);
+    expect(
+      before.segments.expand((segment) => segment.points).map(
+            (point) => point.nativeEventId,
+          ),
+      <String>['leftover'],
     );
-    final kept = await database.query('quarantined_native_events');
-    expect(kept.map((row) => (row['track_id'], row['event_id'])), [
-      (first.trackId, 'leftover'),
-    ]);
     await reopened.completeCurrentTrack();
     await reopened.dispose();
   });

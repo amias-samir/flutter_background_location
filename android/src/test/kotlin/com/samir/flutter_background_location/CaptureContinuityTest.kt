@@ -39,6 +39,17 @@ class CaptureContinuityTest {
     }
 
     @Test
+    fun aFixWithoutAPlaceIsNotRecorded() {
+        assertTrue(FixCoordinates.areValid(27.0, 85.0))
+        assertTrue(FixCoordinates.areValid(-90.0, 180.0))
+        assertFalse(FixCoordinates.areValid(Double.NaN, 85.0))
+        assertFalse(FixCoordinates.areValid(27.0, Double.NaN))
+        assertFalse(FixCoordinates.areValid(Double.POSITIVE_INFINITY, 85.0))
+        assertFalse(FixCoordinates.areValid(90.1, 85.0))
+        assertFalse(FixCoordinates.areValid(27.0, -180.1))
+    }
+
+    @Test
     fun recentFixDeduplicatorIsBoundedAndResettable() {
         val deduplicator = RecentFixDeduplicator(capacity = 2)
 

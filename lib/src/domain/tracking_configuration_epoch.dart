@@ -191,9 +191,16 @@ final class TrackingConfigurationEpoch {
       );
 }
 
+/// How far a change of a recording route's settings has come.
 enum TrackingConfigurationUpdateStage {
+  /// Stored; the phone does not know of it.
   pending,
+
+  /// The phone was asked, or is about to be, and may record with the new
+  /// settings already. The recording goes on; nothing is stopped for this.
   producerFenced,
+
+  /// The phone records with the new settings.
   nativeApplied,
 }
 
@@ -237,7 +244,7 @@ final class TrackingConfigurationUpdateOperation {
       );
 }
 
-/// Result of an atomic, producer-fenced runtime configuration update.
+/// Result of a change of a recording route's settings.
 final class TrackingConfigurationUpdateResult {
   const TrackingConfigurationUpdateResult({
     required this.trackId,
@@ -246,7 +253,12 @@ final class TrackingConfigurationUpdateResult {
   });
 
   final String trackId;
+
+  /// The new settings and the first fix they apply to.
   final TrackingConfigurationEpoch epoch;
+
+  /// Whether the route records. Always true: recording goes on during the
+  /// change.
   final bool resumedCapture;
 }
 

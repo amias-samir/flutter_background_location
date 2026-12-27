@@ -20,10 +20,12 @@ class StepRecordCodecTest {
                 reregistrations = 3,
             ),
         )
-        val decoded = StepRecordCodec.decode(StepRecordCodec.encode(snapshot))
-        assertEquals(snapshot, decoded)
+        val record = StepRecord("route-a", snapshot)
+        val decoded = StepRecordCodec.decode(StepRecordCodec.encode(record))
+        assertEquals(record, decoded)
         assertEquals(
             linkedMapOf<String, Any?>(
+                "trackId" to "route-a",
                 "captureGenerationId" to "generation-1",
                 "stepCount" to 2_175L,
                 "stepCoverage" to snapshot.coverage.toMap(),
@@ -34,8 +36,8 @@ class StepRecordCodecTest {
 
     @Test
     fun unmeasuredStepsAndMissingTimesStayNull() {
-        val snapshot = StepSnapshot("generation-2", null, StepCoverage.UNAVAILABLE)
-        assertEquals(snapshot, StepRecordCodec.decode(StepRecordCodec.encode(snapshot)))
+        val record = StepRecord(null, StepSnapshot("generation-2", null, StepCoverage.UNAVAILABLE))
+        assertEquals(record, StepRecordCodec.decode(StepRecordCodec.encode(record)))
     }
 
     @Test
@@ -44,9 +46,10 @@ class StepRecordCodecTest {
         assertNull(StepRecordCodec.decode(""))
         assertNull(StepRecordCodec.decode("{not json"))
         assertNull(StepRecordCodec.decode("""{"stepCount":12}"""))
-        // A record without coverage reads as unavailable coverage.
+        // A record without coverage reads as unavailable coverage, and one of
+        // an older build names no route.
         assertEquals(
-            StepSnapshot("generation-3", 12L, StepCoverage.UNAVAILABLE),
+            StepRecord(null, StepSnapshot("generation-3", 12L, StepCoverage.UNAVAILABLE)),
             StepRecordCodec.decode("""{"captureGenerationId":"generation-3","stepCount":12}"""),
         )
     }

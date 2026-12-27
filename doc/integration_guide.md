@@ -91,9 +91,13 @@ Future<bool> preparePermissions(BuildContext context) async {
 }
 ```
 
-- It asks for location, background location, notifications (Android 13 and
-  later) and activity, one system dialog at a time and in the order the
+- It asks for location, precise location when the user allowed only the
+  approximate one, background location, notifications (Android 13 and later,
+  and iOS) and activity, one system dialog at a time and in the order the
   platform requires.
+- Android needs the notification permission to record. On iOS notifications
+  only tell the user that a recording has stopped, so a refusal never blocks
+  Start.
 - Each permission is asked at most once per call. After a refusal it returns,
   and `readiness.nextAction` names what is missing.
 - When the user does not agree in `explainBackground`, nothing more is asked.
@@ -117,9 +121,8 @@ system dialog, and `openSetupSettings()` opens the right Settings page:
 
 ```dart
 final readiness = await tracking.checkReadiness();
+if (readiness.canStart) return; // readiness.issues may still hold hints.
 switch (readiness.nextAction) {
-  case TrackingReadinessAction.none:
-    break; // Ready.
   case TrackingReadinessAction.explainBackgroundLocation:
     // Show your explanation. When the user agrees:
     await tracking.acknowledgeReadinessEducation(
@@ -134,6 +137,7 @@ switch (readiness.nextAction) {
   case TrackingReadinessAction.enableLocationServices:
   case TrackingReadinessAction.enablePreciseLocation:
     await tracking.openSetupSettings();
+  case TrackingReadinessAction.none:
   case TrackingReadinessAction.unsupported:
   case TrackingReadinessAction.unknown:
     // This device cannot record in the background.
@@ -141,7 +145,10 @@ switch (readiness.nextAction) {
 }
 ```
 
-Do one step per tap. The older `permissions(request: true)` still works for
+Do one step per tap. A hint is an issue with `blocking: false`, such as the
+optional activity permission or `background_refresh_off`
+([Background App Refresh](#background-app-refresh)): recording works without
+it. The older `permissions(request: true)` still works for
 existing apps.
 
 ## Diagnostics and setup doctor
@@ -167,11 +174,26 @@ final supportReport = await diagnostics.createSupportReport();
 Each doctor finding has a `troubleshootingAnchor`: a heading in this guide,
 such as `#battery-optimization`, to link from your support screen.
 
-`currentHealth.issues` also reports storage repairs. `native_journal_repaired`
-means the phone's waiting fixes were damaged and the readable ones were kept.
-`route_database_replaced` means the route database itself was damaged when it
-opened: it was set aside on the phone for 30 days and a new one was started.
-Neither blocks recording.
+`currentHealth.issues` also reports what went wrong with storage and capture:
+
+| Code | Meaning |
+|---|---|
+| `location_services_disabled`, `precise_location_required`, `foreground_location_required`, `battery_saver_stops_location` | Why the phone cannot record right now; see [Recommended UI state](#recommended-ui-state) |
+| `first_fix_timeout` | The route records, but no first location has arrived |
+| `native_fix_stale` | The route records, but the phone has delivered no location for several minutes |
+| `route_storage_unavailable` | The route database cannot store, most often because the phone is full. The phone keeps every fix meanwhile |
+| `native_journal_unhealthy` | The phone's own store of waiting fixes cannot be used, most often because the phone is full |
+| `native_state_unavailable` | The phone did not answer every question in time; the next report asks again |
+| `native_queue_pressure` | More than 8,000 fixes wait to be stored |
+| `fixes_missing` | The phone recorded more fixes of a route than are stored |
+| `native_journal_repaired`, `native_journal_unreadable_fixes` | Waiting fixes were damaged; the readable ones were kept |
+| `route_database_replaced` | The route database was damaged when it opened. It was set aside on the phone for 30 days and a new one was started |
+| `route_backup_choice_not_applied` | Phone backups may contain the routes against your setting, or leave them out |
+| `recovery_incomplete` | Work left over from an earlier run could not be finished yet; it is tried again |
+
+New points stop arriving only with `route_storage_unavailable`,
+`native_journal_unhealthy` and the first row (not with Battery Saver); these
+issues are `blocking`. Everything else is information.
 
 Read recorded-route summaries without loading every point (see
 [Route details](route_details.md) for the stored totals):
@@ -237,7 +259,6 @@ Future<void> startTrip(BuildContext context) async {
         config: TrackingConfig(
           accuracy: TrackingAccuracy.high,
           movingInterval: Duration(seconds: 15),
-          movingDistanceFilterMeters: 15,
           stationaryInterval: Duration(minutes: 2),
           stationaryDistanceFilterMeters: 75,
           mockLocationPolicy: MockLocationPolicy.flag,
@@ -322,14 +343,42 @@ independent native-state flag.
 | `interrupted` or `failed` | Resume, Complete |
 | `stopping` | No repeated command |
 
-A recording route can become `interrupted` without the user doing anything. On
-Android this happens after a reboot when background location is no longer
-granted, or when Google Play services stays unavailable for about two minutes.
-Shorter Play services outages, such as an update, are retried. On iOS it
-happens when location permission is revoked while recording. In each case the
-recorded points are kept and the route waits: show Resume and Complete, and
-call `resumeTrack()` (or `startOrRecoverTrack()`) once the cause is fixed. The
-package never completes a route because of an interruption.
+**A recording can wait.** While the phone withholds the location, the lifecycle
+stays `tracking` and the route goes on by itself once the cause is gone, in a
+new segment. The stretch in between is never measured. Show the cause instead
+of a running clock:
+
+```dart
+final session = tracking.currentSession;
+if (session.captureBlocker != null) {
+  // Not recording: say why, with a button for openSetupSettings().
+} else if (session.isRecordingNow) {
+  // Recording. session.lastAcceptedAt is the newest good position.
+}
+```
+
+| `session.captureBlocker` | Cause |
+|---|---|
+| `CaptureBlocker.locationServicesDisabled` | Location is switched off for the whole phone |
+| `CaptureBlocker.foregroundLocationRequired` | The app may not use the location |
+| `CaptureBlocker.preciseLocationRequired` | The app gets only the approximate location |
+| `CaptureBlocker.batterySaverStopsLocation` | Android's Battery Saver stops the location while the screen is off. The route records while it is on, so `isRecordingNow` stays true |
+
+`openSetupSettings()` opens the page that fixes the cause. Pause and Complete
+keep working. New causes may be added, so show a general text for a code you
+don't know.
+
+**A recording can become `interrupted`** without the user doing anything: when
+the phone ended the app and could not start recording again, when Google Play
+services stays unavailable for about two minutes, or on iOS after 12 hours
+without a fix. The user gets a notification. The recorded points are kept: show
+Resume and Complete, and call `resumeTrack()` (or `startOrRecoverTrack()`) once
+the cause is fixed. The package never completes a route because of an
+interruption.
+
+**After opening the app,** fixes the phone recorded meanwhile are stored in the
+background, oldest first. `session.unsavedFixCount` says how many are left; the
+figures rise until it is 0, and commands wait for it.
 
 The Android notification has its own **Pause** and **Stop** buttons, which
 also work while the app is closed. Stop completes a single route.
@@ -363,7 +412,8 @@ final map = await (tracking as TrackingMapController).loadTripMap(
 
 While `map.preparing` is true, the package is preparing details such as the
 cleaned view in the background. Reload when `trackHistoryEvents` reports an
-update. See [Route details](route_details.md#loading-a-route-for-a-map).
+update of this route, or one without a `trackId`, which stands for several
+routes. See [Route details](route_details.md#loading-a-route-for-a-map).
 
 ## Optional upload integration
 
@@ -414,9 +464,10 @@ Your server must still enforce idempotency and sequence semantics.
 ## Runtime configuration updates
 
 An active owner-bound controller also implements
-`TrackingConfigurationController`. Updates are validated, native producers are
-fenced, pending journal events are drained, and a new immutable epoch is
-activated before capture resumes:
+`TrackingConfigurationController`. The route goes on recording meanwhile, also
+when the app is in the background. Fixes recorded before the change are decided
+with the old settings, and a new immutable epoch says from which fix on the new
+ones apply:
 
 ```dart
 final configurable = tracking as TrackingConfigurationController;
@@ -426,8 +477,10 @@ final result = await configurable.updateTrackingConfig(
 print('active configuration epoch: ${result.epoch.epochNumber}');
 ```
 
-Individual `TrackingConfig` values continue to override only their matching
-preset values. Existing points remain associated with their original epoch.
+When the phone refuses the change, the call throws and the route keeps the
+settings it had. Individual `TrackingConfig` values continue to override only
+their matching preset values. Existing points remain associated with their
+original epoch.
 
 ## Host application tests
 
@@ -503,6 +556,9 @@ recording needs is missing: Location Services, precise location, location
 later. Call `prepareToRecord()` from a tap. When `needsSettings` is true, the
 user has to change it in Settings; `openSetupSettings()` opens the page.
 
+On an iPhone notifications are optional. They tell the user when a recording
+has stopped.
+
 ### Battery optimization
 
 Some Android phones stop background apps to save power, even with a
@@ -510,6 +566,18 @@ foreground service. If routes are interrupted while the phone is locked, let
 the user open the setting with
 `openSettings(TrackingSettingsDestination.batteryOptimization)`. Recording does
 not require the exemption, so ask only when it helps.
+
+The setting **Restricted** is different: Android then stops every recording
+soon after it starts, so Start is refused. `openSetupSettings()` opens the page
+that lifts it.
+
+### Background App Refresh
+
+An iPhone starts an app it has ended again only while **Settings → General →
+Background App Refresh** is on, for the phone and for your app. Low Power Mode
+switches it off. Recording itself does not need it, so the readiness issue
+`background_refresh_off` is a hint and never blocks Start: without it, a route
+waits until the user opens the app.
 
 ### Troubleshooting
 

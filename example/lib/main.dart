@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
 
+import 'field_test.dart';
 import 'history_page.dart';
 import 'messages.dart';
 import 'recorded_tracks_section.dart';
@@ -12,6 +13,7 @@ import 'recorded_trips_section.dart';
 import 'route_map_page.dart';
 import 'route_totals.dart';
 import 'setup_card.dart';
+import 'share_export.dart';
 import 'tracking_controls.dart';
 import 'tracking_dialogs.dart';
 
@@ -140,9 +142,7 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
   /// profile and release builds record a clean route and show only it and
   /// its stops ([TrackingConfiguration.recordingDetail]).
   static final _recordsDiagnostics =
-      TrackingClient.resolveRecordingDetail(
-        const TrackingConfiguration().recordingDetail,
-      ) ==
+      TrackingClient.resolveRecordingDetail(FieldTest.recordingDetail) ==
       RouteRecordingDetail.full;
 
   final List<StreamSubscription<Object?>> _subscriptions =
@@ -155,6 +155,15 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
 
   /// The newest Trip whose last day has ended and that is not completed.
   Trip? _openTrip;
+
+  /// The lifecycle command that runs, and the buttons as they were when
+  /// something started running: they stay in place until it is done.
+  TrackingCommand? _running;
+  _LifecycleActions? _actionsBefore;
+
+  /// Whether the user changed how routes are captured since the last start.
+  /// Unless they did, the next day of a Trip keeps the Trip's own way.
+  bool _captureChanged = false;
   TrackRecordRetentionPolicy _retention = TrackRecordRetentionPolicy.keepAll;
   TrackingAccuracy _accuracy = TrackingAccuracy.high;
   RouteCaptureIntent _captureIntent = RouteCaptureIntent.adaptive;
@@ -198,6 +207,7 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
                 owner: _owner,
                 configuration: TrackingConfiguration(
                   recordRetentionPolicy: _retention,
+                  recordingDetail: FieldTest.recordingDetail,
                 ),
               ));
       _tracking = controller;
@@ -211,13 +221,10 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
             if (mounted) setState(() => _session = session);
           }),
         )
-        ..add(
-          controller.trackHistoryEvents.listen((_) {
-            unawaited(_refreshHistory());
-          }),
-        );
+        ..add(controller.trackHistoryEvents.listen((_) => _reloadHistory()));
       _session = controller.currentSession;
       await _refreshHistory();
+      if (!_captureChanged) await _showLastPreferences(controller);
       if (mounted) setState(() => _busy = false);
     } on Object catch (error) {
       if (!mounted) return;
@@ -229,6 +236,21 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
     }
   }
 
+  /// Shows how the newest route was recorded, so that a restart of the app
+  /// does not change how the next one is.
+  Future<void> _showLastPreferences(TrackingController controller) async {
+    final page = await controller.listTrackPage(TrackQuery(limit: 1));
+    final config = page.items.firstOrNull?.config;
+    if (!mounted || config == null) return;
+    setState(() {
+      _accuracy = config.accuracy;
+      _captureIntent = config.captureIntent;
+      _motionFusionMode = config.motionFusionMode;
+      _routePresentation =
+          _trips.firstOrNull?.trip.routePresentation ?? _routePresentation;
+    });
+  }
+
   Future<void> _cancelSubscriptions() async {
     for (final subscription in _subscriptions) {
       await subscription.cancel();
@@ -236,30 +258,74 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
     _subscriptions.clear();
   }
 
-  Future<void> _run(Future<void> Function() command) async {
+  /// Runs [action], one at a time; [command] names the button that started
+  /// it.
+  Future<void> _run(
+    Future<void> Function() action, {
+    TrackingCommand? command,
+  }) async {
     if (_busy) return;
-    setState(() => _busy = true);
+    setState(() {
+      _actionsBefore = _LifecycleActions.of(_session, _waitingTrip);
+      _running = command;
+      _busy = true;
+    });
     try {
-      await command();
+      await action();
     } on Object catch (error) {
       _showError(error);
-      return;
     }
-    if (mounted) setState(() => _busy = false);
+    if (!mounted) return;
+    setState(() {
+      _actionsBefore = null;
+      _running = null;
+      _busy = false;
+    });
   }
 
   void _showError(Object error) {
     if (!mounted) return;
-    setState(() => _busy = false);
     _showMessage(
       friendlyMessage(error, showCode: _recordsDiagnostics),
       error: true,
     );
   }
 
-  /// Shows [message] in a snack bar; [copyable] text, such as an export
-  /// path, gets a Copy action.
-  void _showMessage(String message, {bool error = false, String? copyable}) {
+  /// Says that [what] was exported and where to find it. An iPhone's paths
+  /// mean nothing to people: the files show in the Files app, and can be
+  /// shared from here.
+  void _showExported(String what, List<String> paths) {
+    if (Theme.of(context).platform == TargetPlatform.iOS) {
+      return _showMessage(
+        'Exported $what. ${paths.length == 1 ? 'The file is' : 'The files are'}'
+        ' in the Files app.',
+        action: ('Share', () => unawaited(_share(paths))),
+      );
+    }
+    _showMessage(
+      'Exported $what to ${paths.join(', ')}',
+      action: (
+        'Copy',
+        () =>
+            unawaited(Clipboard.setData(ClipboardData(text: paths.join('\n')))),
+      ),
+    );
+  }
+
+  Future<void> _share(List<String> paths) async {
+    try {
+      await shareExportedFiles(paths);
+    } on PlatformException {
+      _showMessage('The files could not be shared.', error: true);
+    }
+  }
+
+  /// Shows [message] in a snack bar, longer when it has an [action].
+  void _showMessage(
+    String message, {
+    bool error = false,
+    (String, VoidCallback)? action,
+  }) {
     if (!mounted) return;
     final colors = Theme.of(context).colorScheme;
     ScaffoldMessenger.of(context)
@@ -271,105 +337,174 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
             style: error ? TextStyle(color: colors.onErrorContainer) : null,
           ),
           backgroundColor: error ? colors.errorContainer : null,
-          duration: Duration(seconds: copyable == null ? 4 : 8),
-          action: copyable == null
-              ? null
-              : SnackBarAction(
-                  label: 'Copy',
-                  onPressed: () => unawaited(
-                    Clipboard.setData(ClipboardData(text: copyable)),
-                  ),
-                ),
+          duration: Duration(seconds: action == null ? 4 : 8),
+          action: switch (action) {
+            (final label, final onPressed) => SnackBarAction(
+              label: label,
+              onPressed: onPressed,
+            ),
+            null => null,
+          },
         ),
       );
   }
 
-  Future<void> _refreshTracks({bool append = false}) async {
+  /// How many Trips or routes the history loads at a time.
+  static const _historyPage = 25;
+
+  /// Loads run one after the other: a page is added to the list its cursor
+  /// came from.
+  Future<void> _historyLoads = Future<void>.value();
+  Future<void>? _nextRefresh;
+
+  /// Loads the history again, as much of it as is shown. Everyone who asks
+  /// before that begins shares the load.
+  Future<void> _refreshHistory() => _nextRefresh ??= _afterLoads(() {
+    _nextRefresh = null;
+    return _loadHistory();
+  });
+
+  /// [_refreshHistory] outside of a command.
+  Future<void> _reloadHistory() async {
+    try {
+      await _refreshHistory();
+    } on Object catch (error) {
+      _showError(error);
+    }
+  }
+
+  Future<void> _loadMore() async {
+    if (_history.value.loadingMore) return;
+    _history.value = _history.value.copyWith(loadingMore: true);
+    try {
+      await _afterLoads(() => _loadHistory(more: true));
+    } on Object catch (error) {
+      _showError(error);
+    }
+    if (!mounted) return;
+    _history.value = _history.value.copyWith(loadingMore: false);
+  }
+
+  Future<void> _afterLoads(Future<void> Function() load) {
+    final result = _historyLoads.then((_) => load());
+    _historyLoads = result.catchError((_) {});
+    return result;
+  }
+
+  /// Loads what the page shows, or [more] of it.
+  Future<void> _loadHistory({bool more = false}) async {
     final tracking = _tracking;
     if (tracking == null) return;
-    final page = await tracking.listTrackPage(
-      TrackQuery(limit: 25, cursor: append ? _historyCursor : null),
-    );
-    final totals = <String, RouteTotals>{
-      if (tracking is TrackingSummaryController)
-        for (final track in page.items)
-          track.id: RouteTotals.ofRoute(
-            await (tracking as TrackingSummaryController).routeSummary(
-              track.id,
-            ),
-          ),
-    };
-    if (!mounted) return;
-    setState(() {
-      _history.value = _history.value.copyWith(
-        tripMode: false,
-        tracks: append
-            ? List<Track>.unmodifiable(<Track>[..._tracks, ...page.items])
-            : page.items,
-        totals: Map<String, RouteTotals>.unmodifiable(<String, RouteTotals>{
-          if (append) ..._history.value.totals,
-          ...totals,
-        }),
-        hasMore: page.hasMore,
-      );
-      _historyCursor = page.nextCursor;
-    });
+    try {
+      final loaded = tracking is MultiDayTripController
+          ? await _loadTrips(tracking as MultiDayTripController, more: more)
+          : await _loadTracks(tracking, more: more);
+      if (mounted && identical(tracking, _tracking)) setState(loaded);
+    } on Object {
+      // Else another way of keeping routes was chosen meanwhile.
+      if (identical(tracking, _tracking)) rethrow;
+    }
   }
 
-  Future<void> _refreshTrips({bool append = false}) async {
-    final tracking = _tracking;
-    if (tracking is! MultiDayTripController) return;
-    final tripTracking = tracking as MultiDayTripController;
-    final page = await tripTracking.listTripPage(
-      TripQuery(
-        owner: _owner,
-        limit: 25,
-        cursor: append ? _historyCursor : null,
-      ),
-    );
+  /// Reads [more] entries, or those shown now again, page by page. [next]
+  /// is the cursor of the rest.
+  Future<(List<T>, String?)> _readHistory<T>(
+    List<T> shown,
+    Future<(List<T>, String?)> Function(int limit, String? cursor) page, {
+    required bool more,
+  }) async {
+    final items = <T>[if (more) ...shown];
+    final wanted = more
+        ? shown.length + _historyPage
+        : math.max(shown.length, _historyPage);
+    String? next = more ? _historyCursor : null;
+    do {
+      final (found, rest) = await page(
+        math.min(wanted - items.length, 100),
+        next,
+      );
+      items.addAll(found);
+      next = rest;
+    } while (next != null && items.length < wanted);
+    return (List<T>.unmodifiable(items), next);
+  }
+
+  Future<VoidCallback> _loadTracks(
+    TrackingController tracking, {
+    required bool more,
+  }) async {
+    final summaries = tracking is TrackingSummaryController
+        ? tracking as TrackingSummaryController
+        : null;
+    final totals = <String, RouteTotals>{if (more) ..._history.value.totals};
+    final (tracks, next) = await _readHistory(_tracks, more: more, (
+      limit,
+      cursor,
+    ) async {
+      final page = await tracking.listTrackPage(
+        TrackQuery(limit: limit, cursor: cursor),
+      );
+      if (summaries != null) {
+        for (final track in page.items) {
+          totals[track.id] = RouteTotals.ofRoute(
+            await summaries.routeSummary(track.id),
+          );
+        }
+      }
+      return (page.items, page.nextCursor);
+    });
+    return () {
+      _history.value = _history.value.copyWith(
+        tripMode: false,
+        tracks: tracks,
+        totals: Map<String, RouteTotals>.unmodifiable(totals),
+        hasMore: next != null,
+      );
+      _historyCursor = next;
+    };
+  }
+
+  Future<VoidCallback> _loadTrips(
+    MultiDayTripController tracking, {
+    required bool more,
+  }) async {
+    final summaries = tracking is TrackingSummaryController
+        ? tracking as TrackingSummaryController
+        : null;
     // Each Trip's details are stored in the route database.
-    final summaries = await Future.wait<RecordedTripSummary>(
-      page.items.map(
-        (trip) async => RecordedTripSummary(
+    Future<RecordedTripSummary> summarized(Trip trip) async =>
+        RecordedTripSummary(
           trip: trip,
-          totals: tracking is TrackingSummaryController
-              ? RouteTotals.ofTrip(
-                  await (tracking as TrackingSummaryController).tripSummary(
-                    trip.id,
-                  ),
-                )
-              : null,
-        ),
-      ),
-    );
-    final open = await tripTracking.listTripPage(
+          totals: summaries == null
+              ? null
+              : RouteTotals.ofTrip(await summaries.tripSummary(trip.id)),
+        );
+    final (trips, next) = await _readHistory(_trips, more: more, (
+      limit,
+      cursor,
+    ) async {
+      final page = await tracking.listTripPage(
+        TripQuery(owner: _owner, limit: limit, cursor: cursor),
+      );
+      return (await Future.wait(page.items.map(summarized)), page.nextCursor);
+    });
+    final open = await tracking.listTripPage(
       const TripQuery(
         owner: _owner,
         limit: 1,
         statuses: <TripStatus>{TripStatus.suspended},
       ),
     );
-    if (!mounted) return;
-    setState(() {
+    return () {
       _openTrip = open.items.firstOrNull;
       _history.value = _history.value.copyWith(
         tripMode: true,
-        trips: append
-            ? List<RecordedTripSummary>.unmodifiable(<RecordedTripSummary>[
-                ..._trips,
-                ...summaries,
-              ])
-            : summaries,
-        hasMore: page.nextCursor != null,
+        trips: trips,
+        hasMore: next != null,
       );
-      _historyCursor = page.nextCursor;
-    });
+      _historyCursor = next;
+    };
   }
-
-  Future<void> _refreshHistory({bool append = false}) =>
-      _tracking is MultiDayTripController
-      ? _refreshTrips(append: append)
-      : _refreshTracks(append: append);
 
   /// Asks for whatever recording still needs, in one go; true when a route
   /// can start. The setup card names what is still missing after a refusal.
@@ -411,19 +546,27 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
 
   Future<void> _setUp() => _run(_ensureReady);
 
-  Future<void> _start() => _run(() async {
+  /// Opens the setting a waiting recording needs; it goes on by itself.
+  Future<void> _openNeededSettings() =>
+      _run(() async => _tracking!.openSetupSettings());
+
+  /// How the next route is captured, as the preferences say.
+  TrackingConfig _captureConfig() => TrackingConfig(
+    accuracy: _accuracy,
+    captureIntent: _captureIntent,
+    stationaryLocationAccuracy: FieldTest.stillAccuracy,
+    motionFusionMode: _motionFusionMode,
+    mockLocationPolicy: MockLocationPolicy.flag,
+  );
+
+  Future<void> _start() => _run(command: TrackingCommand.start, () async {
     if (!await _ensureReady() || !mounted) return;
     final routeId = await showDialog<String>(
       context: context,
       builder: (_) => const RouteIdentifierDialog(),
     );
     if (routeId == null) return;
-    final config = TrackingConfig(
-      accuracy: _accuracy,
-      captureIntent: _captureIntent,
-      motionFusionMode: _motionFusionMode,
-      mockLocationPolicy: MockLocationPolicy.flag,
-    );
+    final config = _captureConfig();
     final tracking = _tracking!;
     if (tracking is MultiDayTripController) {
       await (tracking as MultiDayTripController).startTrip(
@@ -439,15 +582,16 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
         TrackStartRequest(owner: _owner, routeId: routeId, config: config),
       );
     }
+    _captureChanged = false;
     await _refreshHistory();
   });
 
-  Future<void> _pause() => _run(() async {
+  Future<void> _pause() => _run(command: TrackingCommand.pause, () async {
     await _tracking!.pauseCurrentTrack(reason: 'example_pause');
     await _refreshHistory();
   });
 
-  Future<void> _resume() => _run(() async {
+  Future<void> _resume() => _run(command: TrackingCommand.resume, () async {
     if (!await _ensureReady()) return;
     await _tracking!.resumeCurrentTrack();
     await _refreshHistory();
@@ -466,18 +610,19 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
     final trip = await _currentTrip();
     if (trip == null || !mounted) return;
     final day = trip.legCount;
+    final records = _session?.status.lifecycle == TrackerLifecycle.tracking;
     final confirmed = await confirmAction(
       context,
       icon: Icons.bedtime_outlined,
       title: 'End day $day?',
       message:
-          'Recording stops and day $day is closed. The Trip stays open: start '
-          'day ${day + 1} when you go on, or complete the Trip. For a short '
-          'break, use Pause.',
+          '${records ? 'Recording stops and day' : 'Day'} $day is closed. The '
+          'Trip stays open: start day ${day + 1} when you go on, or complete '
+          'the Trip.${records ? ' For a short break, use Pause.' : ''}',
       action: 'End day $day',
     );
     if (!confirmed) return;
-    await _run(() async {
+    await _run(command: TrackingCommand.endDay, () async {
       await (tracking as MultiDayTripController).endCurrentDay(
         reason: 'overnight',
       );
@@ -501,7 +646,7 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
         action: 'Complete Trip',
       );
       if (!confirmed) return;
-      return _run(() async {
+      return _run(command: TrackingCommand.complete, () async {
         await (tracking as MultiDayTripController).completeTrip(
           trip.id,
           reason: 'example_trip_completed',
@@ -509,7 +654,7 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
         await _refreshHistory();
       });
     }
-    return _run(() async {
+    return _run(command: TrackingCommand.complete, () async {
       await tracking!.completeCurrentTrack(reason: 'example_completed');
       await _refreshHistory();
     });
@@ -558,10 +703,7 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
         format: format,
         fileName: name,
       );
-      _showMessage(
-        'Exported ${result.pointCount} points to ${result.path}',
-        copyable: result.path,
-      );
+      _showExported('${result.pointCount} points', <String>[result.path]);
     });
   }
 
@@ -603,10 +745,7 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
         // A Trip between two days exports the days so far.
         options: TrackExportOptions(allowIncompleteTrackSnapshot: !completed),
       );
-      _showMessage(
-        'Exported ${result.pointCount} Trip points to ${result.path}',
-        copyable: result.path,
-      );
+      _showExported('${result.pointCount} Trip points', <String>[result.path]);
     });
   }
 
@@ -635,10 +774,9 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
           includeDiagnosticProperties: true,
         ),
       );
-      _showMessage(
-        'Exported ${result.pointCount} diagnostic points to ${result.path}',
-        copyable: result.path,
-      );
+      _showExported('${result.pointCount} diagnostic points', <String>[
+        result.path,
+      ]);
     });
   }
 
@@ -678,10 +816,7 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
         points += result.pointCount;
         exported.add(result.path);
       }
-      _showMessage(
-        'Exported $points cleaned points to ${exported.join(', ')}',
-        copyable: exported.join('\n'),
-      );
+      _showExported('$points cleaned points', exported);
     });
   }
 
@@ -700,18 +835,14 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
         )) {
       return;
     }
-    await _run(() async {
+    await _run(command: TrackingCommand.start, () async {
       if (!await _ensureReady()) return;
       await (_tracking! as MultiDayTripController).continueTrip(
         trip.id,
-        config: TrackingConfig(
-          accuracy: _accuracy,
-          captureIntent: trip.captureIntent,
-          motionFusionMode: _motionFusionMode,
-          mockLocationPolicy: MockLocationPolicy.flag,
-        ),
+        config: _captureChanged || FieldTest.isOn ? _captureConfig() : null,
         confirmCompletedTripContinuation: completed,
       );
+      _captureChanged = false;
       await _refreshHistory();
     });
   }
@@ -836,7 +967,10 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
 
   Future<void> _changeAccuracy(TrackingAccuracy value) async {
     if (value == _accuracy) return;
-    setState(() => _accuracy = value);
+    setState(() {
+      _accuracy = value;
+      _captureChanged = true;
+    });
     if (value != TrackingAccuracy.precised || !mounted) return;
 
     final openSettings = await confirmAction(
@@ -882,7 +1016,7 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
     MaterialPageRoute<void>(
       builder: (_) => RecordedHistoryPage(
         history: _history,
-        onRefresh: _refreshHistory,
+        onRefresh: _reloadHistory,
         listBuilder: _historyList,
       ),
     ),
@@ -920,7 +1054,7 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
         hasMore: history.hasMore,
         showDiagnostics: _recordsDiagnostics,
         openTrackId: _session?.currentTrack?.id,
-        onLoadMore: busy ? null : () => _refreshTrips(append: true),
+        onLoadMore: busy || history.loadingMore ? null : _loadMore,
         onViewMap: busy ? null : _openTripMap,
         onContinue: busy ? null : _continueTrip,
         onExport: busy ? null : _exportTrip,
@@ -938,7 +1072,7 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
       totals: history.totals,
       hasMore: history.hasMore,
       showDiagnostics: _recordsDiagnostics,
-      onLoadMore: busy ? null : () => _refreshTracks(append: true),
+      onLoadMore: busy || history.loadingMore ? null : _loadMore,
       onViewMap: busy || tracking == null ? null : _openTrackMap,
       onExport: busy ? null : _exportTrack,
       onDelete: busy ? null : _deleteTrack,
@@ -949,20 +1083,17 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
   Widget build(BuildContext context) {
     final tracking = _tracking;
     final tripMode = tracking is MultiDayTripController;
-    final actions = _session?.allowedActions;
     final canConfigure = !_busy && _session?.currentTrack == null;
     final hasOwnerConflict = _session?.blockerCode == 'owner_scope_conflict';
     final settingsEnabled = !_busy && tracking != null;
-    final needsSetup = actions?.needsSetup == true;
+    final needsSetup = _session?.allowedActions.needsSetup == true;
     final setupStep = needsSetup ? SetupStep.of(_session!.readiness) : null;
-    final hasOpenRoute = _session?.currentTrack != null;
     final waitingTrip = tripMode ? _waitingTrip : null;
-    final canStart =
-        !_busy &&
-        (actions?.canStartNew == true || (needsSetup && !hasOpenRoute));
+    final actions =
+        _actionsBefore ?? _LifecycleActions.of(_session, waitingTrip);
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Location tracker'),
+        title: Text(FieldTest.title),
         actions: <Widget>[
           IconButton(
             tooltip: 'Check setup',
@@ -1044,12 +1175,17 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
                                 if (waitingTrip != null) ...<Widget>[
                                   OpenTripCard(
                                     trip: waitingTrip,
-                                    onStartNewTrip: canStart ? _start : null,
+                                    onStartNewTrip: !_busy && actions.start
+                                        ? _start
+                                        : null,
                                   ),
                                   const SizedBox(height: 8),
                                 ],
                                 TrackingStatusCard(
                                   session: _session,
+                                  onOpenSettings: _busy
+                                      ? null
+                                      : _openNeededSettings,
                                   showDiagnostics: _recordsDiagnostics,
                                 ),
                                 if (hasOwnerConflict) ...<Widget>[
@@ -1071,13 +1207,19 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
                                   onRetentionChanged: _changeRetention,
                                   onAccuracyChanged: _changeAccuracy,
                                   onCaptureIntentChanged: (value) =>
-                                      setState(() => _captureIntent = value),
+                                      setState(() {
+                                        _captureIntent = value;
+                                        _captureChanged = true;
+                                      }),
                                   onRoutePresentationChanged: (value) =>
                                       setState(
                                         () => _routePresentation = value,
                                       ),
                                   onMotionFusionModeChanged: (value) =>
-                                      setState(() => _motionFusionMode = value),
+                                      setState(() {
+                                        _motionFusionMode = value;
+                                        _captureChanged = true;
+                                      }),
                                 ),
                                 const SizedBox(height: 24),
                               ],
@@ -1103,20 +1245,15 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
               child: TrackingActionPanel(
-                canStart: canStart,
-                canPause: !_busy && actions?.canPause == true,
-                // Resume asks for what is missing before it resumes.
-                canResume:
-                    !_busy &&
-                    (actions?.canResume == true ||
-                        (needsSetup && hasOpenRoute)),
-                canComplete:
-                    !_busy &&
-                    (actions?.canComplete == true || waitingTrip != null),
-                // A paused day ends after Resume, or with the Trip.
-                canEndDay: tripMode && !_busy && actions?.canPause == true,
+                canStart: actions.start,
+                canPause: actions.pause,
+                canResume: actions.resume,
+                canComplete: actions.complete,
+                canEndDay: actions.endDay,
                 tripMode: tripMode,
-                nextDay: waitingTrip == null ? null : waitingTrip.legCount + 1,
+                enabled: !_busy,
+                running: _running,
+                nextDay: actions.nextDay,
                 onStartNextDay: () => _continueTrip(waitingTrip!),
                 onStart: _start,
                 onPause: _pause,
@@ -1130,6 +1267,48 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
       ),
     );
   }
+}
+
+/// The lifecycle buttons a session offers.
+@immutable
+final class _LifecycleActions {
+  const _LifecycleActions({
+    required this.start,
+    required this.pause,
+    required this.resume,
+    required this.complete,
+    required this.endDay,
+    required this.nextDay,
+  });
+
+  /// Those of [session]; [waitingTrip] is the Trip whose next day can start.
+  factory _LifecycleActions.of(
+    TrackingSessionSnapshot? session,
+    Trip? waitingTrip,
+  ) {
+    final allowed = session?.allowedActions;
+    final track = session?.currentTrack;
+    final needsSetup = allowed?.needsSetup == true;
+    return _LifecycleActions(
+      start: allowed?.canStartNew == true || (needsSetup && track == null),
+      pause: allowed?.canPause == true,
+      // Resume asks for what is missing before it resumes.
+      resume: allowed?.canResume == true || (needsSetup && track != null),
+      complete: allowed?.canComplete == true || waitingTrip != null,
+      // A paused or interrupted day can end without going on first.
+      endDay: allowed?.canComplete == true,
+      nextDay: waitingTrip == null ? null : waitingTrip.legCount + 1,
+    );
+  }
+
+  final bool start;
+  final bool pause;
+  final bool resume;
+  final bool complete;
+  final bool endDay;
+
+  /// The day Start would begin of an open Trip.
+  final int? nextDay;
 }
 
 /// The home page when the route database or the phone's recorder could not

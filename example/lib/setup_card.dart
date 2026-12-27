@@ -28,6 +28,14 @@ final class SetupStep {
         '"$always".';
     final issue = readiness.issues.firstWhere((issue) => issue.blocking);
     return switch (readiness.nextAction) {
+      TrackingReadinessAction.requestForegroundLocation
+          when issue.code == 'precise_location_required' =>
+        const SetupStep(
+          Icons.gps_not_fixed_rounded,
+          'Allow the precise location',
+          'An approximate position is too rough to draw a route.',
+          'Allow',
+        ),
       TrackingReadinessAction.requestForegroundLocation => const SetupStep(
         Icons.location_on_outlined,
         'Allow location',
@@ -71,6 +79,14 @@ final class SetupStep {
           'Notifications are blocked',
           'Android shows a notification while a route is recording. You can '
               'allow it only in the settings.',
+          'Open settings',
+        ),
+        'background_restricted' => const SetupStep(
+          Icons.battery_alert_outlined,
+          'Lift the battery restriction',
+          'Battery use is set to "Restricted", so the phone would stop the '
+              'recording soon after it starts. Choose "Optimized" or '
+              '"Unrestricted" in the settings.',
           'Open settings',
         ),
         _ => const SetupStep(

@@ -18,6 +18,11 @@ abstract final class TrackPointQualityFlag {
   /// Quality policy 3: rejected while a stop was current. Such rejections are
   /// expected stop evidence, not a quality gap in the route.
   static const int duringStop = 1 << 7;
+
+  /// The first fix after the phone withheld location: it was switched off, not
+  /// permitted, or stopped by the battery saver. Says nothing about the fix
+  /// itself.
+  static const int afterCaptureBlock = 1 << 8;
 }
 
 final class TrackPoint {

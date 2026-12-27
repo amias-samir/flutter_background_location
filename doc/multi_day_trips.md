@@ -22,7 +22,10 @@ Trip instead of several unrelated routes.
 
 Use ordinary `pauseCurrentTrack()` and `resumeCurrentTrack()` for a temporary
 break during the same day. Use `endCurrentDay()` only when the current daily leg
-should be completed.
+should be completed. It also ends a paused or interrupted day.
+
+Without a `config`, `continueTrip()` records the next day with the choices of
+the last one, under the rules of the installed version of the package.
 
 ## Open one owner-scoped Trip controller
 
@@ -154,16 +157,18 @@ Lifecycle summary:
 |---|---|---|
 | Active Trip | `pauseCurrentTrack()` | Pauses the current leg; resumable in place |
 | Paused leg | `resumeCurrentTrack()` | Resumes the same Track leg |
-| Active Trip | `endCurrentDay()`, or **Stop** in the Android notification | Completes the leg, stops capture, suspends Trip |
+| Active Trip, also with a paused or interrupted leg | `endCurrentDay()`, or **Stop** in the Android notification | Completes the leg, stops capture, suspends Trip |
 | Suspended Trip | `continueTrip(tripId)` | Starts the next daily leg |
 | Active Trip | `completeTrip(tripId)` | Completes the leg and terminal Trip |
 | Completed Trip | confirmed `continueTrip(...)` | Adds a new leg without changing old legs |
 
 ## Restore Trip UI after an application restart
 
-`openWithTrips()` reconciles durable database and native state before it
-returns. Rebuild Trip history from owner-scoped pages instead of keeping the
-Trip only in widget memory or shared preferences.
+`openWithTrips()` settles what the phone and the database say about the
+current route before it returns. Fixes the phone recorded meanwhile are then
+stored in the background (`session.unsavedFixCount`). Rebuild Trip history from
+owner-scoped pages instead of keeping the Trip only in widget memory or shared
+preferences.
 
 ```dart
 Future<List<Trip>> loadRecentTrips() async {

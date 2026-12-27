@@ -15,6 +15,14 @@ internal data class CaptureSessionEvidence(
     }
 
     companion object {
+        // Values of `captureStartReason` in the status.
+        const val REASON_NEW_TRACK = "new_track"
+        const val REASON_RESUME = "resume"
+        const val REASON_PROCESS_RECOVERY = "process_recovery"
+
+        /** The phone withheld location for a while and gives it again. */
+        const val REASON_ACCESS_RESTORED = "access_restored"
+
         fun create(
             startReason: String,
             startedAt: Long = System.currentTimeMillis(),
@@ -27,10 +35,12 @@ internal data class CaptureSessionEvidence(
     }
 }
 
-/**
- * Produces the same opaque event ID when Fused Location delivers one provider
- * fix through overlapping subscriptions, a batch flush, and getCurrentLocation.
- */
+/** Whether a provider fix names a place at all; some chipsets send NaN. */
+internal object FixCoordinates {
+    fun areValid(latitude: Double, longitude: Double): Boolean =
+        latitude in -90.0..90.0 && longitude in -180.0..180.0
+}
+
 /** When a fix was captured, on the phone's own clock. */
 internal object FixCaptureTime {
     /**
@@ -56,6 +66,10 @@ internal object FixCaptureTime {
     }
 }
 
+/**
+ * Produces the same opaque event ID when Fused Location delivers one provider
+ * fix through overlapping subscriptions, a batch flush, and getCurrentLocation.
+ */
 internal object NativeLocationFixIdentity {
     fun eventId(
         captureGenerationId: String,

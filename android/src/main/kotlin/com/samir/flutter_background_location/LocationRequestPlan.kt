@@ -112,8 +112,11 @@ internal data class LocationRequestPlan(
                 minUpdateIntervalMs =
                     if (captureTurns) providerInterval else (interval / 2L).coerceAtLeast(1_000L),
                 // Live walking capture must not be hidden in a long provider batch,
-                // and on a low battery a batch could die with the phone.
-                maxUpdateDelayMs = if (highFidelity || batteryLow) interval else (interval * 2L),
+                // a fix that shows the end of a stop must not wait longer than
+                // the stop's own interval, and on a low battery a batch could
+                // die with the phone.
+                maxUpdateDelayMs =
+                    if (highFidelity || stationary || batteryLow) interval else (interval * 2L),
                 // Never satisfy a new high-fidelity request with a cached fix.
                 maxUpdateAgeMs = if (highFidelity) 0L else interval,
                 minUpdateDistanceMeters = distance,

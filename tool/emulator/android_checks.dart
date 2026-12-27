@@ -1,0 +1,631 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+const _usage = '''
+Checks on an Android emulator what no unit test can: the phone taking location
+away, killing the app and restarting. It installs the test app anew, so it
+refuses to run on a phone.
+
+  (cd example && flutter build apk --debug -t integration_test/android_checks_app.dart)
+  dart run tool/emulator/android_checks.dart emulator-5554 [check ...]
+''';
+
+const _apk = 'example/build/app/outputs/flutter-apk/app-debug.apk';
+const _package = 'com.samir.flutter_background_location_example';
+const _native = 'com.samir.flutter_background_location';
+const _fine = 'android.permission.ACCESS_FINE_LOCATION';
+const _coarse = 'android.permission.ACCESS_COARSE_LOCATION';
+const _background = 'android.permission.ACCESS_BACKGROUND_LOCATION';
+
+/// Each check gets a route that is recording, and ends it.
+final _checks = <String, Future<void> Function(_Phone phone)>{
+  'activity_readings': _activityReadings,
+  'location_switch': _locationSwitch,
+  'precise_location': _preciseLocation,
+  'permission_withdrawn': _permissionWithdrawn,
+  'settings_in_background': _settingsInBackground,
+  'process_kill': _processKill,
+  'killed_while_waiting': _killedWhileWaiting,
+  'killed_before_waiting': _killedBeforeWaiting,
+  'killed_repeatedly': _killedRepeatedly,
+  'app_updated': _appUpdated,
+  'reboot': _reboot,
+  'reboot_while_waiting': _rebootWhileWaiting,
+  'stopped_by_user': _stoppedByUser,
+  'stop_in_notification': _stopInNotification,
+};
+
+/// What Play services tell about the movement reaches the route, also after
+/// the app was killed. Nothing else would show that it no longer does.
+Future<void> _activityReadings(_Phone phone) async {
+  Future<int> readings({required int after}) async {
+    final app = await phone.until(
+      'an activity reading after $after others',
+      (app) => (app['readings'] as int? ?? 0) > after,
+    );
+    return app['readings']! as int;
+  }
+
+  final before = await readings(after: 0);
+  await phone.kill();
+  await phone.untilServiceIsBack();
+  await phone.launch();
+  await readings(after: before);
+}
+
+/// Location off: the route waits, says why and goes on by itself.
+Future<void> _locationSwitch(_Phone phone) async {
+  await phone.setLocation(on: false);
+  final waiting = await phone.untilWaiting();
+  _expect('lifecycle', waiting['lifecycle'], 'tracking');
+  _expect('recording', waiting['recording'], false);
+  _expect('canPause', waiting['canPause'], true);
+  _expect('canComplete', waiting['canComplete'], true);
+  await phone.untilNotification('Not recording');
+  await phone.setLocation(on: true);
+  await phone.recordsOn(from: waiting, segments: 2);
+}
+
+/// Precise location off, which also ends the app's process.
+Future<void> _preciseLocation(_Phone phone) async {
+  await phone.shell('pm revoke $_package $_fine');
+  await Future<void>.delayed(const Duration(seconds: 5));
+  await phone.launch();
+  final waiting = await phone.until(
+    'the route waits for precise location',
+    (app) => app['blocker'] == 'precise_location_required',
+  );
+  _expect('lifecycle', waiting['lifecycle'], 'tracking');
+  _expect('status', waiting['status'], 'active');
+  await phone.untilNotification('Not recording');
+  await phone.shell('pm grant $_package $_fine');
+  await phone.recordsOn(from: waiting, segments: 2);
+}
+
+/// The app may not use the location at all any more, which ends its process.
+Future<void> _permissionWithdrawn(_Phone phone) async {
+  final before = (await phone.state())!;
+  final permissions = <String>[
+    if (phone.api >= 29) _background,
+    _fine,
+    _coarse,
+  ];
+  for (final permission in permissions) {
+    await phone.shell('pm revoke $_package $permission');
+  }
+  await Future<void>.delayed(const Duration(seconds: 5));
+  await phone.launch();
+  final waiting = await phone.until(
+    'the route waits for the permission',
+    (app) => app['blocker'] == 'foreground_location_required',
+  );
+  _expect('lifecycle', waiting['lifecycle'], 'tracking');
+  _expect('canComplete', waiting['canComplete'], true);
+  await phone.untilNotification('Not recording');
+  for (final permission in permissions.reversed) {
+    await phone.shell('pm grant $_package $permission');
+  }
+  await phone.recordsOn(from: before, segments: 2);
+}
+
+/// New settings while the app is not on the screen, where Android 12 and
+/// later refuse to start a service: the route records on without a break.
+Future<void> _settingsInBackground(_Phone phone) async {
+  await phone.shell('input keyevent KEYCODE_HOME');
+  await Future<void>.delayed(const Duration(seconds: 15));
+  await phone.command('settings');
+  final changed = (await phone.state())!;
+  _expect('accuracy', changed['accuracy'], 'medium');
+  await phone.recordsOn(from: changed, segments: 1);
+}
+
+/// The system kills the app: the phone records on without it.
+Future<void> _processKill(_Phone phone) async {
+  final before = await phone.state();
+  await phone.kill();
+  await phone.untilServiceIsBack();
+  await Future<void>.delayed(const Duration(seconds: 15));
+  await phone.launch();
+  await phone.recordsOn(from: before!, segments: 2);
+}
+
+/// Killed while the route waits for the location switch: it waits on.
+Future<void> _killedWhileWaiting(_Phone phone) async {
+  await phone.setLocation(on: false);
+  final waiting = await phone.untilWaiting();
+  await phone.kill();
+  await phone.untilServiceIsBack();
+  await phone.untilNotification('Not recording');
+  await phone.setLocation(on: true);
+  await phone.untilNotification('Moving');
+  await phone.launch();
+  await phone.recordsOn(from: waiting, segments: 2);
+}
+
+/// Killed while it records, then Location off and on: the notification of the
+/// service Android started again says why nothing is recorded, and stops
+/// saying so.
+Future<void> _killedBeforeWaiting(_Phone phone) async {
+  final before = (await phone.state())!;
+  await phone.kill();
+  await phone.untilServiceIsBack();
+  await Future<void>.delayed(const Duration(seconds: 15));
+  await phone.setLocation(on: false);
+  await phone.untilNotification('Not recording');
+  await phone.setLocation(on: true);
+  await phone.untilNotification('Moving');
+  await phone.launch();
+  await phone.recordsOn(from: before, segments: 3);
+}
+
+/// Killed again and again: Android waits longer each time before it starts the
+/// service again, in the end about a minute. An activity reading ends the wait,
+/// but would make Android 12 and 13 forget the restart.
+Future<void> _killedRepeatedly(_Phone phone) async {
+  final before = (await phone.state())!;
+  for (var kill = 0; kill < 4; kill += 1) {
+    await phone.kill();
+    await phone.untilServiceIsBack();
+  }
+  await Future<void>.delayed(const Duration(seconds: 15));
+  await phone.launch();
+  await phone.recordsOn(from: before);
+}
+
+/// An update of the app, as a store installs it: the route goes on before
+/// anyone opens the app.
+Future<void> _appUpdated(_Phone phone) async {
+  final before = await phone.state();
+  await phone.shell('input keyevent KEYCODE_HOME');
+  await phone.update();
+  await phone.untilServiceIsBack();
+  await Future<void>.delayed(const Duration(seconds: 15));
+  await phone.launch();
+  await phone.recordsOn(from: before!, segments: 2);
+}
+
+/// A restart of the phone: the route goes on before anyone opens the app.
+Future<void> _reboot(_Phone phone) async {
+  final before = await phone.state();
+  await phone.reboot();
+  await phone.untilServiceIsBack();
+  await Future<void>.delayed(const Duration(seconds: 15));
+  await phone.launch();
+  await phone.recordsOn(from: before!, segments: 2);
+}
+
+/// The same with location off: the route waits after the restart as well.
+/// From Android 14 on no location service may start then, so the user is
+/// asked to go on.
+Future<void> _rebootWhileWaiting(_Phone phone) async {
+  await phone.setLocation(on: false);
+  final waiting = await phone.untilWaiting();
+  await phone.reboot();
+  if (phone.api >= 34) {
+    await phone.untilNotification('Recording stopped');
+    await phone.setLocation(on: true);
+    await phone.launch();
+    return phone.resumeInterrupted();
+  }
+  await phone.untilServiceIsBack();
+  await phone.untilNotification('Not recording');
+  await phone.setLocation(on: true);
+  await Future<void>.delayed(const Duration(seconds: 15));
+  await phone.launch();
+  await phone.recordsOn(from: waiting, segments: 2);
+}
+
+/// "Stop" in Android's list of running apps is the user's own: nothing starts
+/// again until they open the app.
+Future<void> _stoppedByUser(_Phone phone) async {
+  if (phone.api < 33) throw const _Skipped('Android 13 or later');
+  await phone.shell('cmd activity stop-app $_package');
+  await Future<void>.delayed(const Duration(seconds: 20));
+  _expect('service', await phone.service(), null);
+  if (phone.isRoot) {
+    // The alarm of the package's watchdog, which survives the stop.
+    await phone.shell(
+      'am broadcast -n $_package/$_native.CaptureWatchdogReceiver',
+    );
+    await phone.untilNotification('Recording stopped');
+    _expect('service', await phone.service(), null);
+  }
+  await phone.launch();
+  await phone.resumeInterrupted();
+}
+
+/// "Stop" in the notification while the app is closed, and the app opened
+/// right after it: the route ends whole, and the next one can start.
+Future<void> _stopInNotification(_Phone phone) async {
+  if (!phone.isRoot) throw const _Skipped('an image with root access');
+  final before = (await phone.state())!;
+  await phone.kill();
+  await phone.untilServiceIsBack();
+  await Future<void>.delayed(const Duration(seconds: 15));
+  // On the phone's clock, which its fixes have too.
+  final stoppedAt = int.parse(await phone.shell('date +%s'));
+  await phone.shell(
+    'am startservice -n $_package/$_native.LocationTrackingService '
+    '-a $_native.action.STOP --es command_source notification '
+    '--es action_reason notification_stopped '
+    '--es stop_reason notification_stopped',
+  );
+  await phone.launch();
+  final app = await phone.until(
+    'the route is complete',
+    (app) => app['status'] == 'completed' && app['unsaved'] == 0,
+  );
+  _expect('route', app['route'], before['route']);
+  _expect('issues', '${app['issues']}', '[]');
+  // A fix every 5 s, and stopping fetches those Android still holds back.
+  final silence = stoppedAt - (app['newestFixAt']! as int);
+  if (silence > 10) {
+    throw _Failure('the newest fix is from $silence s before the stop');
+  }
+  await phone.startRoute();
+}
+
+Future<void> main(List<String> arguments) async {
+  final serial = arguments.firstOrNull ?? '';
+  final chosen = arguments.skip(1).toSet();
+  if (!serial.startsWith('emulator-') ||
+      chosen.any((name) => !_checks.containsKey(name)) ||
+      !File(_apk).existsSync()) {
+    stderr.writeln('$_usage\nChecks: ${_checks.keys.join(', ')}');
+    exitCode = 64;
+    return;
+  }
+  final phone = _Phone(serial);
+  await phone.prepare();
+  final position = phone.moveOn();
+  stdout.writeln('Android API ${phone.api}${phone.isRoot ? ', root' : ''}');
+  var failed = 0;
+  for (final MapEntry(key: name, value: check) in _checks.entries) {
+    if (chosen.isNotEmpty && !chosen.contains(name)) continue;
+    final time = Stopwatch()..start();
+    try {
+      await phone.startRoute();
+      await check(phone);
+      await phone.completeRoute();
+      stdout.writeln('ok       $name (${time.elapsed.inSeconds} s)');
+    } on _Skipped catch (reason) {
+      await phone.completeRoute();
+      stdout.writeln('skipped  $name: needs ${reason.need}');
+    } on Object catch (error) {
+      failed += 1;
+      stdout
+        ..writeln('FAILED   $name (${time.elapsed.inSeconds} s): $error')
+        ..writeln('  the app shows ${jsonEncode(await phone.state())}');
+      await phone.install();
+    }
+  }
+  position.cancel();
+  phone.close();
+  if (failed > 0) exitCode = 1;
+}
+
+void _expect(String what, Object? actual, Object? expected) {
+  if (actual != expected) {
+    throw _Failure('$what is $actual instead of $expected');
+  }
+}
+
+final class _Failure implements Exception {
+  const _Failure(this.message);
+  final String message;
+  @override
+  String toString() => message;
+}
+
+final class _Skipped implements Exception {
+  const _Skipped(this.need);
+  final String need;
+}
+
+typedef _State = Map<String, Object?>;
+
+/// An emulator with the test app.
+final class _Phone {
+  _Phone(this.serial);
+
+  final String serial;
+  late final int api;
+  late final bool isRoot;
+  late final Socket _console;
+  var _commands = 0;
+
+  Future<String> adb(List<String> arguments) async {
+    final result =
+        await Process.run('adb', <String>['-s', serial, ...arguments]);
+    return '${result.stdout}${result.stderr}'.trim();
+  }
+
+  Future<String> shell(String command) => adb(<String>['shell', command]);
+
+  Future<String> _inApp(String command) =>
+      shell('run-as $_package sh -c \'$command\'');
+
+  Future<void> prepare() async {
+    await _untilConnected();
+    await _openConsole();
+    await adb(<String>['root']);
+    await _untilConnected();
+    await _untilBooted();
+    api = int.parse(await shell('getprop ro.build.version.sdk'));
+    isRoot = (await shell('id -u')) == '0';
+    if (api == 31) {
+      // Soon after the first boot Play services restart themselves. They then
+      // drop every position of this image, whose GPS uses the wrong clock,
+      // until Location is switched off and on.
+      stdout.writeln('waiting for Play services to settle');
+      while (await _uptime() < const Duration(minutes: 3)) {
+        await Future<void>.delayed(const Duration(seconds: 2));
+      }
+      await setLocation(on: false);
+    }
+    await install();
+  }
+
+  /// The console of the emulator itself, which stays open when its phone
+  /// restarts. `adb emu` would start a program for every movement.
+  Future<void> _openConsole() async {
+    final home = Platform.environment['HOME'] ??
+        Platform.environment['USERPROFILE'] ??
+        '';
+    final token = File('$home/.emulator_console_auth_token');
+    _console =
+        await Socket.connect('localhost', int.parse(serial.split('-').last))
+          ..listen((_) {});
+    if (token.existsSync()) {
+      _console.writeln('auth ${token.readAsStringSync().trim()}');
+    }
+  }
+
+  void close() => _console.destroy();
+
+  Future<Duration> _uptime() async {
+    final seconds = (await shell('cat /proc/uptime')).split('.').first;
+    return Duration(seconds: int.tryParse(seconds) ?? 0);
+  }
+
+  Future<void> install() async {
+    await setLocation(on: true);
+    await adb(<String>['uninstall', _package]);
+    await _install('-g');
+  }
+
+  /// Puts the app over itself, which ends its process.
+  Future<void> update() => _install('-r');
+
+  Future<void> _install(String option) async {
+    final result = await adb(<String>['install', option, _apk]);
+    if (!result.contains('Success')) throw _Failure('install: $result');
+  }
+
+  /// Rides along at 12 m/s until cancelled, and shakes: an emulator lies
+  /// still, and activity recognition would say so against every position.
+  Timer moveOn() {
+    // In knots, which Android 7's emulated GPS takes for metres per second.
+    final speed = (api < 28 ? 12 : 12 * 1.944).toStringAsFixed(1);
+    final random = Random(1);
+    double jolt(double most) => (random.nextDouble() * 2 - 1) * most;
+    var latitude = 27.0;
+    var ticks = 0;
+    return Timer.periodic(const Duration(milliseconds: 200), (_) {
+      if (ticks % 5 == 0) {
+        latitude += 12 / 111320;
+        _console.writeln('geo fix 85.0 ${latitude.toStringAsFixed(7)} '
+            '100 10 $speed');
+      }
+      ticks += 1;
+      final shake = <double>[jolt(2), 9.8 + jolt(3), jolt(2)]
+          .map((force) => force.toStringAsFixed(2))
+          .join(':');
+      _console.writeln('sensor set acceleration $shake');
+    });
+  }
+
+  Future<void> setLocation({required bool on}) async {
+    if (api >= 30) {
+      await shell('cmd location set-location-enabled $on');
+    } else if (api >= 28) {
+      await shell('settings put secure location_mode ${on ? 3 : 0}');
+    } else {
+      // A list of what may be used, instead of one switch.
+      for (final source in const <String>['gps', 'network']) {
+        await shell(
+          'settings put secure location_providers_allowed '
+          '${on ? '+' : '-'}$source',
+        );
+      }
+    }
+  }
+
+  Future<int?> pid() async {
+    // Android 7 lists only the shell's own processes without -A, later ones
+    // refuse nothing.
+    final processes = await shell('ps -A 2>/dev/null; ps');
+    for (final line in processes.split('\n')) {
+      final columns = line.trim().split(RegExp(r'\s+'));
+      if (columns.last == _package) return int.tryParse(columns[1]);
+    }
+    return null;
+  }
+
+  /// Ends the process as the system does when memory is short.
+  Future<void> kill() async {
+    await shell('input keyevent KEYCODE_HOME');
+    await Future<void>.delayed(const Duration(seconds: 2));
+    final id = await pid();
+    if (id == null) throw const _Failure('the app does not run');
+    await (isRoot ? shell('kill -9 $id') : _inApp('kill -9 $id'));
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    if (await pid() == id) throw const _Failure('the app survived kill -9');
+  }
+
+  Future<void> reboot() async {
+    const bootId = 'cat /proc/sys/kernel/random/boot_id';
+    final before = await shell(bootId);
+    // Android saves some changes up to ten seconds late, such as a setting or
+    // that a new app was opened, and an emulator restarts without waiting.
+    await Future<void>.delayed(const Duration(seconds: 11));
+    await shell('sync');
+    await adb(<String>['reboot']);
+    final limit = Stopwatch()..start();
+    while (true) {
+      await Future<void>.delayed(const Duration(seconds: 2));
+      final now = await shell(bootId);
+      if (RegExp(r'^[0-9a-f-]{36}$').hasMatch(now) && now != before) break;
+      if (limit.elapsed.inMinutes >= 5) {
+        throw const _Failure('the emulator did not come back');
+      }
+    }
+    if (isRoot) {
+      await adb(<String>['root']);
+      await _untilConnected();
+    }
+    await _untilBooted();
+  }
+
+  /// Waits until adb reaches the emulator, also after it changed to root.
+  Future<void> _untilConnected() async {
+    final limit = Stopwatch()..start();
+    do {
+      if (limit.elapsed.inMinutes >= 3) {
+        throw _Failure('adb does not reach $serial');
+      }
+      await Future<void>.delayed(const Duration(seconds: 1));
+    } while (await adb(<String>['get-state']) != 'device');
+  }
+
+  Future<void> _untilBooted() async {
+    final limit = Stopwatch()..start();
+    while (await shell('getprop sys.boot_completed') != '1') {
+      if (limit.elapsed.inMinutes >= 5) {
+        throw const _Failure('the emulator did not finish starting');
+      }
+      await Future<void>.delayed(const Duration(seconds: 1));
+    }
+  }
+
+  /// The service as Android lists it: null when there is none, false while
+  /// Android waits before it starts it again.
+  Future<bool?> service() async {
+    final services = await shell('dumpsys activity services $_package');
+    if (!services.contains('LocationTrackingService')) return null;
+    return services.contains('app=ProcessRecord');
+  }
+
+  Future<void> untilServiceIsBack() =>
+      _wait('the service is back', () async => await service() ?? false);
+
+  Future<void> untilNotification(String text) => _wait(
+        'the notification "$text"',
+        () async => (await shell('dumpsys notification --noredact'))
+            .split('NotificationRecord(')
+            .any((item) => item.contains(_package) && item.contains(text)),
+      );
+
+  /// What the app wrote last, or null when nothing can be read.
+  Future<_State?> state() async {
+    try {
+      final text = await _inApp('cat files/checks_state.json');
+      return (jsonDecode(text) as Map).cast<String, Object?>();
+    } on FormatException {
+      return null;
+    }
+  }
+
+  Future<_State> until(String what, bool Function(_State app) test) async {
+    late _State seen;
+    await _wait(what, () async {
+      final app = await state();
+      if (app == null || !test(app)) return false;
+      seen = app;
+      return true;
+    });
+    return seen;
+  }
+
+  Future<_State> untilWaiting() => until(
+        'the route waits for the location switch',
+        (app) => app['blocker'] == 'location_services_disabled',
+      );
+
+  Future<void> _wait(String what, Future<bool> Function() test) async {
+    final limit = Stopwatch()..start();
+    while (!await test()) {
+      if (limit.elapsed.inSeconds >= 120) {
+        throw _Failure('$what: not within two minutes');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
+  }
+
+  /// Opens the app and waits until it shows its state.
+  Future<void> launch() async {
+    await _inApp('rm -f files/checks_state.json');
+    await shell('am start -W -n $_package/.MainActivity');
+    await until('the app opens', (app) => true);
+  }
+
+  Future<void> command(String name) async {
+    _commands += 1;
+    final line = '$name $_commands';
+    await _inApp('echo $line > files/checks_command');
+    final app = await until('$name is done', (app) => app['command'] == line);
+    if (app['error'] != null) throw _Failure('$name: ${app['error']}');
+  }
+
+  Future<void> startRoute() async {
+    await launch();
+    await command('start');
+    await until(
+      'the route records',
+      (app) => app['recording'] == true && (app['accepted']! as int) >= 3,
+    );
+  }
+
+  /// Goes on with a route that ended without the user.
+  Future<void> resumeInterrupted() async {
+    await until(
+      'the route can be resumed',
+      (app) => app['status'] == 'interrupted' && app['canResume'] == true,
+    );
+    await command('resume');
+    await until('it records again', (app) => app['recording'] == true);
+  }
+
+  /// Waits until the route of [from] has grown by itself, in [segments].
+  Future<void> recordsOn({required _State from, int? segments}) async {
+    final parts = segments == null ? '' : ' in $segments parts';
+    final app = await until(
+      'the route goes on by itself$parts',
+      (app) =>
+          app['recording'] == true &&
+          app['unsaved'] == 0 &&
+          (app['accepted'] as int? ?? 0) > (from['accepted']! as int) + 2 &&
+          (app['segments'] as int? ?? 0) >= (segments ?? 0),
+    );
+    _expect('route', app['route'], from['route']);
+    if (segments != null) _expect('segments', app['segments'], segments);
+    if ((app['seenStatuses']! as List).contains('interrupted')) {
+      throw const _Failure('the route was marked as interrupted');
+    }
+  }
+
+  Future<void> completeRoute() async {
+    await setLocation(on: true);
+    await command('complete');
+    final app = await until(
+      'the route is complete',
+      (app) => app['status'] == 'completed' && app['unsaved'] == 0,
+    );
+    if ((app['issues']! as List).contains('fixes_missing')) {
+      throw const _Failure('fixes are missing');
+    }
+    await _wait('the service has ended', () async => await service() == null);
+  }
+}

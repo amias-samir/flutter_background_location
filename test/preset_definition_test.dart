@@ -21,11 +21,13 @@ void main() {
     }
   }
 
-  // The motion policy is versioned on its own (TrackingPolicyVersions), not by
-  // the preset definition, so the frozen preset record leaves it out.
+  // The motion policy is versioned on its own (TrackingPolicyVersions), and
+  // what an iPhone does after iOS ended the app is no sampling value, so the
+  // frozen preset record leaves them out.
   Map<String, Object?> presetRecord(TrackingConfig config) => config.toMap()
     ..remove('motionPolicyVersion')
-    ..remove('minimumStopDurationMs');
+    ..remove('minimumStopDurationMs')
+    ..remove('iosTerminationRecoveryMode');
 
   test('preset definition 6 resolves exactly as recorded', () {
     // Changing a preset value means a new preset-definition version, a new

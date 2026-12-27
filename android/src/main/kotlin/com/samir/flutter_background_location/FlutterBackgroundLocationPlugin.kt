@@ -42,6 +42,7 @@ class FlutterBackgroundLocationPlugin :
 
     private lateinit var applicationContext: Context
     private lateinit var stateStore: TrackingStateStore
+    private lateinit var access: CaptureAccess
     private val mainHandler = Handler(Looper.getMainLooper())
     private var methodChannel: MethodChannel? = null
     private var locationChannel: EventChannel? = null
@@ -68,6 +69,7 @@ class FlutterBackgroundLocationPlugin :
         applicationContext = binding.applicationContext
         DiagnosticsMode.load(applicationContext)
         stateStore = TrackingStateStore(applicationContext)
+        access = CaptureAccess(applicationContext)
         permissionDenials = PermissionDenials(
             applicationContext.getSharedPreferences(
                 PermissionDenials.PREFERENCES_NAME,
@@ -146,7 +148,11 @@ class FlutterBackgroundLocationPlugin :
         when (call.method) {
             "initialize" -> initialize(call, result)
             "requestPermissions" -> requestPermissions(call, result)
-            "getPermissionStatus" -> result.success(permissionStatus())
+            "getPermissionStatus" -> {
+                result.success(permissionStatus())
+                // Asked when the user comes back from settings.
+                LocationTrackingService.reviewAccess()
+            }
             "acquireCommandLease" -> acquireCommandLease(call, result)
             "releaseCommandLease" -> releaseCommandLease(call, result)
             "startTrackingV2" -> executeLeasedCommand(call, result) { leasedResult ->
@@ -178,6 +184,7 @@ class FlutterBackgroundLocationPlugin :
             "getPendingLocations" -> pendingLocations(result)
             "getPendingLocationsPage" -> pendingLocationsPage(call, result)
             "getNativeJournalDiagnostic" -> nativeJournalDiagnostic(call, result)
+            "getJournaledFixCounts" -> journaledFixCounts(call, result)
             "acknowledgeLocations" -> acknowledgeLocations(call, result)
             "clearNativeTrackData" -> clearNativeTrackData(call, result)
             "prepareRouteDatabase" -> prepareRouteDatabase(call, result)
@@ -186,6 +193,7 @@ class FlutterBackgroundLocationPlugin :
             "acknowledgePendingUserAction" -> acknowledgePendingUserAction(call, result)
             "getProtocolInfo" -> result.success(protocolInfo())
             "getCapabilities" -> result.success(capabilities())
+            "getDeviceReport" -> result.success(deviceReport())
             "getBatteryOptimizationStatus" -> result.success(batteryOptimizationStatus())
             "openBatteryOptimizationSettings" -> openSettings(
                 Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS,
@@ -211,12 +219,19 @@ class FlutterBackgroundLocationPlugin :
             result.error("invalid_arguments", "A database path is required.", null)
             return
         }
-        val file = RouteDatabaseLocation.resolve(
-            usual = File(path),
-            noBackupFolder = applicationContext.noBackupFilesDir,
-            includeInBackup = call.argument<Boolean>("includeInBackup") ?: false,
-        )
-        result.success(file.absolutePath)
+        val includeInBackup = call.argument<Boolean>("includeInBackup") ?: false
+        val detailed = call.argument<Boolean>("detailed") ?: false
+        // Folding the log of a large database into it takes a while.
+        Thread({
+            val placement = RouteDatabaseLocation.resolve(
+                usual = File(path),
+                noBackupFolder = applicationContext.noBackupFilesDir,
+                includeInBackup = includeInBackup,
+            )
+            mainHandler.post {
+                result.success(if (detailed) placement.toMap() else placement.file.absolutePath)
+            }
+        }, "fbl-route-database").start()
     }
 
     private fun acquireCommandLease(call: MethodCall, result: MethodChannel.Result) {
@@ -741,7 +756,7 @@ class FlutterBackgroundLocationPlugin :
                 }
             },
         ) { store ->
-            store.deleteTrack(trackId)
+            store.deleteTrack(trackId).also { stateStore.clearSteps(trackId) }
         }
         if (!accepted) {
             result.error(
@@ -873,7 +888,7 @@ class FlutterBackgroundLocationPlugin :
             result.error("invalid_track_id", "startTracking requires a non-empty trackId.", null)
             return
         }
-        if (!hasForegroundLocationPermission()) {
+        if (!access.hasForegroundLocation) {
             result.error(
                 "location_permission_denied",
                 "Foreground location permission is required before tracking starts.",
@@ -889,7 +904,7 @@ class FlutterBackgroundLocationPlugin :
             )
             return
         }
-        if (!TrackingStateStore.isLocationServiceEnabled(applicationContext)) {
+        if (!access.locationServicesEnabled) {
             result.error("location_services_disabled", "Location services are disabled.", null)
             return
         }
@@ -979,6 +994,8 @@ class FlutterBackgroundLocationPlugin :
         if (hasNoCapturingService()) {
             runCatching { stateStore.endUnflushedSteps() }
             stateStore.pause()
+            CaptureWatchdog.cancel(applicationContext, stateStore)
+            RecordingAlert.clearStopped(applicationContext)
             stateStore.emitCurrentStatus()
             result.success(stateStore.statusMap())
             return
@@ -994,7 +1011,11 @@ class FlutterBackgroundLocationPlugin :
     }
 
     private fun resumeTracking(call: MethodCall, result: MethodChannel.Result) {
-        if (!hasForegroundLocationPermission()) {
+        // A route resumed without access waits for it in the service, which
+        // Android 14 does not start without any location permission.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            !access.hasForegroundLocation
+        ) {
             result.error(
                 "location_permission_denied",
                 "Foreground location permission is required before tracking resumes.",
@@ -1008,10 +1029,6 @@ class FlutterBackgroundLocationPlugin :
                 "Notification permission is required for visible background tracking.",
                 permissionStatus(),
             )
-            return
-        }
-        if (!TrackingStateStore.isLocationServiceEnabled(applicationContext)) {
-            result.error("location_services_disabled", "Location services are disabled.", null)
             return
         }
 
@@ -1057,9 +1074,7 @@ class FlutterBackgroundLocationPlugin :
 
     private fun stopTracking(call: MethodCall, result: MethodChannel.Result) {
         if (stateStore.activeTrackId == null) {
-            stateStore.stop((call.arguments as? Map<*, *>)?.get("reason") as? String)
-            stateStore.emitCurrentStatus()
-            result.success(stateStore.statusMap())
+            stopWithoutService((call.arguments as? Map<*, *>)?.get("reason") as? String, result)
             return
         }
 
@@ -1077,9 +1092,7 @@ class FlutterBackgroundLocationPlugin :
         // service merely to stop it again.
         if (stateStore.isPaused || hasNoCapturingService()) {
             runCatching { stateStore.endUnflushedSteps() }
-            stateStore.stop(reason)
-            stateStore.emitCurrentStatus()
-            result.success(stateStore.statusMap())
+            stopWithoutService(reason, result)
             return
         }
 
@@ -1090,6 +1103,14 @@ class FlutterBackgroundLocationPlugin :
             putExtra(LocationTrackingService.EXTRA_STOP_REASON, reason)
         }
         if (!startForegroundService(intent, result)) return
+        result.success(stateStore.statusMap())
+    }
+
+    private fun stopWithoutService(reason: String?, result: MethodChannel.Result) {
+        stateStore.stop(reason)
+        CaptureWatchdog.cancel(applicationContext, stateStore)
+        RecordingAlert.clear(applicationContext)
+        stateStore.emitCurrentStatus()
         result.success(stateStore.statusMap())
     }
 
@@ -1134,8 +1155,11 @@ class FlutterBackgroundLocationPlugin :
             ContextCompat.startForegroundService(applicationContext, intent)
             true
         } catch (error: Exception) {
+            // A service that records or waits takes the command all the same.
+            if (LocationTrackingService.deliver(intent)) return true
             val message = safeErrorMessage("Android rejected the foreground-service start.", error)
-            stateStore.fail(message)
+            // The route keeps a new configuration for the next time it records.
+            if (intent.action != LocationTrackingService.ACTION_UPDATE_CONFIG) stateStore.fail(message)
             stateStore.emitCurrentStatus()
             result.error("foreground_service_start_failed", message, permissionStatus())
             false
@@ -1223,6 +1247,37 @@ class FlutterBackgroundLocationPlugin :
         }
     }
 
+    /** How many fixes of a route the journal was given, per capture generation. */
+    private fun journaledFixCounts(call: MethodCall, result: MethodChannel.Result) {
+        val trackId = (call.arguments as? Map<*, *>)?.get("trackId") as? String
+        if (trackId.isNullOrBlank()) {
+            result.error("invalid_track_id", "getJournaledFixCounts requires a trackId.", null)
+            return
+        }
+        val accepted = PendingLocationCoordinator.executeForResult(
+            context = applicationContext,
+            onSuccess = { counts -> mainHandler.post { result.success(counts) } },
+            onFailure = { error ->
+                mainHandler.post {
+                    result.error(
+                        "pending_locations_unavailable",
+                        safeErrorMessage("The native fix counts could not be read.", error),
+                        null,
+                    )
+                }
+            },
+        ) { store ->
+            store.fixCounts(trackId)
+        }
+        if (!accepted) {
+            result.error(
+                "pending_location_backpressure",
+                "The native pending-location worker is overloaded.",
+                null,
+            )
+        }
+    }
+
     private fun acknowledgeLocations(call: MethodCall, result: MethodChannel.Result) {
         val values = (call.arguments as? Map<*, *>)?.get("eventIds") as? List<*>
         val eventIds = values?.filterIsInstance<String>().orEmpty()
@@ -1240,7 +1295,9 @@ class FlutterBackgroundLocationPlugin :
         ) { store ->
             val acknowledged = store.acknowledge(eventIds)
             val pendingCount = store.count()
+            val journalFill = store.fill()
             mainHandler.post {
+                RecordingAlert.onJournalFill(applicationContext, journalFill)
                 result.success(
                     mapOf(
                         "acknowledged" to acknowledged,
@@ -1305,7 +1362,9 @@ class FlutterBackgroundLocationPlugin :
         pendingPermissionOptions = options
 
         val permissions = mutableListOf<String>()
-        if (options.location && !hasForegroundLocationPermission()) {
+        // With an approximate location granted, Android offers the precise one,
+        // and only when both are asked for.
+        if (options.location && !access.hasFineLocation) {
             permissions += Manifest.permission.ACCESS_COARSE_LOCATION
             permissions += Manifest.permission.ACCESS_FINE_LOCATION
         }
@@ -1338,6 +1397,12 @@ class FlutterBackgroundLocationPlugin :
         grantResults: IntArray,
     ): Boolean {
         if (requestCode != PERMISSION_REQUEST_CODE || pendingPermissionResult == null) return false
+        if (permissions.isEmpty()) {
+            // Android withdrew the dialog; the user answered nothing.
+            askedPermissions = emptyMap()
+            finishPermissionRequest()
+            return true
+        }
         recordAnswers()
         if (permissionRequestStage == PermissionRequestStage.INITIAL) {
             continuePermissionRequest()
@@ -1412,9 +1477,16 @@ class FlutterBackgroundLocationPlugin :
 
     private fun canRequestBackgroundLocation(): Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-            hasForegroundLocationPermission() &&
-            !backgroundLocationGranted() &&
+            access.hasForegroundLocation &&
+            !access.hasBackgroundLocation &&
             !needsSettings(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+
+    /** Whether Android can still ask "Change to precise location?". */
+    private fun canRequestPreciseLocation(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            access.hasForegroundLocation &&
+            !access.hasFineLocation &&
+            !needsSettings(Manifest.permission.ACCESS_FINE_LOCATION)
 
     private fun finishPermissionRequest() {
         val result = pendingPermissionResult
@@ -1422,15 +1494,13 @@ class FlutterBackgroundLocationPlugin :
         pendingPermissionOptions = null
         permissionRequestStage = PermissionRequestStage.NONE
         result?.success(permissionStatus())
+        LocationTrackingService.reviewAccess()
     }
 
     private fun permissionStatus(): Map<String, Any?> {
-        val foregroundGranted = hasForegroundLocationPermission()
-        val backgroundGranted = backgroundLocationGranted()
-        val precise = ContextCompat.checkSelfPermission(
-            applicationContext,
-            Manifest.permission.ACCESS_FINE_LOCATION,
-        ) == PackageManager.PERMISSION_GRANTED
+        val foregroundGranted = access.hasForegroundLocation
+        val backgroundGranted = access.hasBackgroundLocation
+        val locationServicesEnabled = access.locationServicesEnabled
         val locationStatus = when {
             backgroundGranted -> "always"
             foregroundGranted -> "whileInUse"
@@ -1446,13 +1516,18 @@ class FlutterBackgroundLocationPlugin :
             "location" to locationStatus,
             "foregroundLocation" to foregroundGranted,
             "backgroundLocation" to backgroundGranted,
-            "preciseLocation" to precise,
-            "locationServicesEnabled" to TrackingStateStore.isLocationServiceEnabled(applicationContext),
-            "locationServiceEnabled" to TrackingStateStore.isLocationServiceEnabled(applicationContext),
+            "preciseLocation" to access.hasFineLocation,
+            "canRequestPreciseLocation" to canRequestPreciseLocation(),
+            "locationServicesEnabled" to locationServicesEnabled,
+            "locationServiceEnabled" to locationServicesEnabled,
+            "backgroundRestricted" to access.isBackgroundRestricted,
+            "batterySaverStopsLocation" to access.batterySaverStopsLocation,
             "activityRecognition" to activityRecognitionGranted(),
             "activityRecognitionGranted" to activityRecognitionGranted(),
             "notifications" to notificationsGranted(),
             "notificationGranted" to notificationsGranted(),
+            // A start without it is refused; the recording must stay visible.
+            "notificationRequired" to true,
             "canRequestBackground" to canRequestBackground,
             "backgroundSettingsRequired" to backgroundNeedsSettings,
             "requiresSettings" to (backgroundNeedsSettings || locationStatus == "deniedForever"),
@@ -1540,7 +1615,30 @@ class FlutterBackgroundLocationPlugin :
             "recording_detail_mode",
             // `prepareRouteDatabase` and `applyRouteDatabaseBackup`.
             "route_backup_control",
+            // `prepareRouteDatabase` with `detailed`: where the file lies, and why.
+            "route_database_status",
+            // `captureBlocker` in status, `captureBlockedBy` on fixes: the
+            // route waits while the phone withholds location.
+            "capture_blocker",
+            // `getJournaledFixCounts`.
+            "journaled_fix_counts",
+            // `getDeviceReport`.
+            "device_report",
         )
+
+    /** What a support report says about the phone. No identifiers. */
+    private fun deviceReport(): Map<String, Any?> {
+        val lastExit = ProcessExits.recent(applicationContext).firstOrNull()
+        return linkedMapOf(
+            "platform" to "android",
+            "osVersion" to Build.VERSION.RELEASE,
+            "apiLevel" to Build.VERSION.SDK_INT,
+            "manufacturer" to Build.MANUFACTURER,
+            "model" to Build.MODEL,
+            "lastExitReason" to lastExit?.let { ProcessExits.name(it.reason) },
+            "lastExitAt" to lastExit?.at,
+        )
+    }
 
     private fun batteryOptimizationStatus(): Map<String, Any?> = linkedMapOf(
         "supported" to (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M),
@@ -1594,22 +1692,6 @@ class FlutterBackgroundLocationPlugin :
             },
         )
     }
-
-    private fun hasForegroundLocationPermission(): Boolean =
-        ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.ACCESS_FINE_LOCATION) ==
-            PackageManager.PERMISSION_GRANTED ||
-            ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.ACCESS_COARSE_LOCATION) ==
-            PackageManager.PERMISSION_GRANTED
-
-    private fun backgroundLocationGranted(): Boolean =
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            hasForegroundLocationPermission()
-        } else {
-            ContextCompat.checkSelfPermission(
-                applicationContext,
-                Manifest.permission.ACCESS_BACKGROUND_LOCATION,
-            ) == PackageManager.PERMISSION_GRANTED
-        }
 
     private fun activityRecognitionGranted(): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||

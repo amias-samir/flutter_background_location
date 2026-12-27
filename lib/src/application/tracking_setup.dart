@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../domain/tracker_status.dart';
 import '../domain/tracking_readiness.dart';
 import '../domain/tracking_settings.dart';
 import 'tracking_client.dart';
@@ -35,24 +36,32 @@ extension TrackingSetup on TrackingController {
   /// to record; it is asked last, unless [askForActivity] is false, and a
   /// refusal changes nothing.
   ///
-  /// Each permission is asked at most once per call. After a refusal the
-  /// returned readiness is not [TrackingReadiness.canStart], and its
-  /// [TrackingReadiness.nextAction] names what is missing.
+  /// Each question is asked at most once per call; precise location is one of
+  /// its own, for a user who chose the approximate one first. After a refusal
+  /// the returned readiness is not [TrackingReadiness.canStart], and its
+  /// [TrackingReadiness.nextAction] names what is missing. On iPhone,
+  /// notifications only tell that a recording has stopped: a refusal there
+  /// blocks nothing.
   Future<TrackingReadiness> prepareToRecord({
     required FutureOr<bool> Function() explainBackground,
     bool askForActivity = true,
   }) async {
-    final asked = <TrackingReadinessAction>{};
+    final asked = <String>{};
     var readiness = await checkReadiness();
     while (true) {
       final action = readiness.nextAction;
+      final question = readiness.issues
+              .where((issue) => issue.action == action)
+              .firstOrNull
+              ?.code ??
+          action.name;
       if (action == TrackingReadinessAction.requestActivityRecognition &&
           !askForActivity) {
         return readiness;
       }
       switch (action) {
         case TrackingReadinessAction.explainBackgroundLocation:
-          if (!asked.add(action) || !await explainBackground()) {
+          if (!asked.add(question) || !await explainBackground()) {
             return readiness;
           }
           // The explanation may have sent the user to settings.
@@ -68,7 +77,7 @@ extension TrackingSetup on TrackingController {
               TrackingReadinessAction.requestNotification ||
               TrackingReadinessAction.requestActivityRecognition:
           // Still missing after it was asked: the user refused.
-          if (!asked.add(action)) return readiness;
+          if (!asked.add(question)) return readiness;
           readiness = await requestNextPermission();
         case TrackingReadinessAction.none ||
               TrackingReadinessAction.openAppSettings ||
@@ -81,14 +90,23 @@ extension TrackingSetup on TrackingController {
     }
   }
 
-  /// Opens the settings page that fixes what the current session is missing:
-  /// the phone's location switch, or this app's permissions.
+  /// Opens the settings page that fixes what the current session is missing,
+  /// or what the recording waits for
+  /// ([TrackingSessionSnapshot.captureBlocker]): the phone's location switch,
+  /// or this app's permissions and battery use.
   ///
-  /// The session refreshes by itself when the user comes back.
-  Future<TrackingSettingsResult> openSetupSettings() => openSettings(
-        currentSession.readiness.nextAction ==
-                TrackingReadinessAction.enableLocationServices
-            ? TrackingSettingsDestination.locationServices
-            : TrackingSettingsDestination.application,
-      );
+  /// The session refreshes by itself when the user comes back, and a waiting
+  /// recording goes on by itself.
+  Future<TrackingSettingsResult> openSetupSettings() {
+    final session = currentSession;
+    final locationIsOff = session.captureBlocker == null
+        ? session.readiness.nextAction ==
+            TrackingReadinessAction.enableLocationServices
+        : session.captureBlocker == CaptureBlocker.locationServicesDisabled;
+    return openSettings(
+      locationIsOff
+          ? TrackingSettingsDestination.locationServices
+          : TrackingSettingsDestination.application,
+    );
+  }
 }

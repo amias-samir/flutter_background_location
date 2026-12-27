@@ -16,12 +16,15 @@ codes:
     commands:
       - repository-backed queries
   - code: not_ready
-    owner: TrackingException
+    owner: TrackingNotReadyException
     recovery: refresh
     redaction: no coordinates, route body, user ID, or organization ID
     commands:
       - startNewTrack
+      - startOrRecoverTrack
       - resumeCurrentTrack
+      - startTrip
+      - continueTrip
   - code: capability_unsupported
     owner: TrackingNativeException
     recovery: refresh
@@ -240,13 +243,6 @@ codes:
     redaction: no track or owner identity
     commands:
       - updateTrackingConfig
-  - code: tracking_not_ready
-    owner: TrackingNotReadyException
-    recovery: refresh
-    redaction: readiness issues only
-    commands:
-      - example start gesture
-      - FakeTrackingController.startNewTrack
   - code: native_command_lease_invalid
     owner: TrackingNativeException
     recovery: retry
@@ -744,6 +740,35 @@ codes:
       - startNewTrack
       - native capture
       - pending journal drain
+  - code: location_journal_storage_full
+    owner: TrackingNativeException
+    recovery: retry
+    redaction: no journal payload or track identity
+    commands:
+      - startNewTrack
+      - native capture
+  - code: native_call_timeout
+    owner: TrackingNativeException
+    recovery: retry
+    redaction: no method, track, or owner identity
+    commands:
+      - initialize
+      - startNewTrack
+      - pauseCurrentTrack
+      - resumeCurrentTrack
+      - completeCurrentTrack
+      - endCurrentDay
+      - completeTrip
+  - code: route_storage_unavailable
+    owner: TrackingStorageException
+    recovery: retry
+    redaction: exception type and SQLite result code only
+    commands:
+      - resumeCurrentTrack
+      - pauseCurrentTrack
+      - completeCurrentTrack
+      - endCurrentDay
+      - completeTrip
   - code: invalid_export
     owner: TrackingExportException
     recovery: retry

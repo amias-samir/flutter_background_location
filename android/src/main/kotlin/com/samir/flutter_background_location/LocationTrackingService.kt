@@ -13,6 +13,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.location.Location
+import android.location.LocationManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
@@ -22,6 +23,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.google.android.gms.common.GoogleApiAvailabilityLight
@@ -50,6 +52,7 @@ class LocationTrackingService : Service() {
     private lateinit var workerThread: HandlerThread
     private lateinit var motionSensorFusion: MotionSensorFusion
     private lateinit var stepCounter: StepCounter
+    private lateinit var access: CaptureAccess
     // Read by step-counter diagnostics on the worker thread.
     @Volatile
     private var captureWakeLock: PowerManager.WakeLock? = null
@@ -60,6 +63,23 @@ class LocationTrackingService : Service() {
     @Volatile private var configuration = TrackingConfiguration()
     @Volatile
     private var captureStarted = false
+
+    // The route is active but the phone withholds location. It records again by
+    // itself; see waitForAccess.
+    private var waitingForAccess = false
+
+    // What the running capture records. The persisted route and generation
+    // change as soon as the plugin accepts the next command, while this
+    // capture still runs.
+    @Volatile
+    private var recording: Recording? = null
+
+    // When the process before this one was last seen recording.
+    private var lastSeenBefore: Long? = null
+
+    // Whether the recording notification is the service's to update; posted
+    // after its end, it would stay.
+    private var showsNotification = false
     private var currentProfile = TrackingStateStore.PROFILE_IDLE
     private var requestGeneration = 0
     private var providerRetryAttempt = 0
@@ -82,7 +102,7 @@ class LocationTrackingService : Service() {
     // Activity readings and profile switches journaled with the next fix.
     private val decisionInputs = DecisionInputJournal()
 
-    // A stop waiting for the step counter's final reading; see stopAfterFinalSteps.
+    // A stop waiting for the route's last readings; see stopAfterFinalReadings.
     private var pendingStop: PendingStop? = null
     private var pendingStopToken = 0
     private var stepFinalPersistedFor: String? = null
@@ -104,23 +124,29 @@ class LocationTrackingService : Service() {
     private var lastNotificationUpdateAt = 0L
     private var journalPrepareInProgress = false
     private var journalPrepareGeneration = 0
-    private var nextCaptureStartReason = CAPTURE_REASON_PROCESS_RECOVERY
+    private var nextCaptureStartReason = CaptureSessionEvidence.REASON_PROCESS_RECOVERY
     private val recentFixDeduplicator = RecentFixDeduplicator()
     private val stationaryExitProbeCoordinator = StationaryExitProbeCoordinator()
     private var stationaryExitProbeCancellation: CancellationTokenSource? = null
     private var stationaryExitProbeTimeout: Runnable? = null
     private var stationaryExitFlushWait: Runnable? = null
     private var batteryLow = false
-    @Volatile
-    private var lastPrerequisiteCheckPassedAt = Long.MIN_VALUE / 2
     private var lastFixStatusEmittedAt = Long.MIN_VALUE / 2
-    private var powerReceiverRegistered = false
-    private val powerReceiver = object : BroadcastReceiver() {
+    private var receiversRegistered = false
+    private val readingReceiver = ActivityRecognitionReceiver()
+    private val systemReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 Intent.ACTION_SHUTDOWN, ACTION_QUICKBOOT_POWEROFF -> onDeviceShutdown(goAsync())
                 Intent.ACTION_BATTERY_LOW -> onBatteryLowChanged(true)
                 Intent.ACTION_BATTERY_OKAY -> onBatteryLowChanged(false)
+                PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> {
+                    reviewAccess()
+                    // It speaks of Battery Saver while the screen is on, too.
+                    updateNotification(force = true)
+                }
+                // Location or the screen went on or off.
+                else -> reviewAccess()
             }
         }
     }
@@ -137,27 +163,37 @@ class LocationTrackingService : Service() {
 
     private val heartbeat = object : Runnable {
         override fun run() {
-            if (!captureStarted) return
-            stateStore.markServiceHeartbeat(captureActive = true)
-            requestSilentProviderAgain()
-            // Entry can come due while neither fixes nor readings arrive.
-            stationaryPolicy?.let { applyStationaryPolicy(it.evaluate(policyNowMs())) }
-            evaluateStepCounter()
+            if (!captureStarted && !waitingForAccess) return
+            stateStore.markServiceHeartbeat(captureActive = captureStarted)
+            CaptureWatchdog.arm(this@LocationTrackingService)
+            if (captureStarted) {
+                requestSilentProviderAgain()
+                // Entry can come due while neither fixes nor readings arrive.
+                stationaryPolicy?.let { applyStationaryPolicy(it.evaluate(policyNowMs())) }
+                evaluateStepCounter()
+            }
             stateStore.emitCurrentStatus()
-            mainHandler.postDelayed(this, SERVICE_HEARTBEAT_INTERVAL_MS)
+            scheduleHeartbeat()
         }
+    }
+
+    // Soon after an update of the app; ProviderRetryPolicy says why.
+    private val repeatedRequests = Runnable {
+        requestActivityUpdates()
+        requestLocationUpdates(currentProfile)
     }
 
     // The extra step-counter check after a stationary exit.
     private val stepCounterEvaluation = Runnable { evaluateStepCounter() }
 
-    private val prerequisiteMonitor = object : Runnable {
+    // Broadcasts tell of most changes at once; this notices the rest, such as
+    // a permission given in settings.
+    private val accessReview = object : Runnable {
         override fun run() {
-            if (!captureStarted) return
-            if (!checkActivePrerequisites()) return
+            reviewAccess()
             // Activity permission granted while capturing starts the count.
             startStepCounter()
-            mainHandler.postDelayed(this, PREREQUISITE_MONITOR_INTERVAL_MS)
+            scheduleAccessReview()
         }
     }
 
@@ -172,7 +208,8 @@ class LocationTrackingService : Service() {
             val feedsPolicy = stationaryPolicyFedPerProviderFix
             // Batched and flushed deliveries are not guaranteed to be in
             // capture order; journal them oldest first.
-            result.locations.sortedBy { it.elapsedRealtimeNanos }.forEach { location ->
+            val fixes = result.locations.filter { it.hasPlace() }
+            fixes.sortedBy { it.elapsedRealtimeNanos }.forEach { location ->
                 noteStepWatchdogFix(location)
                 if (sampler == null || sampler.accept(location.toTurnFix())) {
                     handleLocation(location)
@@ -190,6 +227,7 @@ class LocationTrackingService : Service() {
     override fun onCreate() {
         super.onCreate()
         DiagnosticsMode.load(this)
+        access = CaptureAccess(this)
         workerThread = HandlerThread("fbl-location-service").apply { start() }
         workerHandler = Handler(workerThread.looper)
         motionSensorFusion = MotionSensorFusion(this, workerHandler) { evidence ->
@@ -225,16 +263,13 @@ class LocationTrackingService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val action = intent?.action
-        // A sticky restart (null intent) or a boot restore runs in the
+        // A sticky restart has no intent. Like a boot restore it runs in the
         // background, where Android may refuse a location foreground service.
-        val restoring = when (action) {
-            ACTION_START, ACTION_RESUME, ACTION_PAUSE, ACTION_STOP,
-            ACTION_UPDATE_CONFIG, ACTION_ACTIVITY_UPDATE -> false
-            else -> true
-        }
-
+        val action = intent?.action
         try {
+            // Read first, so that the notification has the route's own channel
+            // and texts. A failure is reported once Android has its promotion.
+            val stored = runCatching { ensureStateStore() }
             if (action == ACTION_PAUSE || action == ACTION_STOP) {
                 // Android refuses the promotion once location access is
                 // revoked; the route must still end.
@@ -242,33 +277,32 @@ class LocationTrackingService : Service() {
             } else {
                 ensureForeground()
             }
-            ensureStateStore()
+            stored.getOrThrow()
             when (action) {
                 ACTION_START -> startNewTrack(intent)
                 ACTION_RESUME -> resumeTrack(intent)
                 ACTION_PAUSE -> pauseTrack(intent)
                 ACTION_STOP -> stopTrack(intent)
                 ACTION_UPDATE_CONFIG -> updateConfiguration(intent)
-                ACTION_ACTIVITY_UPDATE -> receiveActivity(intent)
-                ACTION_RESTORE, null -> restoreTrack()
+                ACTION_ACTIVITY_UPDATE -> receiveActivity(intent, startId)
                 else -> restoreTrack()
             }
         } catch (error: SecurityException) {
-            handleStartCommandFailure(
+            handleFailedCommand(
+                action,
                 DiagnosticsMode.detail("Tracking permission is unavailable.", error),
-                restoring,
             )
         } catch (error: IllegalStateException) {
-            handleStartCommandFailure(
+            handleFailedCommand(
+                action,
                 DiagnosticsMode.detail("Unable to start background tracking.", error),
-                restoring,
             )
         } catch (error: RuntimeException) {
             // Anything else would crash the process and, under START_STICKY,
-            // loop; it is persisted as a failure instead.
-            handleStartCommandFailure(
+            // loop.
+            handleFailedCommand(
+                action,
                 DiagnosticsMode.detail("Unexpected background tracking failure.", error),
-                restoring = false,
             )
         }
 
@@ -284,50 +318,57 @@ class LocationTrackingService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        if (!shouldRemainStarted()) {
-            removeForegroundNotification()
-            stopSelf()
-        }
+        if (!shouldRemainStarted()) closeService()
         // Active capture deliberately survives removal from Recents.
         // START_STICKY and persisted logical state let Android recreate it
         // where the OS/OEM permits.
         super.onTaskRemoved(rootIntent)
     }
 
+    /** Whether the service records the route, waits for access or prepares to record. */
+    private fun hasLiveRoute(): Boolean =
+        captureStarted || waitingForAccess || journalPrepareInProgress
+
     private fun shouldRemainStarted(): Boolean =
-        if (!::stateStore.isInitialized) {
-            false
-        } else {
-            // A stop waiting for the final steps must not be undone by a restart.
-            pendingStop == null && TrackingServiceLifecycle.shouldRemainStarted(
-                captureStarted = captureStarted || journalPrepareInProgress,
+        ::stateStore.isInitialized &&
+            // A pause or stop waiting for the last readings must not be undone
+            // by a restart.
+            !isEnding(STOP_KIND_FAILURE) &&
+            TrackingServiceLifecycle.shouldRemainStarted(
+                captureStarted = hasLiveRoute(),
                 trackingEnabled = stateStore.trackingEnabled,
                 isPaused = stateStore.isPaused,
                 hasTrackId = stateStore.activeTrackId != null,
             )
-        }
 
     override fun onDestroy() {
-        if (::stateStore.isInitialized) {
-            // A stop still waiting for the step counter's final reading ends
-            // now with the steps counted so far, as does a capture destroyed
-            // without a stop (best effort).
-            val pending = pendingStop
-            if (pending != null) {
-                pendingStop = null
-                pendingStopToken += 1
-                persistUnflushedStepFinal()
-                pending.stop()
-            } else if (captureStarted) {
-                persistUnflushedStepFinal()
-            }
+        val pending = pendingStop
+        if (pending != null && pending.kind != STOP_KIND_WAIT) {
+            // A stop still waiting for the last readings ends now with the
+            // steps counted so far.
+            pendingStop = null
+            persistUnflushedStepFinal()
+            pending.stop()
+        } else if (captureStarted || waitingForAccess) {
+            // Nobody ended the route: it stays active, for Android or the
+            // 15-minute check to start again. No status says that it stopped,
+            // because the app would then end it.
+            persistUnflushedStepFinal()
+            RecordingAlert.stopped(this, recordedUntil())
         }
+        pendingStop = null
+        pendingStopToken += 1
         mainHandler.removeCallbacks(stationaryTransition)
         mainHandler.removeCallbacks(heartbeat)
-        mainHandler.removeCallbacks(prerequisiteMonitor)
+        mainHandler.removeCallbacks(accessReview)
+        mainHandler.removeCallbacks(repeatedRequests)
         mainHandler.removeCallbacks(stepCounterEvaluation)
         requestGeneration += 1
+        journalPrepareGeneration += 1
+        journalPrepareInProgress = false
         captureStarted = false
+        waitingForAccess = false
+        recording = null
         isCaptureAliveNow = false
         isServiceAliveNow = false
         if (liveService === this) liveService = null
@@ -336,9 +377,10 @@ class LocationTrackingService : Service() {
         removeCurrentActivityUpdates(clearGeneration = false)
         motionSensorFusion.stop()
         stepCounter.stop()
-        unregisterPowerReceiver()
+        unregisterReceivers()
         releaseCaptureWakeLock()
         TrackingEventBus.clearMotionEvidence()
+        runCatching { removeForegroundNotification() }
         if (::stateStore.isInitialized) {
             stateStore.markServiceStopped()
         }
@@ -348,51 +390,69 @@ class LocationTrackingService : Service() {
 
     private fun ensureStateStore() {
         if (::stateStore.isInitialized) return
-        stateStore = TrackingStateStore(this)
-        configuration = stateStore.configuration
-        stateStore.markServiceHeartbeat(captureActive = false)
+        val store = TrackingStateStore(this)
+        configuration = store.configuration
+        lastSeenBefore = store.lastSeenAliveAt
+        store.markServiceHeartbeat(captureActive = false)
+        stateStore = store
     }
 
-    private fun handleStartCommandFailure(message: String, restoring: Boolean) {
-        // startForeground runs before the state store exists, so a refused
-        // promotion used to stop the service with nothing persisted.
-        runCatching { ensureStateStore() }
-        if (::stateStore.isInitialized) {
-            if (!restoring) {
-                failCapture(message)
-            } else if (
-                stateStore.trackingEnabled && !stateStore.isPaused && stateStore.activeTrackId != null
-            ) {
-                // A restart Android refused leaves the route resumable.
-                interruptCapture(message)
-            } else {
-                runCatching { removeForegroundNotification() }
-                stopSelf()
-            }
-        } else {
-            captureStarted = false
-            isCaptureAliveNow = false
-            runCatching { removeForegroundNotification() }
-            stopSelf()
+    /**
+     * [action] failed, or Android refused the service. A route that records or
+     * waits goes on ([TrackingServiceLifecycle.failedCommand]).
+     */
+    private fun handleFailedCommand(action: String?, message: String) {
+        // Without the store nothing says what the route is to become.
+        if (!::stateStore.isInitialized) {
+            closeService()
+            return
         }
+        val outcome = TrackingServiceLifecycle.failedCommand(
+            endsRoute = action == ACTION_PAUSE || action == ACTION_STOP,
+            firstStart = action == ACTION_START,
+            live = hasLiveRoute(),
+            routeActive = stateStore.trackingEnabled && !stateStore.isPaused &&
+                stateStore.activeTrackId != null,
+        )
+        when (outcome) {
+            TrackingServiceLifecycle.FailedCommand.GO_ON -> stateStore.emitCurrentStatus()
+            TrackingServiceLifecycle.FailedCommand.FAIL -> failCapture(message)
+            TrackingServiceLifecycle.FailedCommand.INTERRUPT ->
+                interruptCapture(missingAccessMessage() ?: message)
+            TrackingServiceLifecycle.FailedCommand.CLOSE -> closeService()
+        }
+    }
+
+    /** The message of a route Android did not restart, when missing access explains it. */
+    private fun missingAccessMessage(): String? = when (access.blocker()) {
+        CaptureBlocker.LOCATION_SERVICES_DISABLED -> "tracking_interrupted_location_services_disabled"
+        CaptureBlocker.FOREGROUND_LOCATION_REQUIRED -> "tracking_interrupted_location_permission_revoked"
+        else -> null
+    }
+
+    /** A command without a usable route. It never ends one that records or waits. */
+    private fun rejectCommand(message: String) {
+        if (hasLiveRoute()) stateStore.emitCurrentStatus() else failCapture(message)
+    }
+
+    /** Ends a service that has no route. */
+    private fun closeService() {
+        runCatching { removeForegroundNotification() }
+        stopSelf()
     }
 
     private fun startNewTrack(intent: Intent) {
         val trackId = intent.getStringExtra(EXTRA_TRACK_ID)?.trim().orEmpty()
-        configuration = TrackingConfiguration.fromJson(intent.getStringExtra(EXTRA_CONFIGURATION))
-
-        // A startForegroundService call must be promoted promptly even if the
-        // caller passed invalid data. This prevents Android's five-second FGS
-        // timeout while still producing a useful failure state.
-        ensureForeground()
         if (trackId.isEmpty()) {
-            failCapture("A non-empty trackId is required.")
+            rejectCommand("A non-empty trackId is required.")
             return
         }
 
         stopCapture()
+        configuration = TrackingConfiguration.fromJson(intent.getStringExtra(EXTRA_CONFIGURATION))
+        createNotificationChannel()
         stateStore.begin(trackId, configuration)
-        nextCaptureStartReason = CAPTURE_REASON_NEW_TRACK
+        nextCaptureStartReason = CaptureSessionEvidence.REASON_NEW_TRACK
         stateStore.emitCurrentStatus()
         startCapture()
     }
@@ -401,101 +461,95 @@ class LocationTrackingService : Service() {
         val requestedTrackId = intent.getStringExtra(EXTRA_TRACK_ID)?.trim()
         val persistedTrackId = stateStore.activeTrackId
         val trackId = requestedTrackId?.takeIf { it.isNotEmpty() } ?: persistedTrackId
-        configuration = intent.getStringExtra(EXTRA_CONFIGURATION)
-            ?.let(TrackingConfiguration::fromJson)
-            ?: stateStore.configuration
-
-        ensureForeground()
         if (trackId == null) {
-            failCapture("There is no paused track to resume.")
+            rejectCommand("There is no paused track to resume.")
             return
         }
         if (persistedTrackId != null && requestedTrackId != null && persistedTrackId != requestedTrackId) {
-            failCapture("The requested track does not match the paused track.")
+            rejectCommand("The requested track does not match the paused track.")
             return
         }
 
         stopCapture()
+        configuration = intent.getStringExtra(EXTRA_CONFIGURATION)
+            ?.let(TrackingConfiguration::fromJson)
+            ?: stateStore.configuration
+        createNotificationChannel()
         if (persistedTrackId == null) {
             stateStore.begin(trackId, configuration)
-            nextCaptureStartReason = CAPTURE_REASON_NEW_TRACK
+            nextCaptureStartReason = CaptureSessionEvidence.REASON_NEW_TRACK
         } else {
             stateStore.resume()
-            nextCaptureStartReason = CAPTURE_REASON_RESUME
+            nextCaptureStartReason = CaptureSessionEvidence.REASON_RESUME
         }
         stateStore.emitCurrentStatus()
         startCapture()
     }
 
     private fun restoreTrack() {
+        if (hasLiveRoute()) return
         if (!stateStore.trackingEnabled || stateStore.isPaused || stateStore.activeTrackId == null ||
-            stateStore.state == TrackingStateStore.STATE_INTERRUPTED
+            !TrackingServiceLifecycle.goesOnByItself(stateStore.state)
         ) {
-            stopCapture()
-            removeForegroundNotification()
-            stopSelf()
+            closeService()
             return
         }
 
         configuration = stateStore.configuration
-        ensureForeground()
-        if (captureStarted) return
         stateStore.markState(
             TrackingStateStore.STATE_STARTING,
             TrackingStateStore.PROFILE_MOVING,
             "Tracking service restored by Android.",
         )
-        nextCaptureStartReason = CAPTURE_REASON_PROCESS_RECOVERY
+        nextCaptureStartReason = CaptureSessionEvidence.REASON_PROCESS_RECOVERY
         stateStore.emitCurrentStatus()
         startCapture()
     }
 
     private fun pauseTrack(intent: Intent) {
-        // A pause or stop already waiting for the final steps covers this one.
-        if (pendingStop?.let { it.kind >= STOP_KIND_PAUSE } == true) return
+        // A pause or stop already waiting for the last readings covers this one.
+        if (isEnding(STOP_KIND_PAUSE)) return
         recordNotificationActionIfNeeded(intent, action = "pause", fallbackReason = "notification_paused")
         stateStore.markState(TrackingStateStore.STATE_STOPPING, currentProfile)
         stateStore.emitCurrentStatus()
-        stopAfterFinalSteps(STOP_KIND_PAUSE) {
+        stopAfterFinalReadings(STOP_KIND_PAUSE) {
             stopCapture()
-            persistEnd { stateStore.pause() }
-            stateStore.emitCurrentStatus()
-            removeForegroundNotification()
-            stopSelf()
+            endService { stateStore.pause() }
         }
     }
 
     private fun stopTrack(intent: Intent) {
-        // A stop already waiting for the final steps covers this one; a
+        // A stop already waiting for the last readings covers this one; a
         // waiting pause becomes this stop.
-        if (pendingStop?.let { it.kind >= STOP_KIND_STOP } == true) return
+        if (isEnding(STOP_KIND_STOP)) return
         val reason = intent.getStringExtra(EXTRA_STOP_REASON) ?: "user_stopped"
         recordNotificationActionIfNeeded(intent, action = "stop", fallbackReason = reason)
         stateStore.markState(TrackingStateStore.STATE_STOPPING, currentProfile)
         stateStore.emitCurrentStatus()
-        stopAfterFinalSteps(STOP_KIND_STOP) {
+        stopAfterFinalReadings(STOP_KIND_STOP) {
             stopCapture()
-            persistEnd { stateStore.stop(reason) }
-            stateStore.emitCurrentStatus()
-            removeForegroundNotification()
-            stopSelf()
+            endService { stateStore.stop(reason) }
+            RecordingAlert.clear(this)
         }
     }
 
     /**
-     * Runs [stop] once the step counter has delivered the generation's final
-     * reading and the final steps are durable: about a second at most, while
-     * capture runs on. A later request of a higher [kind] (stop over pause
-     * over failure) replaces the waiting one; a start or resume cancels it
-     * through [stopCapture].
+     * Runs [stop] once the route has its last readings, while capture runs on:
+     * the fixes the provider still holds back, then the step counter's final
+     * reading. Both have time limits that end before the app gives up waiting.
+     * A capture that failed only waits for the steps.
+     *
+     * A later request of a higher [kind] (stop over pause over failure over
+     * waiting for access) replaces the waiting one; a start or resume cancels
+     * it through [stopCapture].
      */
-    private fun stopAfterFinalSteps(kind: Int, stop: () -> Unit) {
+    private fun stopAfterFinalReadings(kind: Int, stop: () -> Unit) {
         val pending = pendingStop
         if (pending != null) {
             if (kind > pending.kind) pendingStop = PendingStop(kind, stop)
             return
         }
-        if (!captureStarted || !stepCounter.isCounting(stateStore.captureGenerationId)) {
+        if (!captureStarted) {
             // A generation whose process died left its checkpoint behind.
             runCatching { stateStore.endUnflushedSteps() }
             stop()
@@ -503,44 +557,95 @@ class LocationTrackingService : Service() {
         }
         val token = ++pendingStopToken
         pendingStop = PendingStop(kind, stop)
+        if (kind == STOP_KIND_FAILURE) {
+            stopAfterFinalSteps(token)
+        } else {
+            deliverHeldBackFixes(HELD_BACK_FIXES_WAIT_MS) { stopAfterFinalSteps(token) }
+        }
+    }
+
+    /** Whether a stop of [kind], or a higher one, waits for the last readings. */
+    private fun isEnding(kind: Int): Boolean = pendingStop?.let { it.kind >= kind } == true
+
+    private fun stopAfterFinalSteps(token: Int) {
+        if (token != pendingStopToken) return
         stepCounter.finalize { snapshot ->
             if (token != pendingStopToken) return@finalize
             val waiting = pendingStop ?: return@finalize
             pendingStop = null
             persistStepFinal(snapshot)
+            if (snapshot == null) runCatching { stateStore.endUnflushedSteps() }
             waiting.stop()
         }
     }
 
+    /**
+     * Has the provider deliver the fixes it holds back, then runs [then] on the
+     * main thread once the journal has them, or after [limitMs].
+     */
+    private fun deliverHeldBackFixes(limitMs: Long, then: () -> Unit) {
+        val finish = object : Runnable {
+            private var finished = false
+
+            override fun run() {
+                if (finished) return
+                finished = true
+                mainHandler.removeCallbacks(this)
+                then()
+            }
+        }
+        mainHandler.postDelayed(finish, limitMs)
+        val awaitJournal = {
+            // Delivered fixes are already queued on the worker looper; the
+            // journal fence follows the writes they enqueue.
+            workerHandler.post {
+                val fenced = PendingLocationCoordinator.execute(
+                    applicationContext,
+                    onFailure = { mainHandler.post(finish) },
+                ) { mainHandler.post(finish) }
+                if (!fenced) mainHandler.post(finish)
+            }
+            Unit
+        }
+        runCatching {
+            fusedLocationClient.flushLocations().addOnCompleteListener { awaitJournal() }
+        }.onFailure { awaitJournal() }
+    }
+
     private fun persistStepFinal(snapshot: StepSnapshot?) {
         snapshot ?: return
-        runCatching { stateStore.finalizeSteps(snapshot) }
+        val trackId = recording?.trackId ?: stateStore.activeTrackId
+        runCatching { stateStore.finalizeSteps(snapshot, trackId) }
         stepFinalPersistedFor = snapshot.generationId
     }
 
     /** A generation ending without its final flush keeps the steps counted so far. */
     private fun persistUnflushedStepFinal() {
-        val generationId = stateStore.captureGenerationId ?: return
+        val generationId = recording?.session?.generationId ?: return
         if (stepFinalPersistedFor == generationId) return
         persistStepFinal(stepCounter.snapshot(generationId))
     }
 
-    private fun receiveActivity(intent: Intent) {
+    private fun receiveActivity(intent: Intent, startId: Int) {
         if (!stateStore.trackingEnabled || stateStore.isPaused) {
             stopCapture()
-            removeForegroundNotification()
-            stopSelf()
+            closeService()
             return
         }
 
         val trackId = intent.getStringExtra(EXTRA_TRACK_ID)
         val generation = intent.getLongExtra(EXTRA_ACTIVITY_GENERATION, 0L)
         if (!stateStore.acceptsActivityRecognitionEvent(trackId, generation)) {
+            // A reading for a capture that ended must not leave the service
+            // running for nothing; a start may already follow.
+            if (!hasLiveRoute()) {
+                removeForegroundNotification()
+                stopSelf(startId)
+            }
             return
         }
 
         configuration = stateStore.configuration
-        ensureForeground()
         if (!captureStarted) startCapture()
 
         val activityType = intent.getIntExtra(EXTRA_ACTIVITY_TYPE, -1)
@@ -584,17 +689,22 @@ class LocationTrackingService : Service() {
     private fun updateConfiguration(intent: Intent) {
         val trackId = intent.getStringExtra(EXTRA_TRACK_ID)
         if (trackId == null || trackId != stateStore.activeTrackId) {
-            ensureForeground()
-            failCapture("The configuration update did not match the active track.")
+            rejectCommand("The configuration update did not match the active track.")
             return
         }
         configuration = TrackingConfiguration.fromJson(intent.getStringExtra(EXTRA_CONFIGURATION))
         stateStore.updateConfiguration(configuration)
-        ensureForeground()
+        createNotificationChannel()
         if (!captureStarted) {
             startCapture()
         } else {
+            // In place: Android may refuse to start a stopped service again
+            // while the app is in the background.
             replaceStationaryPolicy()
+            // Google says nothing while a device stays still. Asked again, it
+            // reports what the person does now, which the new evidence begins
+            // with.
+            requestActivityUpdates()
             motionSensorFusion.start(configuration)
             startStepCounter()
             requestLocationUpdates(currentProfile)
@@ -604,15 +714,7 @@ class LocationTrackingService : Service() {
     }
 
     private fun startCapture() {
-        if (captureStarted || journalPrepareInProgress) return
-        if (!hasLocationPermission()) {
-            failCapture("Foreground location permission is required.")
-            return
-        }
-        if (!TrackingStateStore.isLocationServiceEnabled(this)) {
-            failCapture("Location services are disabled.")
-            return
-        }
+        if (captureStarted || journalPrepareInProgress || isKeptFromRecording()) return
 
         journalPrepareInProgress = true
         val prepareGeneration = ++journalPrepareGeneration
@@ -647,21 +749,36 @@ class LocationTrackingService : Service() {
         }
     }
 
-    private fun startCaptureAfterJournalReady() {
-        if (captureStarted) return
-        if (!hasLocationPermission()) {
-            failCapture("Foreground location permission is required.")
-            return
+    /**
+     * Whether missing access keeps the route from recording now. It then waits
+     * for it, or fails when the app just asked for its start
+     * ([TrackingServiceLifecycle.captureStart]).
+     */
+    private fun isKeptFromRecording(): Boolean {
+        val blocker = access.blocker()
+        val start = TrackingServiceLifecycle.captureStart(
+            blocker = blocker,
+            firstStart = nextCaptureStartReason == CaptureSessionEvidence.REASON_NEW_TRACK &&
+                !waitingForAccess,
+        )
+        if (blocker == null || start == TrackingServiceLifecycle.CaptureStart.RECORD) return false
+        when {
+            start == TrackingServiceLifecycle.CaptureStart.WAIT -> waitForAccess(blocker)
+            blocker == CaptureBlocker.LOCATION_SERVICES_DISABLED ->
+                failCapture("Location services are disabled.")
+            else -> failCapture("Foreground location permission is required.")
         }
-        if (!TrackingStateStore.isLocationServiceEnabled(this)) {
-            failCapture("Location services are disabled.")
-            return
-        }
+        return true
+    }
 
+    private fun startCaptureAfterJournalReady() {
+        if (captureStarted || isKeptFromRecording()) return
+        val trackId = stateStore.activeTrackId ?: return
+
+        waitingForAccess = false
         captureStarted = true
         providerRetryAttempt = 0
         isCaptureAliveNow = true
-        lastPrerequisiteCheckPassedAt = Long.MIN_VALUE / 2
         lastFixStatusEmittedAt = Long.MIN_VALUE / 2
         acquireCaptureWakeLock()
         currentProfile = TrackingStateStore.PROFILE_MOVING
@@ -676,38 +793,129 @@ class LocationTrackingService : Service() {
 
         // This commit precedes every provider subscription. Request/profile
         // replacements below deliberately keep the same durable generation.
-        try {
+        val session = try {
             stateStore.beginCaptureGeneration(nextCaptureStartReason)
         } catch (error: IllegalStateException) {
             // A full disk; the route stays resumable.
             interruptCapture(DiagnosticsMode.detail("Tracking state could not be stored.", error))
             return
         }
-        nextCaptureStartReason = CAPTURE_REASON_PROCESS_RECOVERY
+        recording = Recording(trackId, session)
+        stateStore.endCaptureBlock()
+        nextCaptureStartReason = CaptureSessionEvidence.REASON_PROCESS_RECOVERY
         providerSilence.reset(SystemClock.elapsedRealtime())
         recentFixDeduplicator.clear()
         decisionInputs.reset(currentProfile)
         lastPolicyFixNanos = 0L
 
-        registerPowerReceiver()
+        batteryLow = isBatteryLowNow()
+        registerReceivers()
         requestActivityUpdates()
         motionSensorFusion.start(configuration)
         startStepCounter()
         requestLocationUpdates(currentProfile)
+        // A refused request can end the capture at once.
+        if (!captureStarted) return
+        ProviderRetryPolicy.repeatsAfterUpdateMs(System.currentTimeMillis(), appUpdatedAtMs())
+            .forEach { mainHandler.postDelayed(repeatedRequests, it) }
         requestStationaryExitProbe()
         stateStore.markServiceHeartbeat(captureActive = true)
+        scheduleHeartbeat()
+        scheduleAccessReview()
+        CaptureWatchdog.arm(this)
+        RecordingAlert.clearStopped(this)
+        stateStore.markState(TrackingStateStore.STATE_TRACKING, currentProfile)
+        stateStore.emitCurrentStatus()
+        updateNotification(force = true)
+        // Battery Saver may be on already.
+        reviewAccess()
+    }
+
+    private fun appUpdatedAtMs(): Long = runCatching {
+        packageManager.getPackageInfo(packageName, 0).lastUpdateTime
+    }.getOrDefault(0L)
+
+    private fun scheduleHeartbeat() {
         mainHandler.removeCallbacks(heartbeat)
         mainHandler.postDelayed(heartbeat, SERVICE_HEARTBEAT_INTERVAL_MS)
-        mainHandler.removeCallbacks(prerequisiteMonitor)
-        mainHandler.postDelayed(prerequisiteMonitor, PREREQUISITE_MONITOR_INTERVAL_MS)
-        stateStore.markState(TrackingStateStore.STATE_TRACKING, currentProfile)
+    }
+
+    private fun scheduleAccessReview() {
+        mainHandler.removeCallbacks(accessReview)
+        if (!captureStarted && !waitingForAccess) return
+        mainHandler.postDelayed(
+            accessReview,
+            if (waitingForAccess) WAITING_ACCESS_REVIEW_INTERVAL_MS else ACCESS_REVIEW_INTERVAL_MS,
+        )
+    }
+
+    /** Compares what the phone allows with what the route does, and acts on a change. */
+    private fun reviewAccess() {
+        if (!captureStarted && !waitingForAccess) return
+        val blocker = access.blocker()
+        when {
+            blocker != null && CaptureBlocker.waits(blocker) -> waitForAccess(blocker)
+            waitingForAccess -> startCapture()
+            else -> nameBatterySaver(blocker)
+        }
+    }
+
+    /** Under Battery Saver capture goes on; the status and notification name it. */
+    private fun nameBatterySaver(blocker: String?) {
+        if (stateStore.captureBlocker == blocker) return
+        if (blocker == null) stateStore.endCaptureBlock() else stateStore.beginCaptureBlock(blocker)
         stateStore.emitCurrentStatus()
         updateNotification(force = true)
     }
 
+    /**
+     * Stops recording until [blocker] is over, as with Location switched off.
+     * The route, the service and its notification stay; [reviewAccess] starts
+     * a new capture generation as soon as the phone allows it.
+     */
+    private fun waitForAccess(blocker: String) {
+        if (!waitingForAccess) {
+            val since = System.currentTimeMillis()
+            stopAfterFinalReadings(STOP_KIND_WAIT) { enterWaiting(blocker, since) }
+        } else if (stateStore.captureBlocker != blocker) {
+            stateStore.beginCaptureBlock(blocker)
+            stateStore.emitCurrentStatus()
+            updateNotification(force = true)
+        }
+    }
+
+    private fun enterWaiting(blocker: String, since: Long) {
+        // A capture that never began keeps the reason it was asked for with.
+        if (captureStarted) nextCaptureStartReason = CaptureSessionEvidence.REASON_ACCESS_RESTORED
+        stopCapture()
+        waitingForAccess = true
+        stateStore.beginCaptureBlock(blocker, since)
+        stateStore.markState(TrackingStateStore.STATE_TRACKING, currentProfile)
+        registerReceivers()
+        scheduleHeartbeat()
+        scheduleAccessReview()
+        CaptureWatchdog.arm(this)
+        RecordingAlert.clearStopped(this)
+        stateStore.emitCurrentStatus()
+        updateNotification(force = true)
+        // Access can be back already.
+        mainHandler.post { reviewAccess() }
+    }
+
+    /**
+     * Whether missing access explains a failed location request; the route
+     * then waits instead of ending.
+     */
+    private fun waitsInstead(): Boolean {
+        val blocker = access.blocker()
+        if (blocker == null || !CaptureBlocker.waits(blocker)) return false
+        waitForAccess(blocker)
+        return true
+    }
+
     private fun stopCapture() {
         val wasCapturing = captureStarted
-        // A start or resume replaces a stop still waiting for the final steps.
+        // A start or resume replaces a stop still waiting for the last readings.
         if (pendingStop != null) {
             pendingStop = null
             pendingStopToken += 1
@@ -716,11 +924,14 @@ class LocationTrackingService : Service() {
         journalPrepareGeneration += 1
         journalPrepareInProgress = false
         captureStarted = false
+        waitingForAccess = false
+        recording = null
         isCaptureAliveNow = false
         requestGeneration += 1
         mainHandler.removeCallbacks(stationaryTransition)
         mainHandler.removeCallbacks(heartbeat)
-        mainHandler.removeCallbacks(prerequisiteMonitor)
+        mainHandler.removeCallbacks(accessReview)
+        mainHandler.removeCallbacks(repeatedRequests)
         mainHandler.removeCallbacks(stepCounterEvaluation)
         if (wasCapturing) {
             runCatching { fusedLocationClient.removeLocationUpdates(locationCallback) }
@@ -730,7 +941,7 @@ class LocationTrackingService : Service() {
         stepCounter.stop()
         decisionInputs.reset(TrackingStateStore.PROFILE_MOVING)
         lastPolicyFixNanos = 0L
-        unregisterPowerReceiver()
+        unregisterReceivers()
         releaseCaptureWakeLock()
         TrackingEventBus.clearMotionEvidence()
         currentProfile = TrackingStateStore.PROFILE_IDLE
@@ -763,7 +974,7 @@ class LocationTrackingService : Service() {
     /**
      * Keeps the service worker and sensor callbacks runnable while the screen
      * is locked. This lock exists only for an active capture session; all
-     * paused, completed, failed, and destroyed paths release it.
+     * waiting, paused, completed, failed, and destroyed paths release it.
      */
     private fun acquireCaptureWakeLock() {
         val existing = captureWakeLock
@@ -828,6 +1039,7 @@ class LocationTrackingService : Service() {
                 }
             }
         } catch (error: SecurityException) {
+            if (waitsInstead()) return
             failCapture(DiagnosticsMode.detail("Location permission was revoked.", error))
         }
     }
@@ -839,6 +1051,7 @@ class LocationTrackingService : Service() {
      * which stays resumable, instead of failing it.
      */
     private fun handleLocationRequestFailure(error: Exception, generation: Int) {
+        if (waitsInstead()) return
         if (isPlayServicesMissing()) {
             failCapture(ProviderRetryPolicy.PLAY_SERVICES_UNAVAILABLE)
             return
@@ -891,7 +1104,8 @@ class LocationTrackingService : Service() {
                 "isAutomotive" to false,
             )
             latestActivity = event
-            publishActivity(event)
+            // Without a time of its own it holds for every fix.
+            publishActivity(event, receivedAtNanos = 0L)
             return
         }
         if (trackId == null) return
@@ -901,14 +1115,14 @@ class LocationTrackingService : Service() {
             val previousGeneration = stateStore.activityRecognitionGeneration
             if (previousGeneration != null) {
                 activityRecognitionClient.removeActivityUpdates(
-                    activityPendingIntent(trackId, previousGeneration),
+                    ActivityIntents.updates(this, trackId, previousGeneration),
                 )
                 activityRecognitionClient.removeActivityTransitionUpdates(
-                    activityTransitionPendingIntent(trackId, previousGeneration),
+                    ActivityIntents.transitions(this, trackId, previousGeneration),
                 )
             }
             val generation = stateStore.nextActivityRecognitionGeneration()
-            val registeredPendingIntent = activityPendingIntent(trackId, generation)
+            val registeredPendingIntent = ActivityIntents.updates(this, trackId, generation)
             pendingIntent = registeredPendingIntent
             currentActivityPendingIntent = registeredPendingIntent
             activityRecognitionClient.requestActivityUpdates(
@@ -948,9 +1162,12 @@ class LocationTrackingService : Service() {
         }
     }
 
-    /** Emits an activity reading and journals it with the next fix. */
-    private fun publishActivity(event: Map<String, Any?>) {
-        decisionInputs.onActivityReading(event)
+    /** Emits an activity reading and journals it with the first fix captured after it. */
+    private fun publishActivity(
+        event: Map<String, Any?>,
+        receivedAtNanos: Long = SystemClock.elapsedRealtimeNanos(),
+    ) {
+        decisionInputs.onActivityReading(event, receivedAtNanos)
         TrackingEventBus.emitActivity(event)
     }
 
@@ -986,6 +1203,8 @@ class LocationTrackingService : Service() {
         handleStationaryPolicyFix(policy, location)
     }
 
+    private fun Location.hasPlace(): Boolean = FixCoordinates.areValid(latitude, longitude)
+
     private fun Location.toTurnFix() = TurnCaptureSampler.Fix(
         elapsedMs = elapsedRealtimeNanos / 1_000_000L,
         latitude = latitude,
@@ -1006,17 +1225,13 @@ class LocationTrackingService : Service() {
         captureOrigin: String = CAPTURE_ORIGIN_PROVIDER_STREAM,
         onDurablyHandled: (() -> Unit)? = null,
     ) {
-        if (!captureStarted) return
+        val recording = recording ?: return
         // A fix recorded outside the stream is the turn reference too.
         if (captureOrigin != CAPTURE_ORIGIN_PROVIDER_STREAM) {
             turnSampler?.record(location.toTurnFix())
         }
-        if (!checkActivePrerequisitesForFix()) return
-        val trackId = stateStore.activeTrackId ?: return
-        val captureGenerationId = stateStore.captureGenerationId ?: run {
-            failCapture("Native capture generation is unavailable.")
-            return
-        }
+        val trackId = recording.trackId
+        val captureGenerationId = recording.session.generationId
         val nativeReceivedAt = System.currentTimeMillis()
         stateStore.markProviderCallback(nativeReceivedAt)
         val monotonicReceivedNanos = SystemClock.elapsedRealtimeNanos()
@@ -1046,44 +1261,48 @@ class LocationTrackingService : Service() {
             return
         }
 
-        // One snapshot per fix: the main thread can replace the reading while
-        // this payload is built, which mixed one reading's type with another's
-        // time.
-        val activity = latestActivity
-        val (activityEvidenceState, activityAgeMs) = activityEvidenceAt(activity, nativeReceivedAt)
-        // The profile in effect when the fix was captured: a batch delivered
-        // after a switch holds fixes from before it.
-        val capturedProfile = decisionInputs.profileAt(location.elapsedRealtimeNanos)
-        // Readings and switches since the previous journaled fix, so a route
-        // replayed from the journal decides as live capture did.
-        val inputs = decisionInputs.drain()
+        // A batch delivered after a reading or a switch holds fixes captured
+        // before it. Each fix gets the reading and the profile in effect when
+        // it was captured, and the readings and switches since the previous
+        // journaled fix up to then, so a route replayed from the journal
+        // decides as live capture did.
+        val capturedAtNanos = location.elapsedRealtimeNanos
+        val activity = decisionInputs.readingAt(capturedAtNanos)
+        val (activityEvidenceState, activityAgeMs) = activityEvidenceAt(activity, timestamp)
+        val capturedProfile = decisionInputs.profileAt(capturedAtNanos)
+        val inputs = decisionInputs.drain(capturedAtNanos)
+        // Says on the first fix after it what kept the phone from recording.
+        val blockedBy = stateStore.takeCaptureBlockedBy(timestamp)
         val event = linkedMapOf<String, Any?>(
             "eventId" to eventId,
             "trackId" to trackId,
             "lat" to location.latitude,
             "lon" to location.longitude,
-            "altitude" to location.altitude.takeIf { location.hasAltitude() },
-            "accuracy" to location.accuracy.toDouble().takeIf { location.hasAccuracy() },
-            "verticalAccuracy" to if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                location.hasVerticalAccuracy()
-            ) {
-                location.verticalAccuracyMeters.toDouble()
+            "altitude" to finiteOrNull(location.altitude, location.hasAltitude()),
+            "accuracy" to finiteOrNull(location.accuracy.toDouble(), location.hasAccuracy()),
+            "verticalAccuracy" to if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                finiteOrNull(
+                    location.verticalAccuracyMeters.toDouble(),
+                    location.hasVerticalAccuracy(),
+                )
             } else {
                 null
             },
-            "heading" to location.bearing.toDouble().takeIf { location.hasBearing() },
-            "headingAccuracy" to if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                location.hasBearingAccuracy()
-            ) {
-                location.bearingAccuracyDegrees.toDouble()
+            "heading" to finiteOrNull(location.bearing.toDouble(), location.hasBearing()),
+            "headingAccuracy" to if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                finiteOrNull(
+                    location.bearingAccuracyDegrees.toDouble(),
+                    location.hasBearingAccuracy(),
+                )
             } else {
                 null
             },
-            "speed" to location.speed.toDouble().takeIf { location.hasSpeed() },
-            "speedAccuracy" to if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                location.hasSpeedAccuracy()
-            ) {
-                location.speedAccuracyMetersPerSecond.toDouble()
+            "speed" to finiteOrNull(location.speed.toDouble(), location.hasSpeed()),
+            "speedAccuracy" to if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                finiteOrNull(
+                    location.speedAccuracyMetersPerSecond.toDouble(),
+                    location.hasSpeedAccuracy(),
+                )
             } else {
                 null
             },
@@ -1094,7 +1313,7 @@ class LocationTrackingService : Service() {
             "monotonicReceivedNanos" to monotonicReceivedNanos,
             "monotonicDomainId" to monotonicDomainId,
             "captureGenerationId" to captureGenerationId,
-            "nativeSessionStartedAt" to stateStore.nativeSessionStartedAt,
+            "nativeSessionStartedAt" to recording.session.startedAt,
             "nativeLifecycle" to TrackingStateStore.STATE_TRACKING,
             "captureOrigin" to captureOrigin,
             "deliveryOrder" to deliveryOrder(captureGenerationId, location.elapsedRealtimeNanos),
@@ -1131,6 +1350,7 @@ class LocationTrackingService : Service() {
         if (inputs.activityReadingsDropped > 0) {
             event["activityReadingsDropped"] = inputs.activityReadingsDropped
         }
+        if (blockedBy != null) event["captureBlockedBy"] = blockedBy
 
         val locationCopy = Location(location)
         val accepted = PendingLocationCoordinator.enqueue(
@@ -1138,16 +1358,19 @@ class LocationTrackingService : Service() {
             event,
             onFailure = { error ->
                 recentFixDeduplicator.forget(eventId)
+                blockedBy?.let(stateStore::returnCaptureBlockedBy)
                 mainHandler.post {
-                    if (captureStarted && stateStore.activeTrackId == trackId) {
+                    if (captureStarted && this.recording === recording) {
                         failCapture(
                             DiagnosticsMode.detail("A location fix could not be journaled safely.", error),
                         )
                     }
                 }
             },
-        ) { inserted ->
+        ) { inserted, journalFill ->
+            if (!inserted) blockedBy?.let(stateStore::returnCaptureBlockedBy)
             mainHandler.post {
+                RecordingAlert.onJournalFill(this, journalFill)
                 if (inserted) {
                     handleJournaledLocation(trackId, locationCopy, timestamp, event)
                 }
@@ -1156,9 +1379,14 @@ class LocationTrackingService : Service() {
         }
         if (!accepted) {
             recentFixDeduplicator.forget(eventId)
+            blockedBy?.let(stateStore::returnCaptureBlockedBy)
             failCapture("The native pending-location worker is overloaded.")
         }
     }
+
+    /** [value] when the provider has one and it is a number; some chipsets send NaN. */
+    private fun finiteOrNull(value: Double, present: Boolean): Double? =
+        value.takeIf { present && it.isFinite() }
 
     private fun handleJournaledLocation(
         trackId: String,
@@ -1166,7 +1394,7 @@ class LocationTrackingService : Service() {
         timestamp: Long,
         event: Map<String, Any?>,
     ) {
-        if (!captureStarted || stateStore.activeTrackId != trackId) return
+        if (!captureStarted || recording?.trackId != trackId) return
         TrackingEventBus.emitLocation(event)
         // Dart publishes its own status after each commit, so the native
         // status (binder calls plus a channel message) is a liveness tick
@@ -1237,13 +1465,13 @@ class LocationTrackingService : Service() {
     }
 
     /**
-     * Evidence state and age of the latest activity reading at a fix. A
-     * reading is aged at the fix, not at its own delivery; readings that were
+     * Evidence state and age of an activity reading at a fix captured at
+     * [capturedAt], not at its own delivery or the fix's; readings that were
      * never available keep their state.
      */
     private fun activityEvidenceAt(
         snapshot: Map<String, Any?>?,
-        fixReceivedAt: Long,
+        capturedAt: Long,
     ): Pair<Any?, Any?> {
         val activity = snapshot ?: return null to null
         val state = activity["evidenceState"]
@@ -1251,7 +1479,7 @@ class LocationTrackingService : Service() {
         if (observedAt == null || (state != "fresh" && state != "stale")) {
             return state to activity["ageMs"]
         }
-        val age = (fixReceivedAt - observedAt).coerceAtLeast(0L)
+        val age = (capturedAt - observedAt).coerceAtLeast(0L)
         val fresh = age <= configuration.activityFreshnessThresholdMs
         return (if (fresh) "fresh" else "stale") to age
     }
@@ -1460,6 +1688,9 @@ class LocationTrackingService : Service() {
 
     private fun switchProfile(profile: String, reason: String?) {
         if (!captureStarted || profile == currentProfile) return
+        // A route being paused or stopped stays so on disk; another profile
+        // would call it recording again.
+        if (isEnding(STOP_KIND_PAUSE)) return
         val previousProfile = currentProfile
         currentProfile = profile
         val exitedStationary = previousProfile == TrackingStateStore.PROFILE_STATIONARY &&
@@ -1501,7 +1732,7 @@ class LocationTrackingService : Service() {
     }
 
     private fun requestStationaryExitProbe() {
-        if (!captureStarted || !hasLocationPermission()) return
+        if (!captureStarted || !access.hasForegroundLocation) return
         val token = stationaryExitProbeCoordinator.begin()
         stateStore.markStationaryExitProbeRequested()
         stateStore.emitCurrentStatus()
@@ -1546,34 +1777,36 @@ class LocationTrackingService : Service() {
     }
 
     /**
-     * Requests one fresh, fine fix for [token]: never a cached location, and
-     * bounded by the probe timeout.
+     * While a route records or waits: shutdown, battery, whatever withholds
+     * location, and the activity readings that may not start the app.
      */
-    /**
-     * `late` when a fix arrives behind a newer fix of the same capture
-     * generation (out-of-order batch or flush delivery). Late fixes are still
-     * journaled; the tag only explains why Dart rejects them as non-monotonic.
-     * Provider callbacks arrive on the worker looper and probe fixes on the
-     * main thread, hence the lock.
-     */
-    private fun registerPowerReceiver() {
-        if (powerReceiverRegistered) return
-        batteryLow = isBatteryLowNow()
+    private fun registerReceivers() {
+        if (receiversRegistered) return
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SHUTDOWN)
             addAction(ACTION_QUICKBOOT_POWEROFF)
             addAction(Intent.ACTION_BATTERY_LOW)
             addAction(Intent.ACTION_BATTERY_OKAY)
+            addAction(LocationManager.MODE_CHANGED_ACTION)
+            addAction(LocationManager.PROVIDERS_CHANGED_ACTION)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                // Battery Saver can stop location while the screen is off.
+                addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_SCREEN_OFF)
+            }
         }
         // System broadcasts only; nothing outside the app may send them here.
-        ContextCompat.registerReceiver(this, powerReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
-        powerReceiverRegistered = true
+        ContextCompat.registerReceiver(this, systemReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        ActivityIntents.registerForReadings(this, readingReceiver)
+        receiversRegistered = true
     }
 
-    private fun unregisterPowerReceiver() {
-        if (!powerReceiverRegistered) return
-        powerReceiverRegistered = false
-        runCatching { unregisterReceiver(powerReceiver) }
+    private fun unregisterReceivers() {
+        if (!receiversRegistered) return
+        receiversRegistered = false
+        runCatching { unregisterReceiver(systemReceiver) }
+        runCatching { unregisterReceiver(readingReceiver) }
     }
 
     private fun isBatteryLowNow(): Boolean {
@@ -1593,45 +1826,33 @@ class LocationTrackingService : Service() {
     }
 
     /**
-     * The device is shutting down. Hand batched fixes to the callback, then
-     * wait until the journal has committed every write queued before the fence,
-     * so a dying phone loses no captured fix. Android allows a receiver only a
-     * few seconds here, so the wait is bounded.
+     * The device is shutting down. Waits until the journal has the fixes the
+     * provider held back and the final steps are stored, so a dying phone loses
+     * neither. Android allows a receiver only a few seconds here; both have
+     * their own time limits.
      */
     private fun onDeviceShutdown(pending: BroadcastReceiver.PendingResult) {
-        var finished = false
-        val finish = Runnable {
-            if (finished) return@Runnable
-            finished = true
-            pending.finish()
-        }
+        if (captureStarted || waitingForAccess) stateStore.markShutdownObserved()
         if (!captureStarted) {
-            finish.run()
+            pending.finish()
             return
         }
-        stateStore.markShutdownObserved()
-        mainHandler.postDelayed(finish, SHUTDOWN_FLUSH_WAIT_MS)
-        // The final steps and the journal fence both complete inside the same
-        // bounded wait.
         var partsLeft = 2
-        val partDone = Runnable { if (--partsLeft == 0) finish.run() }
+        val partDone = { if (--partsLeft == 0) pending.finish() }
         stepCounter.finalize { snapshot ->
             persistStepFinal(snapshot)
-            partDone.run()
+            partDone()
         }
-        fusedLocationClient.flushLocations().addOnCompleteListener {
-            // Flushed deliveries are already queued on the worker looper; the
-            // journal fence follows the writes they enqueue.
-            workerHandler.post {
-                val fenced = PendingLocationCoordinator.execute(
-                    applicationContext,
-                    onFailure = { mainHandler.post(partDone) },
-                ) { mainHandler.post(partDone) }
-                if (!fenced) mainHandler.post(partDone)
-            }
-        }
+        deliverHeldBackFixes(SHUTDOWN_FLUSH_WAIT_MS, partDone)
     }
 
+    /**
+     * `late` when a fix arrives behind a newer fix of the same capture
+     * generation (out-of-order batch or flush delivery). Late fixes are still
+     * journaled; the tag only explains why Dart rejects them as non-monotonic.
+     * Provider callbacks arrive on the worker looper and probe fixes on the
+     * main thread, hence the lock.
+     */
     @Synchronized
     private fun deliveryOrder(generationId: String, elapsedRealtimeNanos: Long): String {
         if (generationId != deliveryHighWaterGeneration) {
@@ -1643,9 +1864,13 @@ class LocationTrackingService : Service() {
         return "inOrder"
     }
 
+    /**
+     * Requests one fresh, fine fix for [token]: never a cached location, and
+     * bounded by the probe timeout.
+     */
     private fun requestFreshProbeFix(token: Long) {
         if (!captureStarted) return
-        if (!hasLocationPermission()) {
+        if (!access.hasForegroundLocation) {
             completeStationaryExitProbe(token, "permission_unavailable")
             return
         }
@@ -1676,7 +1901,7 @@ class LocationTrackingService : Service() {
                     .build(),
                 cancellation.token,
             ).addOnSuccessListener { location ->
-                if (location == null) {
+                if (location == null || !location.hasPlace()) {
                     completeStationaryExitProbe(token, "no_fix")
                 } else {
                     noteStepWatchdogFix(location)
@@ -1722,27 +1947,40 @@ class LocationTrackingService : Service() {
 
     private fun failCapture(message: String) {
         if (deferredToMainThread { failCapture(message) }) return
-        // Capture is already ending; the waiting stop decides how.
-        if (pendingStop != null) return
-        stopAfterFinalSteps(STOP_KIND_FAILURE) {
-            stopCapture()
-            persistEnd { stateStore.fail(message) }
-            stateStore.emitCurrentStatus()
-            runCatching { removeForegroundNotification() }
-            stopSelf()
-        }
+        endUnasked { stateStore.fail(message) }
     }
 
     private fun interruptCapture(message: String) {
         if (deferredToMainThread { interruptCapture(message) }) return
-        if (pendingStop != null) return
-        stopAfterFinalSteps(STOP_KIND_FAILURE) {
+        endUnasked { stateStore.interrupt(message) }
+    }
+
+    /** Ends capture although nobody asked for it, and tells the user so. */
+    private fun endUnasked(persist: () -> Unit) {
+        // Capture is already ending; the waiting stop decides how.
+        if (isEnding(STOP_KIND_FAILURE)) return
+        stopAfterFinalReadings(STOP_KIND_FAILURE) {
+            val stoppedAt = recordedUntil().takeIf { stateStore.hadRecorded() }
             stopCapture()
-            persistEnd { stateStore.interrupt(message) }
-            stateStore.emitCurrentStatus()
-            runCatching { removeForegroundNotification() }
-            stopSelf()
+            endService(persist)
+            if (stoppedAt != null) RecordingAlert.stopped(this, stoppedAt)
         }
+    }
+
+    /** When recording stopped, for a route that ends now. */
+    private fun recordedUntil(): Long =
+        if (captureStarted) {
+            System.currentTimeMillis()
+        } else {
+            stateStore.captureBlockedSince ?: lastSeenBefore ?: System.currentTimeMillis()
+        }
+
+    /** Ends the service after its capture; [persist] records how the route ended. */
+    private fun endService(persist: () -> Unit) {
+        persistEnd(persist)
+        CaptureWatchdog.cancel(this, stateStore)
+        stateStore.emitCurrentStatus()
+        closeService()
     }
 
     /**
@@ -1752,49 +1990,39 @@ class LocationTrackingService : Service() {
      */
     private fun deferredToMainThread(action: () -> Unit): Boolean {
         if (Looper.myLooper() == Looper.getMainLooper()) return false
-        val generationId = stateStore.captureGenerationId
-        mainHandler.post {
-            if (captureStarted && stateStore.captureGenerationId == generationId) action()
-        }
-        return true
-    }
-
-    /**
-     * The per-fix prerequisite check, reused for 30 s once it passes. Each
-     * check costs binder calls; the 60 s prerequisite monitor and the provider
-     * itself still catch revocations between checks.
-     */
-    private fun checkActivePrerequisitesForFix(): Boolean {
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastPrerequisiteCheckPassedAt < PREREQUISITE_FIX_CHECK_INTERVAL_MS) return true
-        val passed = checkActivePrerequisites()
-        if (passed) lastPrerequisiteCheckPassedAt = now
-        return passed
-    }
-
-    private fun checkActivePrerequisites(): Boolean {
-        if (!hasLocationPermission()) {
-            interruptCapture("tracking_interrupted_location_permission_revoked")
-            return false
-        }
-        if (!TrackingStateStore.isLocationServiceEnabled(this)) {
-            interruptCapture("tracking_interrupted_location_services_disabled")
-            return false
-        }
+        val failed = recording
+        mainHandler.post { if (captureStarted && recording === failed) action() }
         return true
     }
 
     private fun removeForegroundNotification() {
+        showsNotification = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } else {
             @Suppress("DEPRECATION")
             stopForeground(true)
         }
+        // Android does not remove the one of a service it had taken out of the
+        // foreground itself.
+        (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).cancel(NOTIFICATION_ID)
     }
 
+    /**
+     * Android asks for a promotion soon after every service start, and forgets
+     * about it while the service is in the foreground. Asking again would be
+     * refused from Android 14 on while the app may not use the location, so
+     * the notification is only updated then.
+     */
     private fun ensureForeground() {
         createNotificationChannel()
+        if (isInForeground()) {
+            // The one of the process before this, too: Android shows it again
+            // when it restarts the service.
+            showsNotification = true
+            updateNotification(force = true)
+            return
+        }
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
@@ -1805,13 +2033,42 @@ class LocationTrackingService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
+        showsNotification = true
     }
 
+    /**
+     * What Android says, not what the service last asked for: with the battery
+     * setting "Restricted" it takes the running service out of the foreground
+     * when the user leaves the app, and ends an app that does not answer the
+     * next start with a promotion. Before Android 14 the answer is not
+     * reliable, and a promotion never depends on the permission.
+     */
+    private fun isInForeground(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION != 0
+
     private fun updateNotification(force: Boolean, pointTimestamp: Long? = null) {
+        if (!showsNotification) return
         val now = System.currentTimeMillis()
         if (!force && now - lastNotificationUpdateAt < NOTIFICATION_UPDATE_INTERVAL_MS) return
         lastNotificationUpdateAt = now
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(NOTIFICATION_ID, buildNotification(pointTimestamp))
+    }
 
+    /** [waitsFor] is the [CaptureBlocker] the route waits for, or null. */
+    private fun notificationText(waitsFor: String?, pointTimestamp: Long?): String = when {
+        waitsFor == CaptureBlocker.LOCATION_SERVICES_DISABLED ->
+            getString(R.string.flutter_background_location_waiting_location_off)
+        waitsFor == CaptureBlocker.PRECISE_LOCATION_REQUIRED ->
+            getString(R.string.flutter_background_location_waiting_precise)
+        waitsFor != null -> getString(R.string.flutter_background_location_waiting_permission)
+        captureStarted && access.batterySaverStopsLocation ->
+            getString(R.string.flutter_background_location_battery_saver)
+        else -> recordingText(pointTimestamp)
+    }
+
+    private fun recordingText(pointTimestamp: Long?): String {
         val suffix = when (currentProfile) {
             TrackingStateStore.PROFILE_STATIONARY -> " · Stationary battery mode"
             TrackingStateStore.PROFILE_MOVING -> " · Moving"
@@ -1820,10 +2077,25 @@ class LocationTrackingService : Service() {
         val timeSuffix = pointTimestamp?.let {
             " · Updated ${android.text.format.DateFormat.format("HH:mm", it)}"
         }.orEmpty()
-        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(
-            NOTIFICATION_ID,
-            buildNotification("${configuration.notificationText}$suffix$timeSuffix"),
+        return "${configuration.notificationText}$suffix$timeSuffix"
+    }
+
+    /** Where a tap leads: to the setting the route waits for, else to the app. */
+    private fun notificationTarget(waitsFor: String?): PendingIntent? {
+        val settings = when (waitsFor) {
+            null -> return RecordingAlert.openApp(this, REQUEST_OPEN_APP)
+            CaptureBlocker.LOCATION_SERVICES_DISABLED ->
+                Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+            else -> Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:$packageName"),
+            )
+        }
+        return PendingIntent.getActivity(
+            this,
+            REQUEST_OPEN_SETTINGS,
+            settings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
     }
 
@@ -1841,18 +2113,14 @@ class LocationTrackingService : Service() {
         manager.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(text: String = configuration.notificationText): android.app.Notification {
-        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)?.apply {
-            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+    private fun buildNotification(pointTimestamp: Long? = null): android.app.Notification {
+        val waitsFor = if (waitingForAccess) stateStore.captureBlocker else null
+        val title = if (waitsFor == null) {
+            configuration.notificationTitle
+        } else {
+            getString(R.string.flutter_background_location_waiting_title)
         }
-        val contentIntent = launchIntent?.let {
-            PendingIntent.getActivity(
-                this,
-                REQUEST_OPEN_APP,
-                it,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-        }
+        val text = notificationText(waitsFor, pointTimestamp)
         val pauseIntent = PendingIntent.getService(
             this,
             REQUEST_PAUSE,
@@ -1877,7 +2145,7 @@ class LocationTrackingService : Service() {
 
         return NotificationCompat.Builder(this, configuration.notificationChannelId)
             .setSmallIcon(R.drawable.ic_location_tracking)
-            .setContentTitle(configuration.notificationTitle)
+            .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
@@ -1895,7 +2163,7 @@ class LocationTrackingService : Service() {
                 configuration.notificationStopLabel,
                 stopIntent,
             )
-            .apply { if (contentIntent != null) setContentIntent(contentIntent) }
+            .setContentIntent(notificationTarget(waitsFor))
             .build()
     }
 
@@ -1911,12 +2179,12 @@ class LocationTrackingService : Service() {
             if (trackId != null && generation != null) {
                 runCatching {
                     activityRecognitionClient.removeActivityUpdates(
-                        activityPendingIntent(trackId, generation),
+                        ActivityIntents.updates(this, trackId, generation),
                     )
                 }
                 runCatching {
                     activityRecognitionClient.removeActivityTransitionUpdates(
-                        activityTransitionPendingIntent(trackId, generation),
+                        ActivityIntents.transitions(this, trackId, generation),
                     )
                 }
             }
@@ -1956,7 +2224,7 @@ class LocationTrackingService : Service() {
                     .build(),
             )
         }
-        val pendingIntent = activityTransitionPendingIntent(trackId, generation)
+        val pendingIntent = ActivityIntents.transitions(this, trackId, generation)
         currentActivityTransitionPendingIntent = pendingIntent
         activityRecognitionClient.requestActivityTransitionUpdates(
             ActivityTransitionRequest(transitions),
@@ -1969,61 +2237,6 @@ class LocationTrackingService : Service() {
         }
     }
 
-    private fun activityPendingIntent(trackId: String, generation: Long): PendingIntent {
-        val mutableFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            PendingIntent.FLAG_MUTABLE
-        } else {
-            0
-        }
-        val requestCode = (
-            REQUEST_ACTIVITY_RECOGNITION +
-                (generation % ACTIVITY_RECOGNITION_REQUEST_CODE_SPAN)
-            ).toInt()
-        return PendingIntent.getBroadcast(
-            this,
-            requestCode,
-            Intent(this, ActivityRecognitionReceiver::class.java).apply {
-                action = ActivityRecognitionReceiver.ACTION_ACTIVITY_RECOGNITION
-                data = Uri.parse("flutter-background-location://activity/$generation")
-                putExtra(EXTRA_TRACK_ID, trackId)
-                putExtra(EXTRA_ACTIVITY_GENERATION, generation)
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or mutableFlag,
-        )
-    }
-
-    private fun activityTransitionPendingIntent(
-        trackId: String,
-        generation: Long,
-    ): PendingIntent {
-        val mutableFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            PendingIntent.FLAG_MUTABLE
-        } else {
-            0
-        }
-        val requestCode = (
-            REQUEST_ACTIVITY_TRANSITION +
-                (generation % ACTIVITY_RECOGNITION_REQUEST_CODE_SPAN)
-            ).toInt()
-        return PendingIntent.getBroadcast(
-            this,
-            requestCode,
-            Intent(this, ActivityRecognitionReceiver::class.java).apply {
-                action = ActivityRecognitionReceiver.ACTION_ACTIVITY_TRANSITION
-                data = Uri.parse("flutter-background-location://activity-transition/$generation")
-                putExtra(EXTRA_TRACK_ID, trackId)
-                putExtra(EXTRA_ACTIVITY_GENERATION, generation)
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or mutableFlag,
-        )
-    }
-
-    private fun hasLocationPermission(): Boolean =
-        ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
-            PackageManager.PERMISSION_GRANTED ||
-            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) ==
-            PackageManager.PERMISSION_GRANTED
-
     private fun hasActivityRecognitionPermission(): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
             ContextCompat.checkSelfPermission(this, Manifest.permission.ACTIVITY_RECOGNITION) ==
@@ -2032,11 +2245,11 @@ class LocationTrackingService : Service() {
     /**
      * Counts the capture generation's steps when the device has a step
      * counter and, from Android 10, activity recognition is granted. Called
-     * again by the prerequisite monitor, which retries a failed registration.
+     * again with every access review, which retries a failed registration.
      */
     private fun startStepCounter() {
-        val generationId = stateStore.captureGenerationId ?: return
-        if (captureStarted && hasActivityRecognitionPermission()) {
+        val generationId = recording?.session?.generationId ?: return
+        if (hasActivityRecognitionPermission()) {
             stepCounter.start(generationId, configuration.movingConfidenceThreshold)
         }
     }
@@ -2047,13 +2260,13 @@ class LocationTrackingService : Service() {
      * a process death leaves them behind.
      */
     private fun evaluateStepCounter() {
-        if (!captureStarted) return
+        val recording = recording ?: return
         stepCounter.evaluate(flushFirst = FLUSH_STEPS_ON_HEARTBEAT) { snapshot ->
-            if (captureStarted &&
-                snapshot.generationId == stateStore.captureGenerationId &&
+            if (this.recording === recording &&
+                snapshot.generationId == recording.session.generationId &&
                 snapshot.generationId != stepFinalPersistedFor
             ) {
-                stateStore.checkpointSteps(snapshot)
+                stateStore.checkpointSteps(snapshot, recording.trackId)
             }
         }
     }
@@ -2165,7 +2378,10 @@ class LocationTrackingService : Service() {
         stateStore.recordPendingUserAction(trackId, action, reason)
     }
 
-    /** A stop path of [kind] waiting for the final steps. */
+    /** The route and capture generation being recorded. */
+    private class Recording(val trackId: String, val session: CaptureSessionEvidence)
+
+    /** A stop path of [kind] waiting for the last readings. */
     private class PendingStop(val kind: Int, val stop: () -> Unit)
 
     companion object {
@@ -2201,17 +2417,18 @@ class LocationTrackingService : Service() {
         private const val REQUEST_OPEN_APP = 45_001
         private const val REQUEST_PAUSE = 45_002
         private const val REQUEST_STOP = 45_003
-        private const val REQUEST_ACTIVITY_RECOGNITION = 45_004
-        private const val REQUEST_ACTIVITY_TRANSITION = 55_004
-        private const val ACTIVITY_RECOGNITION_REQUEST_CODE_SPAN = 10_000L
+        private const val REQUEST_OPEN_SETTINGS = 45_007
         private const val NOTIFICATION_UPDATE_INTERVAL_MS = 60_000L
         private const val SERVICE_HEARTBEAT_INTERVAL_MS = 60_000L
-        private const val PREREQUISITE_MONITOR_INTERVAL_MS = 60_000L
+        private const val ACCESS_REVIEW_INTERVAL_MS = 60_000L
+        private const val WAITING_ACCESS_REVIEW_INTERVAL_MS = 15_000L
         private const val MINIMUM_BASELINE_FRESHNESS_MS = 30_000L
         private const val STATIONARY_EXIT_PROBE_TIMEOUT_MS = 15_000L
         private const val STATIONARY_EXIT_FLUSH_WAIT_MS = 2_000L
         private const val SHUTDOWN_FLUSH_WAIT_MS = 4_000L
-        private const val PREREQUISITE_FIX_CHECK_INTERVAL_MS = 30_000L
+
+        // With the final steps, below the 5 s the app waits for a stop.
+        private const val HELD_BACK_FIXES_WAIT_MS = 3_000L
         private const val FIX_STATUS_LIVENESS_INTERVAL_MS = 10_000L
         private const val STEP_COUNTER_EVALUATION_DELAY_MS = 60_000L
 
@@ -2219,9 +2436,10 @@ class LocationTrackingService : Service() {
         private const val FLUSH_STEPS_ON_HEARTBEAT = true
 
         // Stop paths by rank: a waiting stop is replaced only by a higher one.
-        private const val STOP_KIND_FAILURE = 0
-        private const val STOP_KIND_PAUSE = 1
-        private const val STOP_KIND_STOP = 2
+        private const val STOP_KIND_WAIT = 0
+        private const val STOP_KIND_FAILURE = 1
+        private const val STOP_KIND_PAUSE = 2
+        private const val STOP_KIND_STOP = 3
         private const val LOW_BATTERY_PERCENT = 15
         // Fast-boot power-off on some OEM builds instead of ACTION_SHUTDOWN.
         private const val ACTION_QUICKBOOT_POWEROFF = "android.intent.action.QUICKBOOT_POWEROFF"
@@ -2231,9 +2449,6 @@ class LocationTrackingService : Service() {
         // Profile changes outside motion policy 2, reported in status.
         private const val PROFILE_REASON_LEGACY_POLICY = "legacy_policy"
         private const val PROFILE_REASON_CONFIGURATION_UPDATE = "configuration_update"
-        private const val CAPTURE_REASON_NEW_TRACK = "new_track"
-        private const val CAPTURE_REASON_RESUME = "resume"
-        private const val CAPTURE_REASON_PROCESS_RECOVERY = "process_recovery"
         private const val COMMAND_SOURCE_NOTIFICATION = "notification"
         private const val MOVING_EVIDENCE_REQUIRED = 2
         private val MOVING_ACTIVITY_TYPES = setOf("walking", "running", "cycling", "automotive")
@@ -2264,6 +2479,22 @@ class LocationTrackingService : Service() {
         internal fun flushStepCount(then: () -> Unit) {
             val counter = liveService?.takeIf { it.captureStarted }?.stepCounter
             if (counter == null) then() else counter.flush(then)
+        }
+
+        /** What the phone allows may have changed, as after a permission dialog. */
+        internal fun reviewAccess() {
+            val service = liveService ?: return
+            service.mainHandler.post { service.reviewAccess() }
+        }
+
+        /**
+         * Hands [intent] to a service that records or waits, when Android
+         * refuses to start it with one. False when there is none.
+         */
+        internal fun deliver(intent: Intent): Boolean {
+            val service = liveService?.takeIf { it.hasLiveRoute() } ?: return false
+            service.onStartCommand(intent, 0, 0)
+            return true
         }
     }
 }

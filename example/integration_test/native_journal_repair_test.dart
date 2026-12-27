@@ -10,14 +10,16 @@ import 'package:integration_test/integration_test.dart';
 import 'package:sqflite/sqflite.dart';
 
 /// Damages the Android journal and lets the native code find it. Needs a
-/// fresh install and no permission, so use an emulator:
-/// `flutter test integration_test/native_journal_repair_test.dart -d DEVICE_ID`.
+/// fresh install and no permission, so use an emulator, never a phone with
+/// routes: Flutter removes the app after the test.
+/// `flutter test integration_test/native_journal_repair_test.dart -d emulator-5554`.
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   final path =
       '${Directory.systemTemp.parent.path}/no_backup/'
       'flutter_background_location_pending.db';
   const rows = 400;
+  const unreadable = 50;
 
   testWidgets('readable fixes of a damaged journal are kept', (_) async {
     if (File(path).existsSync()) {
@@ -45,14 +47,17 @@ void main() {
         'event_id': 'event-${i.toString().padLeft(4, '0')}',
         'track_id': 'journal-test',
         'captured_at': at,
-        'payload': jsonEncode(<String, Object?>{
-          'eventId': 'event-${i.toString().padLeft(4, '0')}',
-          'trackId': 'journal-test',
-          'latitude': 27.7 + i * 0.0001,
-          'longitude': 85.3,
-          'accuracy': 5.0,
-          'timestamp': at,
-        }),
+        // One fix cannot be read. It must not keep the others back.
+        'payload': i == unreadable
+            ? '{'
+            : jsonEncode(<String, Object?>{
+                'eventId': 'event-${i.toString().padLeft(4, '0')}',
+                'trackId': 'journal-test',
+                'latitude': 27.7 + i * 0.0001,
+                'longitude': 85.3,
+                'accuracy': 5.0,
+                'timestamp': at,
+              }),
         'created_at': at,
         'journal_sequence': i + 1,
       });
@@ -82,8 +87,13 @@ void main() {
     expect(diagnostic['healthy'], isTrue);
     expect(diagnostic['damagedJournalSetAsideAt'], isNotNull);
     expect(File('$path.damaged').existsSync(), isTrue);
+    expect((diagnostic['stats']! as Map)['unreadableRows'], 1);
     // Only the fixes on that page are gone, not the ones behind it.
-    expect(kept.length, inInclusiveRange(rows - 30, rows - 1));
+    expect(kept.length, inInclusiveRange(rows - 30, rows - 2));
+    expect(
+      kept.map((fix) => fix.eventId),
+      containsAll(<String>['event-0049', 'event-0051']),
+    );
     expect(kept.first.eventId, 'event-0000');
     expect(kept.last.eventId, 'event-0399');
     // ignore: avoid_print

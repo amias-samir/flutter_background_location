@@ -128,8 +128,9 @@ the route stays on the moving profile and steps are not counted.
 
 Neither platform lets an app grant background access itself.
 `prepareToRecord()` asks for each permission in the order the platform needs,
-from one tap, and tells you when only Settings can help. The full manifest, the permission sequence per Android version, Play and App
-Store notes, and iOS termination recovery are in
+from one tap, and tells you when only Settings can help. The full manifest,
+the permission sequence per Android version, Play and App Store notes, and what
+happens when the system ends the app are in
 [Platform setup](https://github.com/amias-samir/flutter_background_location/blob/main/doc/platform_setup.md).
 
 ## Quick start
@@ -283,12 +284,16 @@ and erase; see [Export](https://github.com/amias-samir/flutter_background_locati
 Pick an accuracy preset; any individual `TrackingConfig` value you set
 overrides only its own preset value.
 
-| Preset | Moving interval / filter | Stationary interval / filter | Accepted accuracy |
-|---|---:|---:|---:|
-| `low` | 20 s / 20 m | 2 min / 75 m | 100 m |
-| `medium` | 10 s / 10 m | 1 min / 50 m | 60 m |
-| `high` (default) | 5 s / 5 m | 20 s / 20 m | 20 m |
-| `precised` | 3 s / 3 m | 15 s / 10 m | 15 m |
+| Preset | A fix while moving | At a stop | Accepted accuracy |
+|---|---|---|---:|
+| `low` | every 20 s, 20 m apart | 2 min, 75 m apart | 100 m |
+| `medium` | every 10 s, 10 m apart | 1 min, 50 m apart | 60 m |
+| `high` (default) | every 5 s and at turns | 20 s, 20 m apart | 20 m |
+| `precised` | every 3 s and at turns | 15 s, 10 m apart | 15 m |
+
+For fewer points with `high` or `precised`, set a longer `movingInterval`: they
+record at that interval whatever the distance, so
+`movingDistanceFilterMeters` thins out only `low` and `medium`.
 
 - `captureIntent`: `adaptive` (default) saves battery while still and records
   stops; `walking`, `cycling` and `vehicle` stay on the moving profile.
@@ -317,13 +322,17 @@ mock-location interpretation:
 |---|---|---|
 | Background or screen lock while active | Continues in the foreground service with an active-capture partial wake lock | Continues with Core Location background mode (iOS 17+ background-activity session) |
 | Paused, completed | Service, notification and requests stop | Location, motion and background sessions stop |
-| Removed from recent apps | Usually continues; OEM-dependent | Swiping away is a user force-quit and stops tracking |
-| OS process termination | Best-effort service recovery | Route is kept as interrupted and resumed explicitly after launch; the fixes that relaunch the app are kept |
-| Android Force stop | Cannot be bypassed | Not applicable |
-| Reboot | Best-effort restoration, only while background location is still granted (otherwise interrupted and resumable); OEM-dependent | The app must be launched again |
-| Location provider outage | Google Play services is retried for about two minutes, then the route is interrupted and resumable | Revoked permission interrupts the route; it is resumable |
+| Location or precise location switched off, permission withdrawn | The route waits, the notification says why, and recording goes on by itself | The route waits, a notice says why, and recording goes on by itself |
+| The system ends the app | Recording goes on by itself; a check after 15 minutes makes sure | Recording goes on by itself after about 500 m of movement, with Background App Refresh on |
+| Reboot | Recording goes on while background location is granted and, on Android 14 and later, Location is on | Recording goes on after the first unlock and about 500 m of movement |
+| Removed from recent apps | Usually continues; some phone makers stop it | Swiping away stops recording; a notice says so. Some iOS versions start it again after about 500 m |
+| Android Force stop, or a phone maker's own blocking | Nothing runs until the app is opened | Not applicable |
+| Google Play services unavailable | Tried again for about two minutes, then the route is interrupted and resumable | Not applicable |
 
-A route is never silently marked complete after an interruption.
+Low Power Mode switches Background App Refresh off. When a recording cannot go
+on by itself, the user gets a notification, on iPhone only after allowing
+notifications. A route is never silently marked complete after an interruption.
+The details are in [Platform setup](https://github.com/amias-samir/flutter_background_location/blob/main/doc/platform_setup.md).
 
 **Stop** in the Android notification completes a single route. During a
 multi-day Trip it ends the day, and the Trip stays open.

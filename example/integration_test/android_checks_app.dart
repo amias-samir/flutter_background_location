@@ -1,0 +1,110 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/widgets.dart';
+import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
+
+const _owner = TrackingOwner(userId: 'emulator', organizationId: 'checks');
+
+/// The app that `tool/emulator/android_checks.dart` starts, kills and reads.
+///
+/// It opens the package as every app does, runs the command the script leaves
+/// in one file, and writes what a user would see to another: no coordinates,
+/// only states and counts.
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const ColoredBox(color: Color(0xFF1E6B52)));
+  final files = '${Directory.systemTemp.parent.path}/files';
+  final commands = File('$files/checks_command');
+  final state = File('$files/checks_state.json');
+
+  final opening = Stopwatch()..start();
+  final tracking = await TrackingClient.open(owner: _owner);
+  final openedMs = opening.elapsedMilliseconds;
+  final statuses = <String>{};
+  tracking.sessionStream.listen((session) {
+    final track = session.currentTrack;
+    if (track != null) statuses.add(track.status.name);
+  });
+
+  String? done;
+  String? error;
+  while (true) {
+    if (commands.existsSync()) {
+      done = commands.readAsStringSync().trim();
+      commands.deleteSync();
+      error = null;
+      try {
+        await _run(tracking, done.split(' ').first);
+      } on Object catch (thrown) {
+        error = '$thrown';
+      }
+    }
+    final values = <String, Object?>{
+      'pid': pid,
+      'openedMs': openedMs,
+      'command': done,
+      'error': error,
+      'seenStatuses': statuses.toList(),
+      ...await _seen(tracking),
+    };
+    File('${state.path}.new')
+      ..writeAsStringSync(jsonEncode(values), flush: true)
+      ..renameSync(state.path);
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+  }
+}
+
+Future<void> _run(TrackingController tracking, String command) async {
+  switch (command) {
+    case 'start':
+      await tracking.startNewTrack(const TrackStartRequest(owner: _owner));
+    case 'pause':
+      await tracking.pauseCurrentTrack();
+    case 'resume':
+      await tracking.resumeCurrentTrack();
+    case 'settings':
+      await (tracking as TrackingConfigurationController).updateTrackingConfig(
+        const TrackingConfig(accuracy: TrackingAccuracy.medium),
+      );
+    case 'complete':
+      await tracking.completeCurrentTrack();
+    default:
+      throw ArgumentError.value(command, 'command');
+  }
+}
+
+Future<Map<String, Object?>> _seen(TrackingController tracking) async {
+  final session = tracking.currentSession;
+  final actions = session.allowedActions;
+  final newest = await tracking.listTrackPage(TrackQuery(limit: 1));
+  final route = newest.items.firstOrNull;
+  final bundle = route == null
+      ? null
+      : await tracking.loadTrackBundle(route.id);
+  final health = (tracking as TrackingDiagnosticsController).currentHealth;
+  return <String, Object?>{
+    'lifecycle': session.status.lifecycle.name,
+    'recording': session.isRecordingNow,
+    'blocker': session.captureBlocker,
+    'canPause': actions.canPause,
+    'canResume': actions.canResume,
+    'canComplete': actions.canComplete,
+    'unsaved': session.unsavedFixCount,
+    'route': route?.id,
+    'status': route?.status.name,
+    'accuracy': route?.config.accuracy.name,
+    'segments': bundle?.segments.length,
+    'accepted': route?.acceptedPointCount,
+    'readings': bundle?.segments
+        .expand((part) => part.points)
+        .expand((point) => point.activityReadings)
+        .length,
+    'newestFixAt': switch (route?.lastPointAt) {
+      final time? => time.millisecondsSinceEpoch ~/ 1000,
+      null => null,
+    },
+    'issues': <String>[for (final issue in health.issues) issue.code],
+  };
+}

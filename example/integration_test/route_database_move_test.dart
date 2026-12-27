@@ -7,8 +7,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 
 /// Moves real route databases with the phone's own SQLite. Needs no
-/// permission, so an emulator will do:
-/// `flutter test integration_test/route_database_move_test.dart -d DEVICE_ID`.
+/// permission, so use an emulator, never a phone with routes: Flutter removes
+/// the app after the test.
+/// `flutter test integration_test/route_database_move_test.dart -d emulator-5554`.
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   const owner = TrackingOwner(userId: 'move-test', organizationId: 'test');

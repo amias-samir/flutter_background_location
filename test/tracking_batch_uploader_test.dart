@@ -72,6 +72,29 @@ final class _FailingUploader implements IdempotentTrackCompletionUploader {
   }
 }
 
+/// A host whose uploads never return while it is [offline].
+final class _SilentUploader implements TrackUploader {
+  bool offline = true;
+  final List<String> calls = <String>[];
+
+  @override
+  Future<void> completeTrack(Track track) async {
+    calls.add('completion');
+    if (offline) await Completer<void>().future;
+  }
+
+  @override
+  Future<TrackUploadAcknowledgement> uploadPoints(
+    TrackUploadBatch batch,
+  ) async {
+    calls.add('points');
+    if (offline) await Completer<void>().future;
+    return TrackUploadAcknowledgement(
+      acceptedThroughSequence: batch.lastSequence,
+    );
+  }
+}
+
 final class _ManualTimer implements Timer {
   _ManualTimer(this.delay, this.callback);
 
@@ -276,7 +299,8 @@ void main() {
     expect(failed, isNotNull);
     expect(failed!.state, UploadOutboxState.pending);
     expect(failed.attemptCount, 1);
-    expect(failed.lastError, contains('point transport failed'));
+    // The type says what failed. The text may name a server or an account.
+    expect(failed.lastError, 'StateError');
     expect(
       failed.nextAttemptAt,
       harness.now.add(const Duration(seconds: 10)),
@@ -296,6 +320,53 @@ void main() {
     );
     await batchUploader.dispose();
   });
+
+  for (final kind in UploadOutboxKind.values) {
+    test('an upload of ${kind.name} that never returns is tried again',
+        () async {
+      final trackId = await harness.createActiveTrack(trackId: 'silent');
+      if (kind == UploadOutboxKind.points) {
+        await harness.append(trackId: trackId, latitude: 27.7, longitude: 85.3);
+      } else {
+        await harness.repository.completeTrack(trackId, reason: 'finished');
+      }
+      final uploader = _SilentUploader();
+      final batchUploader = TrackingBatchUploader(
+        repository: harness.repository,
+        uploader: uploader,
+        maximumPointCount: 25,
+        clock: () => harness.now,
+        leaseDuration: const Duration(milliseconds: 50),
+        initialBackoff: const Duration(seconds: 10),
+        jitter: () => 0.5,
+      );
+      if (kind == UploadOutboxKind.completion) {
+        await batchUploader.enqueueCompletion(trackId);
+      }
+
+      await expectLater(
+        batchUploader.tryDrain(trackId),
+        throwsA(isA<TimeoutException>()),
+      );
+      final failed =
+          await harness.repository.getUploadOutboxEntry(trackId, kind);
+      expect(failed!.state, UploadOutboxState.pending);
+      expect(failed.attemptCount, 1);
+      expect(failed.lastError, 'TimeoutException');
+
+      uploader.offline = false;
+      harness.now = harness.now.add(const Duration(seconds: 10));
+      await batchUploader.tryDrain(trackId);
+      expect(uploader.calls, <String>[
+        for (var attempt = 0; attempt < 2; attempt += 1) kind.name,
+      ]);
+      expect(
+        await harness.repository.getUploadOutboxEntry(trackId, kind),
+        isNull,
+      );
+      await batchUploader.dispose();
+    });
+  }
 
   test('reclaims an expired lease with the same idempotency key', () async {
     final trackId = await harness.createActiveTrack(trackId: 'expired-lease');

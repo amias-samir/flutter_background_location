@@ -10,10 +10,14 @@ class TrackingStatusCard extends StatelessWidget {
   const TrackingStatusCard({
     super.key,
     required this.session,
+    this.onOpenSettings,
     this.showDiagnostics = true,
   });
 
   final TrackingSessionSnapshot? session;
+
+  /// Opens the setting a waiting recording needs; null while a command runs.
+  final VoidCallback? onOpenSettings;
 
   /// Whether the capture diagnostics show: activity confidence, motion
   /// evidence, capture profile, fix state, sequence and mock signal.
@@ -25,7 +29,12 @@ class TrackingStatusCard extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final lifecycle = value?.status.lifecycle;
+    // The route is open, but the phone waits, for example for its location
+    // to be turned on again.
+    final waiting =
+        lifecycle == TrackerLifecycle.tracking && !value!.isRecordingNow;
     final tone = switch (lifecycle) {
+      _ when waiting => colors.error,
       TrackerLifecycle.tracking => colors.primary,
       TrackerLifecycle.paused => colors.tertiary,
       TrackerLifecycle.interrupted || TrackerLifecycle.failed => colors.error,
@@ -96,11 +105,19 @@ class TrackingStatusCard extends StatelessWidget {
           children: <Widget>[
             Row(
               children: <Widget>[
-                Icon(_lifecycleIcon(lifecycle), size: 20, color: tone),
+                Icon(
+                  waiting
+                      ? Icons.location_disabled_rounded
+                      : _lifecycleIcon(lifecycle),
+                  size: 20,
+                  color: tone,
+                ),
                 const SizedBox(width: 8),
                 Flexible(
                   child: StatusPill(
-                    label: _displayName(lifecycle?.name ?? 'initializing'),
+                    label: waiting
+                        ? 'Not recording'
+                        : _displayName(lifecycle?.name ?? 'initializing'),
                     color: tone,
                   ),
                 ),
@@ -131,7 +148,10 @@ class TrackingStatusCard extends StatelessWidget {
             if (value != null && recordingLine(value, DateTime.now()) != null)
               Padding(
                 padding: const EdgeInsets.only(top: 6),
-                child: RecordingLine(session: value),
+                child: RecordingLine(
+                  session: value,
+                  onOpenSettings: onOpenSettings,
+                ),
               ),
             const SizedBox(height: 14),
             StatGrid(
@@ -205,9 +225,13 @@ abstract final class PreferenceLabels {
     TrackingAccuracy accuracy,
   ) {
     final config = TrackingConfig(accuracy: accuracy, captureIntent: intent);
+    // High and Precised record at the interval, whatever the distance.
+    final byTime =
+        accuracy == TrackingAccuracy.high ||
+        accuracy == TrackingAccuracy.precised;
     final moving =
-        'a fix every ${_every(config.movingInterval)} or '
-        '${config.movingDistanceFilterMeters} m'
+        'a fix every ${_every(config.movingInterval)}'
+        '${byTime ? '' : ', ${config.movingDistanceFilterMeters} m apart'}'
         '${config.turnCaptureDegrees > 0 ? ' and at each turn' : ''}';
     final keeps =
         'keeps fixes within '
@@ -618,6 +642,19 @@ class OpenTripCard extends StatelessWidget {
   }
 }
 
+/// A lifecycle command, and what its button says while it runs.
+enum TrackingCommand {
+  start('Starting…'),
+  pause('Pausing…'),
+  resume('Resuming…'),
+  endDay('Ending…'),
+  complete('Completing…');
+
+  const TrackingCommand(this.progress);
+
+  final String progress;
+}
+
 /// The route's lifecycle actions, only those allowed now: Start while idle;
 /// the next day or Complete Trip after a day has ended; Pause or Resume,
 /// then Complete and, for a Trip, End day while a route is open. A disabled
@@ -631,6 +668,8 @@ class TrackingActionPanel extends StatelessWidget {
     required this.canComplete,
     this.canEndDay = false,
     this.tripMode = false,
+    this.enabled = true,
+    this.running,
     this.nextDay,
     required this.onStart,
     required this.onPause,
@@ -647,6 +686,12 @@ class TrackingActionPanel extends StatelessWidget {
   final bool canEndDay;
   final bool tripMode;
 
+  /// False while something runs: the buttons stay where they are and wait.
+  final bool enabled;
+
+  /// The command that runs; its button says so.
+  final TrackingCommand? running;
+
   /// The day [onStartNextDay] starts, while an open Trip waits for it.
   final int? nextDay;
   final VoidCallback onStart;
@@ -658,21 +703,54 @@ class TrackingActionPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    _Action action(
+      TrackingCommand command,
+      _Kind kind,
+      IconData icon,
+      String label,
+      VoidCallback? onPressed,
+    ) => _Action(
+      kind,
+      icon,
+      running == command ? command.progress : label,
+      enabled ? onPressed : null,
+    );
     final actions = <_Action>[
       if (nextDay case final day?)
-        _Action(
+        action(
+          TrackingCommand.start,
           _Kind.filled,
           Icons.wb_sunny_outlined,
           'Start day $day',
           canStart ? onStartNextDay : null,
         ),
-      if (canPause) _Action(_Kind.tonal, Icons.pause_rounded, 'Pause', onPause),
+      if (canPause)
+        action(
+          TrackingCommand.pause,
+          _Kind.tonal,
+          Icons.pause_rounded,
+          'Pause',
+          onPause,
+        ),
       if (canResume)
-        _Action(_Kind.filled, Icons.play_arrow_rounded, 'Resume', onResume),
+        action(
+          TrackingCommand.resume,
+          _Kind.filled,
+          Icons.play_arrow_rounded,
+          'Resume',
+          onResume,
+        ),
       if (tripMode && canEndDay)
-        _Action(_Kind.tonal, Icons.bedtime_outlined, 'End day', onEndDay),
+        action(
+          TrackingCommand.endDay,
+          _Kind.tonal,
+          Icons.bedtime_outlined,
+          'End day',
+          onEndDay,
+        ),
       if (canComplete)
-        _Action(
+        action(
+          TrackingCommand.complete,
           _Kind.outlined,
           Icons.flag_outlined,
           tripMode ? 'Complete Trip' : 'Complete',
@@ -682,11 +760,13 @@ class TrackingActionPanel extends StatelessWidget {
     if (actions.isEmpty) {
       return SizedBox(
         width: double.infinity,
-        child: FilledButton.icon(
-          onPressed: canStart ? onStart : null,
-          icon: const Icon(Icons.play_arrow_rounded),
-          label: const Text('Start'),
-        ),
+        child: action(
+          TrackingCommand.start,
+          _Kind.filled,
+          Icons.play_arrow_rounded,
+          'Start',
+          canStart ? onStart : null,
+        ).build(stacked: false),
       );
     }
     // Large text needs the whole width for each label.

@@ -62,11 +62,15 @@ class SetupCheckDialog extends StatelessWidget {
     final failed = findings.where((finding) => !finding.passed);
     final battery = failed.any((f) => f.code == 'battery_optimization');
     final permission = failed.any(
-      (f) => const <String>{
-        'location_services',
-        'always_location_permission',
-        'precise_location',
-      }.contains(f.code),
+      (f) =>
+          f.severity == TrackingDoctorFindingSeverity.error &&
+          const <String>{
+            'location_services',
+            'always_location_permission',
+            'precise_location',
+            'notification_permission',
+            'background_restricted',
+          }.contains(f.code),
     );
     return AlertDialog(
       scrollable: true,
@@ -155,6 +159,7 @@ class _RouteIdentifierDialogState extends State<RouteIdentifierDialog> {
       decoration: const InputDecoration(
         hintText: 'Morning delivery route',
         helperText: 'A date and time is added, so names never clash.',
+        helperMaxLines: 3,
       ),
       onChanged: (_) => setState(() {}),
       onSubmitted: (_) => _submit(),
@@ -204,13 +209,18 @@ class _ExportNameDialogState extends State<ExportNameDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: Text('Export ${widget.format.name}'),
+    title: Text(switch (widget.format) {
+      TrackExportFormat.geoJson => 'Export GeoJSON',
+      TrackExportFormat.kml => 'Export KML',
+      TrackExportFormat.gpx => 'Export GPX',
+    }),
     content: TextField(
       controller: _controller,
       autofocus: true,
       decoration: const InputDecoration(
         labelText: 'File name',
         helperText: 'Characters a file name cannot have are replaced.',
+        helperMaxLines: 3,
       ),
       onChanged: (_) => setState(() {}),
       onSubmitted: (_) => _submit(),

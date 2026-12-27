@@ -115,14 +115,16 @@ void main() {
     expect(await open(), <TripStatus>[TripStatus.active]);
     await controller.pauseCurrentTrack();
     expect(await open(), <TripStatus>[TripStatus.suspended]);
-    await expectLater(controller.endCurrentDay(), refuses('trip_not_active'));
     expect(
       (await controller.continueTrip(tripId)).disposition,
       TripContinueDisposition.resumedInterruptedLeg,
     );
 
+    // A paused day can end without going on first.
     now = now.add(const Duration(hours: 9));
+    await controller.pauseCurrentTrack();
     final ended = await controller.endCurrentDay();
+    await expectLater(controller.endCurrentDay(), refuses('trip_not_active'));
     expect(ended.trip.status, TripStatus.suspended);
     expect(ended.trip.isContinuable, isTrue);
     expect(controller.currentSession.allowedActions.canStartNew, isTrue);

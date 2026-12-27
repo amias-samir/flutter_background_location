@@ -188,6 +188,11 @@ its merged release manifest if it uses custom manifest rules:
             android:exported="false" />
 
         <receiver
+            android:name="com.samir.flutter_background_location.CaptureWatchdogReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
+        <receiver
             android:name="com.samir.flutter_background_location.TrackingBootReceiver"
             android:enabled="true"
             android:exported="true">
@@ -331,22 +336,19 @@ does not make GPS more accurate when the device has poor sky visibility or an
 OEM battery mode throttles background work.
 
 Do not treat swiping the app away as a background/minimize test. That gesture is
-a user force-quit: iOS stops standard continuous updates and does not let an app
-restart them behind the user's decision. On the next launch, the route is shown
-as interrupted so the user can explicitly resume it. On iOS 17 and later the
-plugin uses `CLBackgroundActivitySession` while the route is active; this session
-is invalidated on Pause and Complete.
+a user force-quit: recording stops, and iOS usually starts nothing again until
+the app is opened; some versions do after about 500 m of movement. The next
+launch goes on with the route or shows it as interrupted, so the user can resume
+it. On iOS 17 and later the plugin uses `CLBackgroundActivitySession` while the
+route is active; this session is invalidated on Pause and Complete.
 
-The example keeps the safe default
-`IosTerminationRecoveryMode.interrupted`. A host can explicitly choose
-`IosTerminationRecoveryMode.significantChange` in `TrackingConfig` when it
-accepts reduced, OS-controlled sampling in exchange for best-effort relaunch
-after some operating-system terminations. That mode records a possible gap and
-never synthesizes missing points. User force-quit remains non-recoverable until
-the app is opened. A lazily created Flutter engine must call the public iOS
-`FlutterBackgroundLocationPlugin.prepareTerminationRecovery()` launch hook; the
-recovery path restarts motion fusion with location capture so activity evidence
-is not left stale after relaunch.
+The example uses the package's default,
+`IosTerminationRecoveryMode.significantChange`: after iOS ended the app, a route
+goes on by itself once the phone has moved about 500 m. The app needs no code for
+it, only the Always permission and Background App Refresh, and sampling does not
+change. The stretch in between is a gap; missing points are never invented. A
+host that prefers to leave this to the user passes
+`IosTerminationRecoveryMode.interrupted` in `TrackingConfig`.
 Run the package's private-evidence validator before publishing any recovery
 claim; simulator success is not evidence.
 

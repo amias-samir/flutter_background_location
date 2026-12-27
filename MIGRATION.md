@@ -10,9 +10,14 @@ points:
 |---|---|
 | Flutter 3.47 (Dart 3.13) or later is required | Upgrade Flutter |
 | Routes are left out of phone backups | Tell users, or set `TrackingConfiguration.includeRoutesInBackup: true` |
-| On Android the route database moves once to the no-backup folder | Nothing, unless your app opens the file itself: ask the package instead |
+| The route database moves once: on Android to the no-backup folder, on iOS from Documents to Application Support | Nothing, unless your app opens the file itself: ask the package instead |
+| A route waits while the phone withholds the location, instead of ending | Show `session.captureBlocker` with a button for `openSetupSettings()`; the lifecycle stays `tracking` |
+| On iOS a new route goes on by itself after iOS ended the app | Nothing. Pass `iosTerminationRecoveryMode: IosTerminationRecoveryMode.interrupted` to leave it to the user, as in 1.x |
+| Both systems tell the user when a recording has stopped. `prepareToRecord()` asks an iPhone user once for notifications | Translate the texts if your app is not in English ([Platform setup](doc/platform_setup.md)) |
+| Totals still being calculated are returned at once | Show a hint while `RouteSummary.isPending` or `TripSummary.isPending` is true, and read again on a `trackHistoryEvents` update |
 | **Stop** in the Android notification ends the day of a multi-day Trip | Offer **Continue** and **Complete Trip** for `suspended` Trips; name the button with `androidNotificationStopLabel` |
 | Release builds record clean routes | To see gaps, quality events or rejected points in a release build, set `recordingDetail: RouteRecordingDetail.full` |
+| `high` and `precised` record one fix per `movingInterval`, whatever the distance | Set a longer `movingInterval` if you used `movingDistanceFilterMeters` to get fewer points: it thins out only `low` and `medium` now |
 | Stops are recorded: stays of five minutes or more | Change `TrackingConfig.minimumStopDuration` if your product needs another limit |
 | Exports contain stops and a route summary | Set `TrackExportOptions(includeStops: false)` if a reader of yours cannot handle them |
 | Export files are named after the route identifier | Pass `fileName` to keep your own names |
@@ -20,7 +25,7 @@ points:
 **Distance.** Routes recorded by 1.x are decided again in the background under
 the current rules. The result is stored beside the recording and can be
 removed. Show `RouteSummary.displayDistanceMeters`; it is the corrected
-distance where there is one. `Track.distanceMeters` and uploads keep the
+distance where there is one. `Track.totalDistanceMeters` and uploads keep the
 recorded value.
 
 **Permissions.** Replace your permission code with one call from the Start
@@ -50,7 +55,9 @@ await (tracking as TrackingPrivacyController).abortCurrentTrack(
 
 **Tests.** `FakeTrackingTripController` in
 `flutter_background_location_tracker_testing.dart` replaces a hand-written
-fake for multi-day Trips.
+fake for multi-day Trips. The fakes refuse what the real client refuses, with
+its codes: a start without a permission throws `not_ready`, no longer
+`tracking_not_ready`.
 
 **Going back.** A database opened by 2.0 cannot be opened by 1.x. Export or
 upload the routes before you downgrade a test phone.
@@ -64,11 +71,13 @@ upgrade can restore existing native state.
 ## Accuracy preset retuning
 
 The four preset names remain source-compatible, but their resolved sampling
-values are intentionally more accuracy-focused. Version 4 requests 20/10/5/3
-second moving intervals and 20/10/5/3 m moving filters for
-`low`/`medium`/`high`/`precised`. Stationary sampling is also denser. Explicit
-walking, cycling, and vehicle intent uses a 3-second interval and 3 m filter and
-does not enter stationary sampling from an unreliable pocket activity label.
+values are intentionally more accuracy-focused. Version 6, the current one,
+uses moving intervals of 20/10/5/3 seconds for
+`low`/`medium`/`high`/`precised`. `high` and `precised` record one fix per
+interval whatever the distance, and one more at a turn; `low` and `medium` also
+wait for 20 and 10 m of movement. Stationary sampling is denser as well.
+Explicit walking, cycling, and vehicle intent uses a 3-second interval and does
+not enter stationary sampling from an unreliable pocket activity label.
 
 Vehicle intent widens only the acceptance envelope—not the native request—to
 35 m for `high` and 25 m for `precised`. This retains more navigation-grade
@@ -76,9 +85,10 @@ urban/pocket callbacks while keeping walking-oriented defaults at 20 m and
 15 m respectively.
 
 Applications that depend on the older battery-oriented values should pass
-explicit intervals, distance filters, native `locationAccuracy`, and
-`maximumAcceptedAccuracyMeters`. Explicit values continue to take precedence
-over the preset. New configuration epochs record preset-definition version 4.
+explicit intervals, native `locationAccuracy`, and
+`maximumAcceptedAccuracyMeters`, and with `low` and `medium` distance filters.
+Explicit values continue to take precedence over the preset. New configuration
+epochs record preset-definition version 6.
 
 ## Schema 14 measured-distance repair
 
@@ -216,9 +226,9 @@ network consent, credentials, licensing, cancellation, and privacy policy.
 ## Runtime configuration
 
 Feature-detect `TrackingConfigurationController` and call
-`updateTrackingConfig`. The package fences native producers and activates an
-immutable configuration epoch; changing a `TrackingConfig` object in host
-memory does not update an active route.
+`updateTrackingConfig`. The route goes on recording while the package gives the
+phone the new settings and activates an immutable configuration epoch; changing
+a `TrackingConfig` object in host memory does not update an active route.
 
 Adaptive behavior remains opt-in. Start with `AdaptiveBatteryMode.shadow`, set
 explicit `AdaptiveFidelityBounds`, and only enable apply mode after comparable
@@ -237,12 +247,18 @@ exports.
 
 ## iOS termination recovery
 
-The default is `IosTerminationRecoveryMode.interrupted`, matching previous
-manual-Resume behavior. `significantChange` is a new opt-in sampling contract,
-not a silent upgrade: it uses reduced OS-controlled significant-change events
-and can request best-effort relaunch. Hosts with lazy Flutter engines must call
-the public iOS `prepareTerminationRecovery()` hook from the location launch
-path. User force-quit remains non-recoverable until manual app launch.
+Since 2.0 the default is `IosTerminationRecoveryMode.significantChange`: a new
+route goes on by itself after iOS ended the app, once the phone has moved about
+500 m. Sampling does not change. A route that was recording during the upgrade
+keeps the mode it was started with. Pass
+`IosTerminationRecoveryMode.interrupted` for the manual Resume of 1.x.
+
+The package now starts itself for this. A call of
+`FlutterBackgroundLocationPlugin.prepareTerminationRecovery()` in your
+`AppDelegate` still works and is no longer needed. It takes **Always** and
+Background App Refresh. Swiping the app away stops the recording, usually until
+the app is opened again; some iOS versions start it again after about 500 m, so
+only Pause or Complete ends a recording for certain.
 
 ## Tests
 

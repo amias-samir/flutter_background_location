@@ -1070,7 +1070,17 @@ final class FakeTrackerAdapter
   }
 
   void emitActivity(ActivitySnapshot activity) => _activities.add(activity);
-  void emitStatus(TrackerStatus status) => _statuses.add(status);
+
+  /// Reports [status] as the phone would. One that says the current route's
+  /// recording has ended, such as [TrackerLifecycle.interrupted], also ends
+  /// it here: [isRunning] answers false from then on.
+  void emitStatus(TrackerStatus status) {
+    final ended = status.lifecycle == TrackerLifecycle.interrupted ||
+        status.lifecycle == TrackerLifecycle.failed ||
+        status.lifecycle == TrackerLifecycle.idle;
+    if (ended && status.trackId == _trackId) _running = false;
+    _statuses.add(status);
+  }
 
   @override
   Future<void> initialize() async {
@@ -1258,6 +1268,9 @@ final class FakeTrackingController
   TrackingReadiness _readiness;
   final Map<String, Track> _tracks = <String, Track>{};
   final Map<String, List<TrackPoint>> _points = <String, List<TrackPoint>>{};
+
+  /// The ID of every route, also a deleted one, in the order they started.
+  final List<String> _started = <String>[];
   final List<FakeTrackingCall> calls = <FakeTrackingCall>[];
   final StreamController<TrackingSessionSnapshot> _sessions =
       StreamController<TrackingSessionSnapshot>.broadcast();
@@ -1374,10 +1387,33 @@ final class FakeTrackingController
     _publish();
   }
 
+  String? _captureBlocker;
+  DateTime? _captureBlockedSince;
+  int _unsavedFixCount = 0;
+
+  /// Makes the phone wait for [code], one of [CaptureBlocker]'s, while a
+  /// route records, as when the user turns location off; null ends the wait.
+  void setCaptureBlocker(String? code) {
+    _captureBlocker = code;
+    _captureBlockedSince = code == null ? null : _clock().toUtc();
+    _publish();
+  }
+
+  /// Sets how many fixes recorded while the app was closed are still being
+  /// stored ([TrackingSessionSnapshot.unsavedFixCount]).
+  void setUnsavedFixCount(int count) {
+    _unsavedFixCount = count;
+    _publish();
+  }
+
+  /// Records a fix. One the route leaves out is not [accepted];
+  /// [qualityFlags], from [TrackPointQualityFlag], say why, such as
+  /// [TrackPointQualityFlag.duringStop] at a stop.
   TrackPoint emitPoint({
     required double latitude,
     required double longitude,
     bool accepted = true,
+    int qualityFlags = TrackPointQualityFlag.none,
   }) {
     final track = _currentTrack;
     if (track == null || track.status != TrackStatus.active) {
@@ -1400,7 +1436,7 @@ final class FakeTrackingController
       isMocked: false,
       mockDetectionAvailable: true,
       accepted: accepted,
-      qualityFlags: TrackPointQualityFlag.none,
+      qualityFlags: qualityFlags,
     );
     values.add(point);
     _tracks[track.id] = _copyTrack(
@@ -1441,6 +1477,7 @@ final class FakeTrackingController
     );
     _tracks[trackId] = track;
     _points[trackId] = <TrackPoint>[];
+    _started.add(trackId);
     calls.add(FakeTrackingCall(
       'seedInterruptedTrack',
       <String, Object?>{'trackId': trackId},
@@ -1450,25 +1487,28 @@ final class FakeTrackingController
   }
 
   @override
-  Future<TrackStartResult> startNewTrack(TrackStartRequest request) async =>
-      _start(request);
-
-  /// Starts a route; [routeId] continues an existing one's.
-  TrackStartResult _start(TrackStartRequest request, {String? routeId}) {
+  Future<TrackStartResult> startNewTrack(TrackStartRequest request) async {
     _requireOwner(request.owner);
-    if (_currentTrack?.isResumable == true ||
-        _currentTrack?.status == TrackStatus.active) {
+    _requireReady();
+    if (_currentTrack != null) {
       throw const TrackingConflictException(
         code: 'active_track_conflict',
         message: 'A fake route is already active or resumable.',
       );
     }
-    if (!_readiness.canStart) {
-      throw const TrackingNotReadyException(
-        code: 'tracking_not_ready',
-        message: 'Fake readiness blocks Start.',
-      );
-    }
+    return _start(request);
+  }
+
+  void _requireReady() {
+    if (_readiness.canStart) return;
+    throw const TrackingNotReadyException(
+      code: 'not_ready',
+      message: 'Fake readiness blocks recording.',
+    );
+  }
+
+  /// Starts a route; [routeId] continues an existing one's.
+  TrackStartResult _start(TrackStartRequest request, {String? routeId}) {
     final now = _clock().toUtc();
     final id = request.requestedTrackId ?? 'fake-track-${_nextTrack++}';
     final track = Track(
@@ -1491,6 +1531,7 @@ final class FakeTrackingController
     );
     _tracks[id] = track;
     _points[id] = <TrackPoint>[];
+    _started.add(id);
     calls.add(
         FakeTrackingCall('startNewTrack', <String, Object?>{'trackId': id}));
     _history.add(
@@ -1508,21 +1549,14 @@ final class FakeTrackingController
       TrackStartRequest request) async {
     _requireOwner(request.owner);
     final current = _currentTrack;
-    if (current == null || current.isTerminal) return startNewTrack(request);
-    if (current.status == TrackStatus.active) {
-      return TrackStartResult(
-        track: current,
-        disposition: TrackStartDisposition.reusedActive,
-        readiness: _readiness,
-      );
-    }
-    return _resume(current);
+    return current == null ? startNewTrack(request) : _resume(current);
   }
 
   @override
   Future<TrackStartResult> resumeCurrentTrack() async {
+    _requireReady();
     final track = _currentTrack;
-    if (track == null || !track.isResumable) {
+    if (track == null) {
       throw const TrackingConflictException(
         code: 'no_resumable_track',
         message: 'There is no resumable fake route.',
@@ -1531,7 +1565,16 @@ final class FakeTrackingController
     return _resume(track);
   }
 
-  Future<TrackStartResult> _resume(Track track) async {
+  /// Goes on with the open route [track].
+  TrackStartResult _resume(Track track) {
+    _requireReady();
+    if (track.status == TrackStatus.active) {
+      return TrackStartResult(
+        track: track,
+        disposition: TrackStartDisposition.reusedActive,
+        readiness: _readiness,
+      );
+    }
     final updated = _copyTrack(
       track,
       status: TrackStatus.active,
@@ -1583,8 +1626,10 @@ final class FakeTrackingController
   @override
   Future<TrackLifecycleResult> completeCurrentTrack({
     String reason = 'user_completed',
-  }) async {
-    final track = _requireCurrent();
+  }) async =>
+      _complete(_requireCurrent(), reason);
+
+  TrackLifecycleResult _complete(Track track, String reason) {
     final updated = _copyTrack(
       track,
       status: TrackStatus.completed,
@@ -1684,11 +1729,47 @@ final class FakeTrackingController
 
   @override
   Future<TrackPage> listTrackPage(TrackQuery query) async {
-    final values = _tracks.values.where(_owner.owns).toList()
-      ..sort((a, b) => b.startedAt.compareTo(a.startedAt));
-    return TrackPage(
-      items: List<Track>.unmodifiable(values.take(query.limit)),
-      hasMore: values.length > query.limit,
+    RangeError.checkValueInInterval(query.limit, 1, 200, 'limit');
+    final (items, next) = _page(
+      _tracks.values.where((track) =>
+          _owner.owns(track) &&
+          (query.statuses.isEmpty || query.statuses.contains(track.status)) &&
+          !(query.startedAfter?.isAfter(track.startedAt) ?? false) &&
+          (query.startedBefore?.isAfter(track.startedAt) ?? true) &&
+          (query.routeId ?? track.routeId) == track.routeId &&
+          (query.userId ?? track.userId) == track.userId &&
+          (query.organizationId ?? track.organizationId) ==
+              track.organizationId),
+      (track) => (track.startedAt, track.id),
+      limit: query.limit,
+      cursor: query.cursor,
+    );
+    return TrackPage(items: items, hasMore: next != null, nextCursor: next);
+  }
+
+  /// The first [limit] of [items] after [cursor], newest first, and the
+  /// cursor of the rest. [keyOf] is when an item started and its route.
+  (List<T>, String?) _page<T>(
+    Iterable<T> items,
+    (DateTime, String) Function(T item) keyOf, {
+    required int limit,
+    String? cursor,
+  }) {
+    // Sorts like the start time, and the order of starts at the same time.
+    String place(T item) {
+      final (startedAt, trackId) = keyOf(item);
+      return '${'${startedAt.microsecondsSinceEpoch}'.padLeft(20, '0')}:'
+          '${'${_started.indexOf(trackId)}'.padLeft(9, '0')}';
+    }
+
+    final rest = <(String, T)>[
+      for (final item in items)
+        if (cursor == null || place(item).compareTo(cursor) < 0)
+          (place(item), item),
+    ]..sort((a, b) => b.$1.compareTo(a.$1));
+    return (
+      List<T>.unmodifiable(rest.take(limit).map((entry) => entry.$2)),
+      rest.length > limit ? rest[limit - 1].$1 : null,
     );
   }
 
@@ -1842,13 +1923,15 @@ final class FakeTrackingController
     );
   }
 
+  /// The route that records, else the one paused or interrupted last.
   Track? get _currentTrack {
-    final candidates = _tracks.values.where(
-      (track) =>
-          _owner.owns(track) &&
-          (track.status == TrackStatus.active || track.isResumable),
-    );
-    return candidates.isEmpty ? null : candidates.last;
+    final own = _tracks.values.where(_owner.owns);
+    final resting = own.where((track) => track.isResumable).toList()
+      ..sort((a, b) => a.pausedAt!.compareTo(b.pausedAt!));
+    return own
+            .where((track) => track.status == TrackStatus.active)
+            .firstOrNull ??
+        resting.lastOrNull;
   }
 
   Track _requireCurrent() {
@@ -1882,16 +1965,26 @@ final class FakeTrackingController
       TrackStatus.interrupted => TrackerLifecycle.interrupted,
       _ => TrackerLifecycle.idle,
     };
-    final status = TrackerStatus(lifecycle: lifecycle, trackId: track?.id);
+    final recording = lifecycle == TrackerLifecycle.tracking;
+    final status = TrackerStatus(
+      lifecycle: lifecycle,
+      trackId: track?.id,
+      captureBlocker: recording ? _captureBlocker : null,
+      captureBlockedSince: recording ? _captureBlockedSince : null,
+    );
+    final points = _points[track?.id] ?? const <TrackPoint>[];
     return TrackingSessionSnapshot(
       revision: ++_revision,
       observedAt: _clock().toUtc(),
       status: status,
       currentTrack: track,
       activity: _activity,
-      lastPoint: track == null || (_points[track.id]?.isEmpty ?? true)
-          ? null
-          : _points[track.id]!.last,
+      lastPoint: points.lastOrNull,
+      lastAcceptedAt: points.reversed
+          .where((point) => point.accepted)
+          .firstOrNull
+          ?.capturedAt,
+      unsavedFixCount: _unsavedFixCount,
       readiness: _readiness,
       allowedActions: TrackingLifecycleActions.fromState(
         status: status,
@@ -2017,7 +2110,7 @@ final class FakeTrackingTripController extends FakeTrackingController
   }) async {
     final track = _currentTrack;
     final trip = track == null ? null : _tripWith(track.id);
-    if (trip == null || track!.status != TrackStatus.active) {
+    if (trip == null) {
       throw const TrackingTripException(
         code: 'trip_not_active',
         message: 'There is no active Trip to end for the day.',
@@ -2039,6 +2132,7 @@ final class FakeTrackingTripController extends FakeTrackingController
     bool confirmCompletedTripContinuation = false,
   }) async {
     final trip = _requireTrip(tripId);
+    _requireReady();
     final status = _statusOf(trip);
     if (status == TripStatus.failed) {
       throw TrackingTripException(
@@ -2055,6 +2149,7 @@ final class FakeTrackingTripController extends FakeTrackingController
         tripId: tripId,
       );
     }
+    _requireNoOtherRecording(trip);
     calls.add(FakeTrackingCall('continueTrip', <String, Object?>{
       'tripId': tripId,
     }));
@@ -2063,7 +2158,7 @@ final class FakeTrackingTripController extends FakeTrackingController
     if (last.status == TrackStatus.active) {
       disposition = TripContinueDisposition.reusedActiveLeg;
     } else if (last.isResumable) {
-      await resumeCurrentTrack();
+      _resume(last);
       disposition = TripContinueDisposition.resumedInterruptedLeg;
     } else {
       final started = _start(
@@ -2097,16 +2192,29 @@ final class FakeTrackingTripController extends FakeTrackingController
         tripId: tripId,
       );
     }
+    final last = _tracks[trip.legs.last]!;
+    if (!last.isTerminal) _requireNoOtherRecording(trip);
     calls.add(FakeTrackingCall('completeTrip', <String, Object?>{
       'tripId': tripId,
     }));
     trip
       ..dayEnded = false
       ..revision += 1;
-    if (!_tracks[trip.legs.last]!.isTerminal) {
-      await completeCurrentTrack(reason: reason);
-    }
+    if (!last.isTerminal) _complete(last, reason);
     return _lifecycle(trip);
+  }
+
+  void _requireNoOtherRecording(_FakeTrip trip) {
+    final current = _currentTrack;
+    if (current?.status != TrackStatus.active ||
+        trip.legs.contains(current!.id)) {
+      return;
+    }
+    throw TrackingTripException(
+      code: 'active_trip_conflict',
+      message: 'Another Trip records.',
+      tripId: trip.id,
+    );
   }
 
   @override
@@ -2118,14 +2226,15 @@ final class FakeTrackingTripController extends FakeTrackingController
   @override
   Future<TripPage> listTripPage(TripQuery query) async {
     _requireOwner(query.owner);
-    final trips = _trips.values
-        .where(_owns)
-        .map(_tripOf)
-        .where((trip) =>
-            query.statuses.isEmpty || query.statuses.contains(trip.status))
-        .toList()
-      ..sort((a, b) => b.startedAt.compareTo(a.startedAt));
-    return TripPage(items: trips.take(query.limit));
+    final trips = _trips.values.where(_owns).map(_tripOf).where((trip) =>
+        query.statuses.isEmpty || query.statuses.contains(trip.status));
+    final (items, next) = _page(
+      trips,
+      (trip) => (trip.startedAt, trip.id),
+      limit: query.limit,
+      cursor: query.cursor,
+    );
+    return TripPage(items: items, nextCursor: next);
   }
 
   @override

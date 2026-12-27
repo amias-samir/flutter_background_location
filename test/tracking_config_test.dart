@@ -1,4 +1,7 @@
+import 'dart:convert';
+
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
+import 'package:flutter_background_location_tracker/src/domain/persisted_tracking_config.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -202,17 +205,36 @@ void main() {
     );
   });
 
-  test('iOS termination recovery is explicit and round-trips', () {
-    const defaultConfig = TrackingConfig();
-    const recoveryConfig = TrackingConfig(
-      iosTerminationRecoveryMode: IosTerminationRecoveryMode.significantChange,
-    );
-
-    expect(defaultConfig.iosTerminationRecoveryMode,
-        IosTerminationRecoveryMode.interrupted);
+  test('new routes restart by themselves on iOS; stored ones keep theirs', () {
+    const defaults = TrackingConfig();
     expect(
-      TrackingConfig.fromJson(recoveryConfig.toJson())
+      defaults.iosTerminationRecoveryMode,
+      IosTerminationRecoveryMode.significantChange,
+    );
+    for (final mode in IosTerminationRecoveryMode.values) {
+      final config = TrackingConfig(iosTerminationRecoveryMode: mode);
+      expect(
+        TrackingConfig.fromJson(config.toJson()).iosTerminationRecoveryMode,
+        mode,
+      );
+      expect(
+        decodePersistedTrackingConfig(config.toJson())
+            .iosTerminationRecoveryMode,
+        mode,
+      );
+    }
+
+    // The key used to be left out for the default of its time.
+    final older = Map<String, Object?>.of(defaults.toMap())
+      ..remove('iosTerminationRecoveryMode');
+    expect(
+      decodePersistedTrackingConfig(jsonEncode(older))
           .iosTerminationRecoveryMode,
+      IosTerminationRecoveryMode.interrupted,
+    );
+    // A map from the host resolves like the constructor.
+    expect(
+      TrackingConfig.fromMap(older).iosTerminationRecoveryMode,
       IosTerminationRecoveryMode.significantChange,
     );
   });

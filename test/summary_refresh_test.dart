@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
@@ -9,10 +10,11 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'statement_log.dart';
 
 // FLT-23: a finished route's summary written under an older definition is
-// refreshed after the open (or first on read), not before it returns; a
-// route that can still record is refreshed before.
+// refreshed after the open, not before it returns and not by a read, which
+// returns what is stored; a route that can still record is refreshed before.
 
 void main() {
+  const owner = TrackingOwner(userId: 'user-1', organizationId: 'org-1');
   setUpAll(sqfliteFfiInit);
 
   late Directory directory;
@@ -66,6 +68,17 @@ void main() {
     );
     await database.close();
     return rows.single;
+  }
+
+  Future<void> breakConfiguration(String trackId) async {
+    final database = await raw();
+    await database.execute('DROP TRIGGER trg_tracking_config_epochs_immutable');
+    await database.rawUpdate(
+      "UPDATE tracking_configuration_epochs SET resolved_configuration_json = '{' "
+      'WHERE track_id = ?',
+      <Object?>[trackId],
+    );
+    await database.close();
   }
 
   test('a finished route is refreshed after the open; an active one before',
@@ -131,29 +144,106 @@ void main() {
     }
   });
 
-  test('a Trip read before the background pass has its legs refreshed first',
+  /// Opens the database with a background pass that never gets its turn, and
+  /// returns what [read] wrote.
+  Future<List<String>> writesOf(
+    Future<void> Function(SqliteTrackRepository repository) read,
+  ) async {
+    final log = StatementLog();
+    final reopened = SqliteTrackRepository(
+      path: path,
+      databaseFactoryOverride: log.factory(),
+      singleInstance: false,
+    )..beforeBackgroundRefresh = () => Completer<void>().future;
+    await reopened.initialize();
+    log.clear();
+    await read(reopened);
+    final writes = log.writes;
+    expect(log.batches, 0);
+    await reopened.close();
+    return writes;
+  }
+
+  test('outdated totals are read at once, marked pending, without a write',
       () async {
     final first = open();
     await first.initialize();
-    // Many routes ahead of it in the background pass.
-    for (var i = 0; i < 40; i += 1) {
-      await record(first, 'earlier-$i', finish: true);
-    }
     await record(first, 'finished', finish: true);
-    await first.close();
-    final database = await raw();
-    final tripId = (await database.query(
-      'trip_legs',
-      where: "track_id = 'finished'",
+    await record(first, 'recording', finish: false);
+    final tripId = (await first.listTripPage(
+      const TripQuery(owner: owner),
     ))
-        .single['trip_id']!;
-    await database.close();
+        .items
+        .firstWhere((trip) => trip.currentLegTrackId == 'finished')
+        .id;
+    await first.close();
     await makeStale();
+
+    final writes = await writesOf((repository) async {
+      final route = (await repository.routeSummary('finished'))!;
+      expect(route.isPending, isTrue);
+      expect(route.stopCount, 99, reason: 'as stored');
+      final trip = (await repository.tripSummary(tripId))!;
+      expect(trip.isPending, isTrue);
+      expect(trip.stopCount, 99);
+      final day = await repository.loadTripBundleForOwner(owner, tripId);
+      expect(day.summary!.isPending, isTrue);
+      expect(
+        (await repository.routeMapLeg(owner, 'finished')).summary!.isPending,
+        isTrue,
+      );
+      // A route that still records is never pending.
+      expect(
+        (await repository.routeSummary('recording'))!.isPending,
+        isFalse,
+      );
+    });
+    expect(writes, isEmpty);
+  });
+
+  test('a route without totals shows what its own row says', () async {
+    var now = DateTime.utc(2026, 11, 2, 8);
+    final first = SqliteTrackRepository(
+      path: path,
+      databaseFactoryOverride: databaseFactoryFfi,
+      singleInstance: false,
+      clock: () => now,
+    );
+    await first.initialize();
+    await record(first, 'finished', finish: false);
+    now = now.add(const Duration(minutes: 40));
+    await first.completeTrack('finished', reason: 'finished');
+    await first.close();
+    await removeSummaries();
+
+    final writes = await writesOf((repository) async {
+      final route = (await repository.routeSummary('finished'))!;
+      expect(route.isPending, isTrue);
+      expect(route.elapsed, const Duration(minutes: 40));
+      expect(route.recording, const Duration(minutes: 40));
+      expect(route.stopCount, 0);
+    });
+    expect(writes, isEmpty);
+  });
+
+  test('a refreshed route is no longer pending, nor is one that fails',
+      () async {
+    final first = open();
+    await first.initialize();
+    await record(first, 'broken', finish: true);
+    await record(first, 'fine', finish: true);
+    await first.close();
+    await makeStale();
+    await breakConfiguration('broken');
 
     final reopened = open();
     await reopened.initialize();
-    final summary = await reopened.tripSummary(tripId as String);
-    expect(summary!.stopCount, 0, reason: 'never the stale 99');
+    await reopened.backgroundSummaryRefresh;
+    final fine = (await reopened.routeSummary('fine'))!;
+    expect(fine.isPending, isFalse);
+    expect(fine.stopCount, 0);
+    expect((await reopened.routeSummary('broken'))!.isPending, isFalse,
+        reason: 'nothing is going on for it any more');
     await reopened.close();
   });
 
@@ -164,13 +254,7 @@ void main() {
     await record(first, 'later', finish: true);
     await first.close();
     await makeStale();
-    final database = await raw();
-    await database.execute('DROP TRIGGER trg_tracking_config_epochs_immutable');
-    await database.rawUpdate(
-      "UPDATE tracking_configuration_epochs SET resolved_configuration_json = '{' "
-      "WHERE track_id = 'broken'",
-    );
-    await database.close();
+    await breakConfiguration('broken');
 
     final reopened = open();
     await reopened.initialize();
@@ -180,19 +264,5 @@ void main() {
       (await row('later'))['summary_version'],
       RouteSummaryStore.summaryVersion,
     );
-  });
-
-  test('reading a stale finished summary refreshes it first', () async {
-    final first = open();
-    await first.initialize();
-    await record(first, 'finished', finish: true);
-    await first.close();
-    await makeStale();
-
-    final reopened = open();
-    await reopened.initialize();
-    final summary = await reopened.routeSummary('finished');
-    expect(summary!.stopCount, 0, reason: 'never the stale 99');
-    await reopened.close();
   });
 }

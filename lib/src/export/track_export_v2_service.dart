@@ -11,6 +11,7 @@ import '../domain/native_tracking_protocol.dart';
 import '../domain/tracking_error.dart';
 import '../domain/tracking_start.dart';
 import '../storage/track_repository.dart';
+import 'export_folder.dart';
 import 'incremental_track_export.dart';
 import 'track_export_service.dart';
 
@@ -27,6 +28,7 @@ final class TrackExportServiceV2
     required this.repository,
     required this.owner,
     this.directoryName = 'flutter_background_location',
+    this.includeInBackup = false,
     MethodChannel? methodChannel,
     ExportDirectoryProvider? exportDirectoryProvider,
     ExportDirectoryProvider? shareCacheDirectoryProvider,
@@ -35,8 +37,7 @@ final class TrackExportServiceV2
     this.staleShareFileAge = const Duration(hours: 24),
   })  : _methodChannel =
             methodChannel ?? const MethodChannel(_methodChannelName),
-        _exportDirectoryProvider =
-            exportDirectoryProvider ?? _defaultExportDirectory,
+        _exportDirectoryProvider = exportDirectoryProvider,
         _shareCacheDirectoryProvider =
             shareCacheDirectoryProvider ?? _defaultShareCacheDirectory,
         _isOwnerScopeCurrent = isOwnerScopeCurrent ?? _alwaysCurrent,
@@ -50,8 +51,11 @@ final class TrackExportServiceV2
   final TrackRepository repository;
   final TrackingOwner owner;
   final String directoryName;
+
+  /// Whether backups of an iPhone contain the exports.
+  final bool includeInBackup;
   final MethodChannel _methodChannel;
-  final ExportDirectoryProvider _exportDirectoryProvider;
+  final ExportDirectoryProvider? _exportDirectoryProvider;
   final ExportDirectoryProvider _shareCacheDirectoryProvider;
   final bool Function() _isOwnerScopeCurrent;
   final bool _useAndroidNativeDestination;
@@ -83,8 +87,7 @@ final class TrackExportServiceV2
             directoryName: directoryName,
           );
     } else {
-      final root = await _exportDirectoryProvider();
-      final directory = Directory(path_util.join(root.path, directoryName));
+      final directory = await _exportFolder();
       sinkFactory = () => FileSystemIncrementalExportSink(
             directory.path,
             userVisible: true,
@@ -129,10 +132,11 @@ final class TrackExportServiceV2
     }
     final inventory = await (repository as ManagedExportRepository)
         .getManagedExport(owner: owner, exportId: result.managedExportId);
+    final exported = await _current(result.destination);
     if (inventory == null ||
         inventory.trackId != result.trackId ||
         inventory.state != ManagedExportState.committed ||
-        !_sameDestination(inventory.destination, result.destination)) {
+        !_sameDestination(await _current(inventory.destination), exported!)) {
       throw const TrackingExportException(
         code: 'managed_export_not_found',
         message: 'The export is not present in the current owner inventory.',
@@ -154,7 +158,7 @@ final class TrackExportServiceV2
     );
 
     try {
-      final sourcePath = result.destination.localFilePath;
+      final sourcePath = exported.localFilePath;
       if (sourcePath != null) {
         await _copyLocalFile(File(sourcePath), destination);
       } else {
@@ -211,19 +215,18 @@ final class TrackExportServiceV2
       owner: owner,
       trackId: trackId,
     );
-    return records
-        .map(
-          (record) => ManagedTrackExport(
-            id: record.id,
-            trackId: record.trackId,
-            format: record.format,
-            state: record.state.name,
-            destination: record.destination,
-            createdAt: record.createdAt,
-            deletedAt: record.deletedAt,
-          ),
-        )
-        .toList(growable: false);
+    return List<ManagedTrackExport>.unmodifiable(<ManagedTrackExport>[
+      for (final record in records)
+        ManagedTrackExport(
+          id: record.id,
+          trackId: record.trackId,
+          format: record.format,
+          state: record.state.name,
+          destination: await _current(record.destination),
+          createdAt: record.createdAt,
+          deletedAt: record.deletedAt,
+        ),
+    ]);
   }
 
   @override
@@ -256,7 +259,7 @@ final class TrackExportServiceV2
       );
     }
 
-    final destination = record.destination!;
+    final destination = (await _current(record.destination))!;
     final bool removed;
     if (_useAndroidNativeDestination) {
       removed = await _methodChannel.invokeMethod<bool>(
@@ -277,9 +280,7 @@ final class TrackExportServiceV2
           message: 'This export destination cannot be deleted locally.',
         );
       }
-      final root = Directory(
-        path_util.join((await _exportDirectoryProvider()).path, directoryName),
-      );
+      final root = await _exportFolder();
       final normalizedRoot = path_util.normalize(path_util.absolute(root.path));
       final candidate = path_util.normalize(path_util.absolute(filePath));
       if (!path_util.isWithin(normalizedRoot, candidate)) {
@@ -301,6 +302,36 @@ final class TrackExportServiceV2
       status: removed ? 'deleted' : 'already_missing',
       artifactRemoved: removed,
     );
+  }
+
+  Future<Directory> _exportFolder() async {
+    final provider = _exportDirectoryProvider;
+    if (provider != null) {
+      return Directory(path_util.join((await provider()).path, directoryName));
+    }
+    return exportFolder(
+      directoryName,
+      channel: _methodChannel,
+      includeInBackup: includeInBackup,
+    );
+  }
+
+  /// [destination] where the file lies today ([currentExportPath]).
+  Future<TrackExportDestination?> _current(
+    TrackExportDestination? destination,
+  ) async {
+    final stored = destination?.localFilePath;
+    if (stored == null || _useAndroidNativeDestination) return destination;
+    final path = currentExportPath(stored, await _exportFolder());
+    return path == stored
+        ? destination
+        : TrackExportDestination(
+            displayName: destination!.displayName,
+            mimeType: destination.mimeType,
+            localFilePath: path,
+            displayPath: destination.displayPath,
+            userVisible: destination.userVisible,
+          );
   }
 
   ManagedExportRepository get _inventory {
@@ -372,9 +403,6 @@ final class TrackExportServiceV2
       first.mimeType == second.mimeType &&
       first.contentUri == second.contentUri &&
       first.localFilePath == second.localFilePath;
-
-  static Future<Directory> _defaultExportDirectory() async =>
-      await getDownloadsDirectory() ?? await getApplicationDocumentsDirectory();
 
   static Future<Directory> _defaultShareCacheDirectory() =>
       getTemporaryDirectory();

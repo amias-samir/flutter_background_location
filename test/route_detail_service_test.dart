@@ -62,8 +62,10 @@ void main() {
         reason: 'derived only once the route completes');
     expect(pending.stopCount, 0);
 
+    expect(pending.isPending, isFalse, reason: 'it is still being recorded');
+
     await completeTrip(run);
-    final derived = await controller.routeSummary(run.trackId);
+    final derived = await finalSummary(run.client, run.trackId);
     expect(derived.stopsSource, TrackStopSource.derived);
     expect(derived.stopCount, 1);
     expect(derived.stopped, greaterThan(const Duration(minutes: 5)));

@@ -71,13 +71,19 @@ enum UnknownMotionFallback {
   preserveCurrentProfile,
 }
 
-/// iOS behavior after operating-system process termination.
+/// What an iPhone does after iOS ended the app, for example to free memory.
 ///
-/// [interrupted] keeps normal continuous tracking and requires an explicit
-/// Resume after a terminated process is relaunched. [significantChange] opts
-/// into Core Location significant-change monitoring, which has reduced and
-/// OS-controlled sampling but can request relaunch. User force-quit remains a
-/// non-recoverable boundary until the app is opened again.
+/// With [significantChange] iOS starts the app again in the background once
+/// the phone has moved about 500 m, and the route goes on in a new segment.
+/// That takes the Always permission and Background App Refresh, and after a
+/// restart of the phone its first unlock. The blue location indicator stays on
+/// while the app is hidden, because iOS may otherwise suspend it. With
+/// [interrupted] the route waits for an explicit Resume the next time the app
+/// is opened.
+///
+/// Swiping the app away stops the recording. iOS usually starts nothing again
+/// until the user opens the app; some versions do after about 500 m. Only
+/// Pause or Complete ends a recording for certain.
 enum IosTerminationRecoveryMode { interrupted, significantChange }
 
 /// A predefined sampling and native location-accuracy profile.
@@ -88,8 +94,9 @@ enum IosTerminationRecoveryMode { interrupted, significantChange }
 /// override the native provider accuracy without changing the intervals or
 /// distance filters.
 ///
-/// A non-adaptive [TrackingConfig.captureIntent] requests a denser 3-second,
-/// 3-metre moving profile. Vehicle capture also uses a wider acceptance
+/// A non-adaptive [TrackingConfig.captureIntent] requests a denser moving
+/// profile: a fix every 3 seconds, with [low] and [medium] also 3 metres
+/// apart. Vehicle capture also uses a wider acceptance
 /// envelope (35 metres for [high], 25 metres for [precised]) so usable urban
 /// fixes are not discarded while the native provider still requests
 /// navigation-grade accuracy.
@@ -259,7 +266,7 @@ final class TrackingConfig {
     String? androidNotificationPauseLabel,
     String? androidNotificationStopLabel,
     IosTerminationRecoveryMode iosTerminationRecoveryMode =
-        IosTerminationRecoveryMode.interrupted,
+        IosTerminationRecoveryMode.significantChange,
   }) : this._resolve(
           accuracy: accuracy,
           locationAccuracy: locationAccuracy,
@@ -466,7 +473,13 @@ final class TrackingConfig {
   /// does not silently request fixes looser than its acceptance policy.
   final TrackingAccuracy stationaryLocationAccuracy;
 
-  /// Minimum displacement requested while the route is moving.
+  /// How far a moving route goes before [TrackingAccuracy.low] and
+  /// [TrackingAccuracy.medium] record the next fix.
+  ///
+  /// [TrackingAccuracy.high] and [TrackingAccuracy.precised] record one fix
+  /// per [movingInterval], whatever the distance: set a longer interval there
+  /// to get fewer points. For them this is only how far a turn must lie from
+  /// the last fix ([turnCaptureDegrees]).
   final int movingDistanceFilterMeters;
 
   /// Requested provider interval while the route is moving.
@@ -503,11 +516,10 @@ final class TrackingConfig {
   ///
   /// A fix moving at least 3 m/s with a reliable course that has turned this
   /// far since the last recorded fix is recorded at once. The High and
-  /// Precised presets use 45°; Medium and Low leave it off. On Android the
-  /// moving high-accuracy profile then requests 1-second fixes, batched up to
-  /// [movingInterval] where the device supports it, and records only the
-  /// regular and turning ones. iOS already records every fix that moved
-  /// [movingDistanceFilterMeters].
+  /// Precised presets use 45°; Medium and Low leave it off. The phone then
+  /// delivers a fix every second while moving, on Android batched up to
+  /// [movingInterval] where the device supports it, and only the regular and
+  /// turning ones are recorded.
   final double turnCaptureDegrees;
 
   /// Minimum stationary or confined-dwell duration required to record a stop.
@@ -601,7 +613,9 @@ final class TrackingConfig {
   /// it ends the day and leaves the Trip open, so "End day" may fit better.
   final String? androidNotificationStopLabel;
 
-  /// iOS recovery behavior after operating-system process termination.
+  /// What an iPhone does after iOS ended the app. A configuration this
+  /// package stored before 2.0.0 without a value keeps
+  /// [IosTerminationRecoveryMode.interrupted].
   final IosTerminationRecoveryMode iosTerminationRecoveryMode;
 
   /// Version of the moving/stationary state machine native code applies.
@@ -931,9 +945,7 @@ final class TrackingConfig {
           'notificationPauseLabel': label,
         if (androidNotificationStopLabel case final label?)
           'notificationStopLabel': label,
-        if (iosTerminationRecoveryMode !=
-            IosTerminationRecoveryMode.interrupted)
-          'iosTerminationRecoveryMode': iosTerminationRecoveryMode.name,
+        'iosTerminationRecoveryMode': iosTerminationRecoveryMode.name,
         'motionPolicyVersion': motionPolicyVersion,
         'samplingPolicyVersion': samplingPolicyVersion,
       };
@@ -1055,7 +1067,7 @@ final class TrackingConfig {
       androidNotificationStopLabel: map['notificationStopLabel'] as String?,
       iosTerminationRecoveryMode: IosTerminationRecoveryMode.values.firstWhere(
         (mode) => mode.name == map['iosTerminationRecoveryMode'],
-        orElse: () => IosTerminationRecoveryMode.interrupted,
+        orElse: () => IosTerminationRecoveryMode.significantChange,
       ),
       // Like every other key, a missing version resolves like the
       // constructor. Configurations the package persisted before the key

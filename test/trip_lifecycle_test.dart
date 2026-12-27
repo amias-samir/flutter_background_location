@@ -1,6 +1,11 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker_testing.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'test_support.dart';
 
@@ -13,12 +18,16 @@ final class _RecordingTripUploader implements TripCompletionUploader {
   final List<String> keys = <String>[];
   final List<int> revisions = <int>[];
 
+  /// What each call does instead of returning, one after the other.
+  final List<Future<void> Function()> faults = <Future<void> Function()>[];
+
   @override
   Future<void> uploadTripCompletion({
     required Trip trip,
     required int lifecycleRevision,
     required String idempotencyKey,
   }) async {
+    if (faults.isNotEmpty) await faults.removeAt(0)();
     keys.add(idempotencyKey);
     revisions.add(lifecycleRevision);
   }
@@ -171,6 +180,111 @@ void main() {
     );
   });
 
+  test(
+      'the next day of a Trip an older version began keeps its choices under '
+      'the current rules', () async {
+    final directory = await Directory.systemTemp.createTemp('fbl-next-day-');
+    addTearDown(() => directory.delete(recursive: true));
+    final path = '${directory.path}/route.sqlite';
+    final harness = RepositoryHarness(path: path);
+    await harness.initialize();
+    final controller = await TrackingClient.openWithTrips(
+      owner: _owner,
+      repository: harness.repository,
+      trackerAdapter: FakeTrackerAdapter(),
+      exportFileWriter: FakeExportFileWriter(),
+      clock: () => harness.now,
+    );
+    addTearDown(controller.dispose);
+
+    /// Ends the first day of a new Trip, stored without [unknown], as by a
+    /// version that did not have those options yet, and starts the next.
+    Future<(TrackingConfig, TrackingConfig)> nextDay(
+      TrackingConfig config, {
+      Set<String> unknown = const <String>{},
+    }) async {
+      final started = await controller.startTrip(
+        TripStartRequest(routeId: 'long_trip', config: config),
+      );
+      await controller.endCurrentDay();
+      final database = await databaseFactoryFfi.openDatabase(
+        path,
+        options: OpenDatabaseOptions(singleInstance: false),
+      );
+      await retryWhileLocked(
+        () => database.update(
+          'tracks',
+          <String, Object?>{
+            'configuration_json': jsonEncode(
+              config.toMap()..removeWhere((key, _) => unknown.contains(key)),
+            ),
+          },
+          where: 'id = ?',
+          whereArgs: <Object?>[started.leg.trackId],
+        ),
+      );
+      await database.close();
+      final next = await controller.continueTrip(started.trip.id);
+      expect(next.disposition, TripContinueDisposition.createdLeg);
+      Future<TrackingConfig> configOf(String trackId) async =>
+          (await harness.repository.getTrack(trackId))!.config;
+      final configs = (
+        await configOf(started.leg.trackId),
+        await configOf(next.leg.trackId),
+      );
+      await controller.completeTrip(started.trip.id);
+      return configs;
+    }
+
+    final (first, second) = await nextDay(
+      const TrackingConfig(
+        accuracy: TrackingAccuracy.precised,
+        captureIntent: RouteCaptureIntent.cycling,
+        movingInterval: Duration(seconds: 7),
+        androidNotificationTitle: 'My ride',
+      ),
+      unknown: const <String>{
+        'motionPolicyVersion',
+        'samplingPolicyVersion',
+        'turnCaptureDegrees',
+        'iosTerminationRecoveryMode',
+      },
+    );
+    expect(first.motionPolicyVersion, 1, reason: 'a past day never changes');
+    expect(first.samplingPolicyVersion, 1);
+    expect(first.turnCaptureDegrees, 0);
+    expect(second.accuracy, TrackingAccuracy.precised);
+    expect(second.captureIntent, RouteCaptureIntent.cycling);
+    expect(second.movingInterval, const Duration(seconds: 7));
+    expect(second.androidNotificationTitle, 'My ride');
+    expect(
+      second.motionPolicyVersion,
+      TrackingPolicyVersions.motionPolicy,
+    );
+    expect(
+      second.samplingPolicyVersion,
+      TrackingPolicyVersions.samplingPolicy,
+    );
+    expect(second.turnCaptureDegrees, 45);
+    expect(
+      second.iosTerminationRecoveryMode,
+      IosTerminationRecoveryMode.significantChange,
+    );
+
+    // What a host chose itself stays, also when it is the old default.
+    final (_, chosen) = await nextDay(
+      const TrackingConfig(
+        turnCaptureDegrees: 0,
+        iosTerminationRecoveryMode: IosTerminationRecoveryMode.interrupted,
+      ),
+    );
+    expect(chosen.turnCaptureDegrees, 0);
+    expect(
+      chosen.iosTerminationRecoveryMode,
+      IosTerminationRecoveryMode.interrupted,
+    );
+  });
+
   test('completing a Trip later leaves the end of its last day', () async {
     final harness = RepositoryHarness();
     await harness.initialize();
@@ -196,6 +310,55 @@ void main() {
     expect(leg.endedAt, dayEnd);
     expect(leg.dayLabel, 'Arrival');
     expect(completed.trip.endedAt!.isAfter(dayEnd), isTrue);
+  });
+
+  test('a Trip completion that fails or never returns is tried again',
+      () async {
+    final harness = RepositoryHarness();
+    await harness.initialize();
+    final controller = await TrackingClient.openWithTrips(
+      owner: _owner,
+      repository: harness.repository,
+      trackerAdapter: FakeTrackerAdapter(),
+      exportFileWriter: FakeExportFileWriter(),
+      clock: () => harness.now,
+    );
+    addTearDown(controller.dispose);
+    final tripId = (await controller.startTrip(
+      const TripStartRequest(routeId: 'one_day'),
+    ))
+        .trip
+        .id;
+    await controller.completeTrip(tripId);
+    final transport = _RecordingTripUploader()
+      ..faults.addAll(<Future<void> Function()>[
+        () => Completer<void>().future,
+        () => throw StateError('https://server.example refused user 42'),
+      ]);
+    final service = TripCompletionUploadService(
+      repository: harness.repository,
+      owner: _owner,
+      uploader: transport,
+      leaseDuration: const Duration(milliseconds: 50),
+      retryDelay: const Duration(minutes: 1),
+      clock: () => harness.now,
+    );
+    await service.enqueue(tripId);
+
+    // The type says what failed. The text may name a server or an account.
+    for (final error in <String>['TimeoutException', 'StateError']) {
+      await expectLater(service.tryDrain(), throwsA(anything));
+      final entry = (await harness.repository.listTripUploadEntriesForOwner(
+        _owner,
+      ))
+          .single;
+      expect(entry.state, TripUploadOutboxState.pending);
+      expect(entry.lastError, error);
+      expect(await service.tryDrain(), 0, reason: 'it waits for its turn');
+      harness.now = harness.now.add(const Duration(minutes: 1));
+    }
+    expect(await service.tryDrain(), 1);
+    expect(transport.keys, hasLength(1));
   });
 
   test('startup recovers a prepared Continue operation exactly once', () async {

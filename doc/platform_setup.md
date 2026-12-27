@@ -47,6 +47,13 @@ your build customizes manifest merging:
             android:enabled="true"
             android:exported="false" />
 
+        <!-- Looks after 15 minutes without a sign of life whether a route
+             should still be recording. -->
+        <receiver
+            android:name="com.samir.flutter_background_location.CaptureWatchdogReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
         <receiver
             android:name="com.samir.flutter_background_location.TrackingBootReceiver"
             android:enabled="true"
@@ -66,10 +73,10 @@ type. The package intentionally keeps the native
 
 After a reboot or an app update, `TrackingBootReceiver` restarts a route that
 was recording only if location access, and on Android 10 and later
-**Allow all the time**, is still granted. Without it, Android would refuse the
-restart (Android 14 and later) or deliver no fixes, so the route is left
-`interrupted` instead. The user can resume it the next time they open the app;
-see [Recommended UI state](integration_guide.md#recommended-ui-state).
+**Allow all the time**, is still granted. On Android 14 and later, Location
+must also be switched on. Otherwise Android would refuse the restart or
+deliver no fixes, so the route is left `interrupted` instead and a
+notification asks the user to continue it.
 
 ### Required runtime state
 
@@ -87,6 +94,45 @@ denied, route capture can continue, but activity classification becomes unknown,
 the battery-saving stationary transition remains conservative, and steps are
 not counted.
 
+The battery setting **Restricted** of the app also stops Start, with the
+readiness issue `background_restricted`: Android would end the recording soon
+after the app leaves the screen.
+
+### When Android takes the location away or ends the app
+
+| What happens | What the package does |
+|---|---|
+| Location is switched off, precise location is turned off, or the permission is withdrawn | The route stays active and waits. The notification says why and opens the right settings. Recording goes on by itself |
+| Battery Saver stops the location while the screen is off (Android 9 to 11) | The notification names Battery Saver. The route records while the screen is on |
+| Android ends the app for memory, or the app crashes | The service starts again by itself. A check after 15 minutes catches the cases where Android did not start it |
+| The app is updated while a route records | The route goes on by itself within seconds, in a new segment |
+| Android refuses to start it again, which Android 12 and later can do | The route is `interrupted` and a notification says when it stopped. A tap opens the app |
+| The user presses **Stop** in Android's list of running apps | Nothing starts again until the user opens the app |
+| **Force stop**, or a phone maker's own blocking such as Autostart on Xiaomi phones | Nothing runs, not even a notification, until the user opens the app |
+
+Android starts the service again after a second, or later when memory is short
+or it ended the app several times. If a push message, a job or an alarm of
+your own app starts the app's process in the meantime, Android 12 and 13
+cancel that restart, unless the app is exempt from battery optimization. The
+15-minute check then finds it, and the notification asks the user to continue.
+
+These notices have their own notification channel. To translate or change
+their texts, declare strings with the same names in your app:
+
+```xml
+<string name="flutter_background_location_alert_channel_name">Recording stopped</string>
+<string name="flutter_background_location_alert_channel_description">Tells you when a route stops recording by itself.</string>
+<string name="flutter_background_location_stopped_title">Recording stopped</string>
+<string name="flutter_background_location_stopped_text">Recording stopped at %1$s. Tap to continue.</string>
+<string name="flutter_background_location_unsaved_title">Open the app to save your route</string>
+<string name="flutter_background_location_unsaved_text">Many points of your route are not saved yet. Recording stops when there is no room for more. Tap to save them.</string>
+<string name="flutter_background_location_waiting_title">Not recording</string>
+<string name="flutter_background_location_waiting_location_off">Location is off. Tap to turn it on. Recording then continues by itself.</string>
+<string name="flutter_background_location_waiting_permission">The app may not use your location. Tap to allow it. Recording then continues by itself.</string>
+<string name="flutter_background_location_waiting_precise">Precise location is off for this app. Tap to turn it on. Recording then continues by itself.</string>
+<string name="flutter_background_location_battery_saver">Battery Saver stops recording while the screen is off.</string>
+```
+
 ### Permission sequence by Android version
 
 `prepareToRecord()` walks these steps from one tap and
@@ -97,7 +143,8 @@ underneath:
 1. Start the flow only after the user taps a visible Start/Enable Tracking
    control. The plugin requests `ACCESS_COARSE_LOCATION` and
    `ACCESS_FINE_LOCATION` together. On Android 12 and later the user must select
-   **Precise**, not Approximate.
+   **Precise**, not Approximate. After Approximate, the next step asks for
+   the precise location on its own.
 2. On Android 9 and earlier, the older permission model grants background
    capability with the foreground location grant.
 3. On Android 10, the plugin makes the separate background permission request;
@@ -198,7 +245,10 @@ This is what happens underneath:
    access, or disables Precise Location, `readiness.needsSettings` is true:
    open Settings with `openSetupSettings()`. The session checks again when the
    app becomes active.
-6. Start or resume from `session.allowedActions`.
+6. iOS asks once whether the app may send notifications. The package uses them
+   only to say that a recording has stopped or may have stopped; a refusal
+   changes nothing else.
+7. Start or resume from `session.allowedActions`.
 
 Do not loop permission requests or present an Always prompt without your own
 educational UI. Users can change authorization or Precise Location at any time,
@@ -241,33 +291,69 @@ motion evidence. The wake lock does not improve satellite visibility; users may
 still need to disable aggressive OEM battery restrictions for long precise
 routes.
 
-User force-quit is different from minimizing. iOS stops standard continuous
-location updates when the user swipes the app away, and an application cannot
-override that decision. After a later launch, the plugin reports the route as
-interrupted and requires an explicit resume; it never silently marks that route
-complete. See Apple's [`startUpdatingLocation()`
-documentation](https://developer.apple.com/documentation/corelocation/cllocationmanager/startupdatinglocation())
-and [`CLBackgroundActivitySession`](https://developer.apple.com/documentation/corelocation/clbackgroundactivitysession-3mzv3).
+### When iOS takes the location away or ends the app
 
-For applications that accept reduced, OS-controlled sampling in exchange for
-best-effort process relaunch, opt into the distinct significant-change mode:
+A route that was started in the app keeps recording when the user later picks
+**Keep Only While Using** in Apple's own reminder. Nothing else changes for
+it; the next route needs **Always** again.
+
+While Location Services or Precise Location are off, or the app may not use
+the location at all, the route stays active and waits. It goes on by itself
+once the access is back, also when iOS had to start the app for that.
+
+iOS can end an app in the background without telling it. A new route then goes
+on by itself: iOS starts the app again after about 500 m of movement. Your app
+needs no code for this. The route keeps its identity, and the stretch in
+between is marked as missing and never measured. While such a route records,
+the blue location indicator stays visible, because iOS 16.4 and later may
+otherwise suspend the app. After 12 hours without a fix the route is left
+`interrupted` and a notice asks whether to continue.
+
+iOS starts the app again only when:
+
+- the user allowed the location **Always**;
+- Background App Refresh is on. Low Power Mode switches it off, and
+  `checkReadiness()` then holds the hint `background_refresh_off`, which never
+  blocks Start;
+- the phone was unlocked at least once since it was switched on.
+
+To let a route end with the app instead, and resume it by hand, pass:
 
 ```dart
 const config = TrackingConfig(
-  iosTerminationRecoveryMode:
-      IosTerminationRecoveryMode.significantChange,
+  iosTerminationRecoveryMode: IosTerminationRecoveryMode.interrupted,
 );
 ```
 
-This mode is not equivalent to continuous GPS. On a relaunch it preserves the
-same track identity, reports `recoveredFromTermination`, and labels the
-possible missing interval instead of inventing points. The default
-`IosTerminationRecoveryMode.interrupted` keeps continuous tracking semantics
-and requires manual Resume after termination. User force-quit remains
-non-recoverable in both modes until the user opens the app. A host that creates
-its Flutter engine lazily can call
-`FlutterBackgroundLocationPlugin.prepareTerminationRecovery()` from its iOS
-Core Location launch path before attaching UI; recovered capture also restarts
-motion fusion so activity evidence does not remain stale after relaunch.
-Physical qualification is still required for every supported device/OS bucket
-before making a recovery claim.
+**Swiping the app away is different.** Recording stops, and iOS usually starts
+nothing again until the user opens the app; some versions do after about 500 m,
+and the route then goes on. No app can change either, so ask users to end a
+recording with Pause or Complete, not by swiping. Nothing starts while Location
+Services are off for the whole phone. The package can only tell the user:
+
+- A running recording keeps a notice scheduled and pushes it back while it
+  runs: 15 minutes ahead while moving, 60 minutes at a stop. When nothing runs
+  any more, iOS shows it.
+- When the package still runs and knows the cause, it says so at once.
+
+The notices need the user's permission for notifications. To translate them,
+add the English text as a key to your app's `Localizable.strings`:
+
+```
+"Recording may have stopped" = "…";
+"Open the app to check your route." = "…";
+"Recording is waiting" = "…";
+"Location Services are off. Turn them on to continue your route." = "…";
+"Precise Location is off. Turn it on in Settings to continue your route." = "…";
+"The app may not use your location. Allow it in Settings to continue your route." = "…";
+"Recording stopped" = "…";
+"The app was closed. Open it to continue your route." = "…";
+"There is no storage space left. Free some space, then open the app to continue." = "…";
+"Your route could not be saved. Open the app to continue." = "…";
+"Continue recording?" = "…";
+"Your route has had no location for a long time. Open the app to continue or finish it." = "…";
+```
+
+See Apple's [`startUpdatingLocation()`
+documentation](https://developer.apple.com/documentation/corelocation/cllocationmanager/startupdatinglocation())
+and [`CLBackgroundActivitySession`](https://developer.apple.com/documentation/corelocation/clbackgroundactivitysession-3mzv3).

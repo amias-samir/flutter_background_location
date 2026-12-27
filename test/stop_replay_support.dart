@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -153,12 +154,35 @@ Future<List<TrackPoint>> emitAndWait(
   return points;
 }
 
+/// [trackId]'s summary once its numbers are final: read again whenever the
+/// history changes, as an app does.
+Future<RouteSummary> finalSummary(
+  TrackingController controller,
+  String trackId,
+) async {
+  final found = Completer<RouteSummary>();
+  Future<void> read() async {
+    final summary =
+        await (controller as TrackingSummaryController).routeSummary(trackId);
+    if (!summary.isPending && !found.isCompleted) found.complete(summary);
+  }
+
+  final changes = controller.trackHistoryEvents.listen((_) => read());
+  try {
+    await read();
+    return await found.future.timeout(const Duration(seconds: 30));
+  } finally {
+    await changes.cancel();
+  }
+}
+
 final class StopReplay {
   StopReplay(
     this.harness,
     this.adapter,
     this.client,
     this.trackId, {
+    required this.writer,
     this.databasePath,
   });
 
@@ -166,6 +190,9 @@ final class StopReplay {
   final FakeTrackerAdapter adapter;
   final TrackingController client;
   final String trackId;
+
+  /// Holds the files the client exported.
+  final FakeExportFileWriter writer;
 
   /// The route database file, when the route is pinned to a quality policy.
   final String? databasePath;
@@ -196,11 +223,12 @@ final class StopReplay {
     )..now = t0;
     await harness.initialize();
     final adapter = FakeTrackerAdapter();
+    final writer = FakeExportFileWriter();
     final client = await TrackingClient.openWithTrips(
       owner: syntheticOwner,
       repository: harness.repository,
       trackerAdapter: adapter,
-      exportFileWriter: FakeExportFileWriter(),
+      exportFileWriter: writer,
       clock: () => t0.add(const Duration(hours: 6)),
     );
     final started = await client.startTrip(
@@ -253,6 +281,7 @@ final class StopReplay {
       adapter,
       client,
       started.leg.trackId,
+      writer: writer,
       databasePath: path,
     );
   }

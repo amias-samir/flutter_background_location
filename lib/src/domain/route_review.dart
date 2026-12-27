@@ -28,7 +28,12 @@ final class RouteReview {
   ///
   /// Version 2: indoor stays without satellite fixes, stays the phone was
   /// silent through, and stops of routes recorded under motion policy 1.
-  static const int version = 2;
+  ///
+  /// Version 3: poor fixes away from a stop no longer split the route, GPS
+  /// errors that agree no longer split a stop, routes recorded without the
+  /// activity permission keep slow walks and find their stops, and a stop
+  /// ends with the first fix that can't be at its place.
+  static const int version = 3;
 
   /// Derived-geometry algorithm of a review's run.
   static const algorithm = DerivedGeometryAlgorithm.routeQualityReview;

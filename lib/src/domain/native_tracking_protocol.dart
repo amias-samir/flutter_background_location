@@ -134,4 +134,29 @@ abstract final class NativeTrackingCapabilities {
   /// Native code can keep the route database out of the phone's backup
   /// (`prepareRouteDatabase`, `applyRouteDatabaseBackup`).
   static const routeBackupControl = 'route_backup_control';
+
+  /// `prepareRouteDatabase` can say whether the route database is where the
+  /// host's backup choice wants it, and why not (`detailed`).
+  static const routeDatabaseStatus = 'route_database_status';
+
+  /// Native code waits while the phone cannot record (`captureBlocker` in
+  /// status), and continues by itself.
+  static const captureBlocker = 'capture_blocker';
+
+  /// Native code counts the fixes it journals per route and capture
+  /// generation (`getJournaledFixCounts`), so Dart can tell whether every one
+  /// arrived.
+  static const journaledFixCounts = 'journaled_fix_counts';
+
+  /// iPhone: a staged request can ask for the notification permission alone.
+  static const notificationPermissionRequest =
+      'notification_permission_request';
+
+  /// iPhone: native code can create the folder for exports and keep it out of
+  /// the phone's backup (`prepareExportFolder`).
+  static const exportFolder = 'export_folder';
+
+  /// `getDeviceReport` describes the device and why the system last ended the
+  /// app.
+  static const deviceReport = 'device_report';
 }

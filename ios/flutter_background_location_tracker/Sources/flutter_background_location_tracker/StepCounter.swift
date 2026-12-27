@@ -107,11 +107,19 @@ struct StepCountRecord: Equatable {
   let captureGenerationId: String
   let stepCount: Int
   let coverage: StepCoverage
+  /// The route the generation belongs to, once it has ended.
+  var trackId: String?
 
-  init(captureGenerationId: String, stepCount: Int, coverage: StepCoverage) {
+  init(
+    captureGenerationId: String,
+    stepCount: Int,
+    coverage: StepCoverage,
+    trackId: String? = nil
+  ) {
     self.captureGenerationId = captureGenerationId
     self.stepCount = stepCount
     self.coverage = coverage
+    self.trackId = trackId
   }
 
   init?(propertyList: [String: Any]?) {
@@ -123,23 +131,30 @@ struct StepCountRecord: Equatable {
     else {
       return nil
     }
-    self.init(captureGenerationId: generationId, stepCount: steps, coverage: coverage)
+    self.init(
+      captureGenerationId: generationId,
+      stepCount: steps,
+      coverage: coverage,
+      trackId: propertyList["trackId"] as? String
+    )
   }
 
   var map: [String: Any] {
-    [
-      "captureGenerationId": captureGenerationId,
-      "stepCount": stepCount,
-      "stepCoverage": coverage.map,
-    ]
+    values(coverage: coverage.map)
   }
 
   var propertyList: [String: Any] {
-    [
+    values(coverage: coverage.propertyList)
+  }
+
+  private func values(coverage: [String: Any]) -> [String: Any] {
+    var values: [String: Any] = [
       "captureGenerationId": captureGenerationId,
       "stepCount": stepCount,
-      "stepCoverage": coverage.propertyList,
+      "stepCoverage": coverage,
     ]
+    values["trackId"] = trackId
+    return values
   }
 
   /// The final record of a generation that ended without a flush, from the
@@ -304,8 +319,7 @@ final class StepCounter {
   static var isAvailable: Bool { CMPedometer.isStepCountingAvailable() }
 
   static var isAuthorized: Bool {
-    CMPedometer.authorizationStatus() == .authorized
-      && Bundle.main.object(forInfoDictionaryKey: "NSMotionUsageDescription") != nil
+    MotionAccess.isAllowed(mayAsk: false, status: CMPedometer.authorizationStatus())
   }
 
   init(

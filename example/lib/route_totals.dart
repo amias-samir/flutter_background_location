@@ -17,6 +17,7 @@ class RouteTotals {
     this.cleanedDistanceMeters,
     this.stepCount,
     this.stepCountStoppedAt,
+    this.isPending = false,
   });
 
   RouteTotals.ofRoute(RouteSummary summary)
@@ -33,6 +34,7 @@ class RouteTotals {
         stepCountStoppedAt: summary.stepCountStoppedAt,
         qualityEventCount: summary.qualityEventCount,
         visibleGapCount: summary.visibleGapCount,
+        isPending: summary.isPending,
       );
 
   RouteTotals.ofTrip(TripSummary summary)
@@ -49,6 +51,7 @@ class RouteTotals {
         stepCountStoppedAt: summary.stepCountStoppedAt,
         qualityEventCount: summary.qualityEventCount,
         visibleGapCount: summary.visibleGapCount,
+        isPending: summary.isPending,
       );
 
   /// Measured distance, as recorded.
@@ -77,6 +80,9 @@ class RouteTotals {
   final DateTime? stepCountStoppedAt;
   final int qualityEventCount;
   final int visibleGapCount;
+
+  /// Whether these numbers of an older version are still worked out again.
+  final bool isPending;
 
   /// [stepCount] as shown ([stepsLabel]); null when steps were not counted.
   String? get stepsText => switch (stepCount) {

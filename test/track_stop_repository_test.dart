@@ -137,6 +137,58 @@ void main() {
       expect(await repository.findOpenTrackStop(trackId), isNull);
     });
 
+    test('a restart reads back enough of the route and its last stop',
+        () async {
+      final repository = harness.repository;
+      late TrackPoint point;
+      for (var second = 0; second < 500; second += 5) {
+        point = await repository.appendPoint(
+          request(trackId, second, accepted: true, north: second * 1.2),
+        );
+      }
+      Future<DecisionTail> tail([Duration lookBack = Duration.zero]) async =>
+          (await repository.decisionTail(
+            trackId,
+            segmentId: point.segmentId,
+            lookBack: lookBack,
+          ))!;
+
+      expect((await tail()).points, hasLength(30));
+      expect(
+        (await tail(const Duration(seconds: 10))).points,
+        hasLength(30),
+        reason: 'never less than that',
+      );
+      final far = await tail(const Duration(minutes: 6));
+      expect(
+        far.points.first.capturedAt,
+        t0.add(const Duration(seconds: 495 - 360)),
+      );
+      expect(far.points.last.id, point.id);
+      expect(far.lastClosedStop, isNull);
+      expect(
+        (await tail(const Duration(hours: 1))).points,
+        hasLength(100),
+        reason: 'a segment shorter than that is read as a whole',
+      );
+
+      await repository.appendPointWithStop(
+        request(trackId, 900, accepted: false, north: 594),
+        null,
+        open(point.id),
+      );
+      expect((await tail()).lastClosedStop, isNull, reason: 'it is open');
+      final departure = await repository.appendPointWithStop(
+        request(trackId, 905, accepted: true, north: 654),
+        null,
+        const TrackStopClose(departure: true),
+      );
+      expect(
+        (await tail()).lastClosedStop?.departurePointId,
+        departure.point.id,
+      );
+    });
+
     test('a replayed fix applies its stop change once', () async {
       final repository = harness.repository;
       await repository.appendPoint(request(trackId, 0, accepted: true));

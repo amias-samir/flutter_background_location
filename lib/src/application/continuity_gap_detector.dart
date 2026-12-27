@@ -18,7 +18,11 @@ abstract final class ContinuityGapDetector {
   /// that carries neither. [clockMovedBack] tells that the device's clock was
   /// set back since the last fix, so times on either side can't be compared.
   /// [impossibleJump] tells that nothing travels from the last accepted fix to
-  /// this one in the time between them.
+  /// this one in the time between them. [captureBlockedBy] tells why the phone
+  /// had withheld location, when a rejected fix since the last accepted one
+  /// brought it ([LocationSample.captureBlockedBy]); [sample]'s own is always
+  /// read. [heldAtPlace] is the newest fix since [previousAccepted] that was at
+  /// the place of a stay (`DecisionStep.heldAtPlace`).
   static TrackingContinuityDecision? detect({
     required TrackingConfig config,
     required String trackId,
@@ -34,6 +38,8 @@ abstract final class ContinuityGapDetector {
     bool? stayExplainsGap,
     bool clockMovedBack = false,
     bool impossibleJump = false,
+    String? captureBlockedBy,
+    TrackPoint? heldAtPlace,
   }) {
     if (previousAccepted == null) return null;
     // Rejected callbacks are already retained as point-quality evidence. A
@@ -50,16 +56,17 @@ abstract final class ContinuityGapDetector {
         ? null
         : sample.nativeReceivedAt!.difference(previousRaw!.nativeReceivedAt!);
     // Continuity policy 4 or later, for a gap no stay explains: whether the
-    // capture restarted since the last route point. The first fixes after a
-    // restart are often too poor to keep, and compared with one of those the
-    // restart is invisible: the route then ran straight across it. The fixes
-    // of a stay show the phone stayed at the place, restart or not.
+    // capture restarted since the last fix that tells where the route was: its
+    // last point, or a fix at the stay that followed it, which shows the phone
+    // stayed there, restart or not. The first fixes after a restart are often
+    // too poor to keep, and compared with one of those the restart is
+    // invisible: the route then ran straight across it.
     final fourOrLater = TrackingPolicyVersions.resolveContinuityPolicy(
           continuityPolicyVersion,
         ) >=
         4;
     final captureReference = fourOrLater && stayExplainsGap == false
-        ? previousAccepted
+        ? heldAtPlace ?? previousAccepted
         : previousRaw;
     final generationChanged = captureReference?.captureGenerationId != null &&
         sample.captureGenerationId != null &&
@@ -68,6 +75,16 @@ abstract final class ContinuityGapDetector {
         captureReference?.monotonicDomainId != null &&
             sample.monotonicDomainId != null &&
             captureReference!.monotonicDomainId != sample.monotonicDomainId;
+    // The phone withheld location since the last route point. Switched off or
+    // not permitted, that ended the capture. Battery Saver leaves it running,
+    // and single fixes still arrive: there only a silence is a gap, and a stay
+    // whose fixes were held on both sides of it explains it.
+    final lostLocation =
+        (captureBlockedBy ?? sample.captureBlockedBy) != null &&
+            (generationChanged ||
+                monotonicDomainChanged ||
+                stayExplainsGap != true &&
+                    acceptedGap >= TrackingContinuityGap.visibleProviderGap);
     final alreadyAcrossLifecycleBoundary =
         previousAccepted.segmentId != currentSegmentId;
     final hasInterveningRejectedFixes = previousRaw != null &&
@@ -90,6 +107,7 @@ abstract final class ContinuityGapDetector {
         !monotonicDomainChanged &&
         !alreadyAcrossLifecycleBoundary &&
         !hasInterveningRejectedFixes &&
+        !lostLocation &&
         !clockMovedBack &&
         !impossibleJump) {
       return null;
@@ -122,7 +140,8 @@ abstract final class ContinuityGapDetector {
         samplingProfile: sampling,
         serviceHealthy: lifecycle == TrackerLifecycle.tracking ||
             lifecycle == TrackerLifecycle.starting,
-        permissionAndServiceAvailable: lifecycle != TrackerLifecycle.failed,
+        permissionAndServiceAvailable:
+            lifecycle != TrackerLifecycle.failed && !lostLocation,
         hasInterveningRejectedFixes: hasInterveningRejectedFixes,
         providerBatchingObserved: batchingObserved,
         providerAvailable:

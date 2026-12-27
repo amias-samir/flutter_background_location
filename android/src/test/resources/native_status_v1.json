@@ -1,0 +1,311 @@
+{
+  "description": "What Android reports for every native situation. Kotlin replays it against NativeStatus.of, Dart against TrackerStatus and the session rules. Byte-identical copy: android/src/test/resources/.",
+  "cases": [
+    {
+      "name": "recording",
+      "input": {
+        "captureAlive": true,
+        "waitingForAccess": false,
+        "serviceAlive": true,
+        "trackingEnabled": true,
+        "isPaused": false,
+        "hasTrackId": true,
+        "state": "tracking",
+        "startFresh": false
+      },
+      "expected": {
+        "actualState": "live",
+        "lifecycle": "tracking",
+        "isTracking": true
+      }
+    },
+    {
+      "name": "recording at a stop",
+      "input": {
+        "captureAlive": true,
+        "waitingForAccess": false,
+        "serviceAlive": true,
+        "trackingEnabled": true,
+        "isPaused": false,
+        "hasTrackId": true,
+        "state": "stationary",
+        "startFresh": false
+      },
+      "expected": {
+        "actualState": "live",
+        "lifecycle": "tracking",
+        "isTracking": true
+      }
+    },
+    {
+      "name": "waiting for location access",
+      "input": {
+        "captureAlive": false,
+        "waitingForAccess": true,
+        "serviceAlive": true,
+        "trackingEnabled": true,
+        "isPaused": false,
+        "hasTrackId": true,
+        "state": "tracking",
+        "startFresh": false
+      },
+      "expected": {
+        "actualState": "waiting",
+        "lifecycle": "tracking",
+        "isTracking": true
+      }
+    },
+    {
+      "name": "service prepares the first capture",
+      "input": {
+        "captureAlive": false,
+        "waitingForAccess": false,
+        "serviceAlive": true,
+        "trackingEnabled": true,
+        "isPaused": false,
+        "hasTrackId": true,
+        "state": "starting",
+        "startFresh": true
+      },
+      "expected": {
+        "actualState": "starting",
+        "lifecycle": "starting",
+        "isTracking": true
+      }
+    },
+    {
+      "name": "service prepares capture after the start grace",
+      "input": {
+        "captureAlive": false,
+        "waitingForAccess": false,
+        "serviceAlive": true,
+        "trackingEnabled": true,
+        "isPaused": false,
+        "hasTrackId": true,
+        "state": "starting",
+        "startFresh": false
+      },
+      "expected": {
+        "actualState": "starting",
+        "lifecycle": "starting",
+        "isTracking": false
+      }
+    },
+    {
+      "name": "start requested, service not created yet",
+      "input": {
+        "captureAlive": false,
+        "waitingForAccess": false,
+        "serviceAlive": false,
+        "trackingEnabled": true,
+        "isPaused": false,
+        "hasTrackId": true,
+        "state": "starting",
+        "startFresh": true
+      },
+      "expected": {
+        "actualState": "starting",
+        "lifecycle": "starting",
+        "isTracking": true
+      }
+    },
+    {
+      "name": "start requested long ago, service never came",
+      "input": {
+        "captureAlive": false,
+        "waitingForAccess": false,
+        "serviceAlive": false,
+        "trackingEnabled": true,
+        "isPaused": false,
+        "hasTrackId": true,
+        "state": "starting",
+        "startFresh": false
+      },
+      "expected": {
+        "actualState": "interrupted",
+        "lifecycle": "interrupted",
+        "isTracking": false
+      }
+    },
+    {
+      "name": "interrupted while the service still closes",
+      "input": {
+        "captureAlive": false,
+        "waitingForAccess": false,
+        "serviceAlive": true,
+        "trackingEnabled": true,
+        "isPaused": false,
+        "hasTrackId": true,
+        "state": "interrupted",
+        "startFresh": false
+      },
+      "expected": {
+        "actualState": "interrupted",
+        "lifecycle": "interrupted",
+        "isTracking": false
+      }
+    },
+    {
+      "name": "interrupted, service gone",
+      "input": {
+        "captureAlive": false,
+        "waitingForAccess": false,
+        "serviceAlive": false,
+        "trackingEnabled": true,
+        "isPaused": false,
+        "hasTrackId": true,
+        "state": "interrupted",
+        "startFresh": false
+      },
+      "expected": {
+        "actualState": "interrupted",
+        "lifecycle": "interrupted",
+        "isTracking": false
+      }
+    },
+    {
+      "name": "process died while recording",
+      "input": {
+        "captureAlive": false,
+        "waitingForAccess": false,
+        "serviceAlive": false,
+        "trackingEnabled": true,
+        "isPaused": false,
+        "hasTrackId": true,
+        "state": "tracking",
+        "startFresh": false
+      },
+      "expected": {
+        "actualState": "interrupted",
+        "lifecycle": "interrupted",
+        "isTracking": false
+      }
+    },
+    {
+      "name": "process died while waiting for access",
+      "input": {
+        "captureAlive": false,
+        "waitingForAccess": true,
+        "serviceAlive": false,
+        "trackingEnabled": true,
+        "isPaused": false,
+        "hasTrackId": true,
+        "state": "tracking",
+        "startFresh": false
+      },
+      "expected": {
+        "actualState": "interrupted",
+        "lifecycle": "interrupted",
+        "isTracking": false
+      }
+    },
+    {
+      "name": "paused",
+      "input": {
+        "captureAlive": false,
+        "waitingForAccess": false,
+        "serviceAlive": false,
+        "trackingEnabled": false,
+        "isPaused": true,
+        "hasTrackId": true,
+        "state": "paused",
+        "startFresh": false
+      },
+      "expected": {
+        "actualState": "paused",
+        "lifecycle": "paused",
+        "isTracking": false
+      }
+    },
+    {
+      "name": "paused while the service still closes",
+      "input": {
+        "captureAlive": false,
+        "waitingForAccess": false,
+        "serviceAlive": true,
+        "trackingEnabled": false,
+        "isPaused": true,
+        "hasTrackId": true,
+        "state": "paused",
+        "startFresh": false
+      },
+      "expected": {
+        "actualState": "paused",
+        "lifecycle": "paused",
+        "isTracking": false
+      }
+    },
+    {
+      "name": "failed",
+      "input": {
+        "captureAlive": false,
+        "waitingForAccess": false,
+        "serviceAlive": false,
+        "trackingEnabled": false,
+        "isPaused": false,
+        "hasTrackId": true,
+        "state": "failed",
+        "startFresh": false
+      },
+      "expected": {
+        "actualState": "failed",
+        "lifecycle": "failed",
+        "isTracking": false
+      }
+    },
+    {
+      "name": "failed while the service still closes",
+      "input": {
+        "captureAlive": false,
+        "waitingForAccess": false,
+        "serviceAlive": true,
+        "trackingEnabled": false,
+        "isPaused": false,
+        "hasTrackId": true,
+        "state": "failed",
+        "startFresh": false
+      },
+      "expected": {
+        "actualState": "failed",
+        "lifecycle": "failed",
+        "isTracking": false
+      }
+    },
+    {
+      "name": "stopped",
+      "input": {
+        "captureAlive": false,
+        "waitingForAccess": false,
+        "serviceAlive": false,
+        "trackingEnabled": false,
+        "isPaused": false,
+        "hasTrackId": false,
+        "state": "idle",
+        "startFresh": false
+      },
+      "expected": {
+        "actualState": "stopped",
+        "lifecycle": "idle",
+        "isTracking": false
+      }
+    },
+    {
+      "name": "stopped while the service still closes",
+      "input": {
+        "captureAlive": false,
+        "waitingForAccess": false,
+        "serviceAlive": true,
+        "trackingEnabled": false,
+        "isPaused": false,
+        "hasTrackId": false,
+        "state": "idle",
+        "startFresh": false
+      },
+      "expected": {
+        "actualState": "stopped",
+        "lifecycle": "idle",
+        "isTracking": false
+      }
+    }
+  ]
+}

@@ -25,23 +25,27 @@ class RouteDatabaseLocationTest {
         protected = File(noBackup, "routes.sqlite")
     }
 
-    /** What SQLite does: the log is folded in and removed. */
-    private val settle: (File) -> Unit = { file ->
+    /** What SQLite does: the log is folded in, removed and turned off. */
+    private val settle: (File) -> String = { file ->
         settled += 1
         File("${file.absolutePath}-wal").delete()
+        "delete"
     }
 
     private fun resolve(
         include: Boolean = false,
         damaged: Boolean = false,
         nowMs: Long = System.currentTimeMillis(),
-        settle: (File) -> Unit = this.settle,
+        settle: (File) -> String = this.settle,
     ) = RouteDatabaseLocation.resolve(usual, noBackup, include, settle, { damaged }, nowMs)
+
+    private fun at(file: File, reason: String? = null) =
+        RouteDatabaseLocation.Placement(file, reason)
 
     @Test
     fun `a new database starts out of the backup`() {
-        assertEquals(protected, resolve())
-        assertEquals(usual, resolve(include = true))
+        assertEquals(at(protected), resolve())
+        assertEquals(at(usual), resolve(include = true))
         assertEquals(0, settled)
     }
 
@@ -51,11 +55,11 @@ class RouteDatabaseLocationTest {
         File("${usual.absolutePath}-wal").writeText("newest routes")
         File("${usual.absolutePath}-shm").writeText("index")
 
-        assertEquals(protected, resolve())
+        assertEquals(at(protected), resolve())
         assertEquals("routes", protected.readText())
         assertEquals(emptyList<String>(), usual.parentFile!!.list()!!.toList())
 
-        assertEquals(protected, resolve())
+        assertEquals(at(protected), resolve())
         assertEquals(1, settled)
     }
 
@@ -63,7 +67,7 @@ class RouteDatabaseLocationTest {
     fun `a host that opts in gets its database back in the backup`() {
         noBackup.mkdirs()
         protected.writeText("routes")
-        assertEquals(usual, resolve(include = true))
+        assertEquals(at(usual), resolve(include = true))
         assertEquals("routes", usual.readText())
         assertFalse(protected.exists())
     }
@@ -71,7 +75,10 @@ class RouteDatabaseLocationTest {
     @Test
     fun `a database that cannot be settled stays where it is`() {
         usual.writeText("routes")
-        assertEquals(usual, resolve { throw IllegalStateException("damaged") })
+        assertEquals(
+            at(usual, "log_not_settled"),
+            resolve { throw IllegalStateException("damaged") },
+        )
         assertEquals("routes", usual.readText())
         assertFalse(protected.exists())
     }
@@ -82,7 +89,7 @@ class RouteDatabaseLocationTest {
         usual.setLastModified(1_000L)
         File("${usual.absolutePath}-wal").writeText("log")
 
-        assertEquals(protected, resolve(damaged = true))
+        assertEquals(at(protected), resolve(damaged = true))
         assertFalse(usual.exists())
         assertFalse(protected.exists())
         assertTrue(noBackup.isDirectory)
@@ -91,7 +98,7 @@ class RouteDatabaseLocationTest {
         assertEquals("log", File("${copy.absolutePath}-wal").readText())
 
         // Its age counts from now, although nobody recorded for months.
-        assertEquals(protected, resolve())
+        assertEquals(at(protected), resolve())
         assertTrue(copy.exists())
         resolve(nowMs = System.currentTimeMillis() + JournalRecovery.KEEP_MS + 60_000L)
         assertFalse(copy.exists())
@@ -99,24 +106,51 @@ class RouteDatabaseLocationTest {
 
     @Test
     fun `a database somebody else has open stays where it is`() {
+        val openElsewhere = at(usual, "open_elsewhere")
         usual.writeText("routes")
+        // Only the last connection can turn the log off, whatever the
+        // checkpoint before it said.
+        assertEquals(openElsewhere, resolve { "wal" })
+        assertEquals(openElsewhere, resolve { "locked" })
+
+        // Opened again right after its log was settled.
         File("${usual.absolutePath}-wal").writeText("")
-        assertEquals(usual, resolve { })
+        assertEquals(openElsewhere, resolve { "delete" })
 
         File("${usual.absolutePath}-wal").delete()
         File("${usual.absolutePath}-journal").writeText("half a transaction")
-        assertEquals(usual, resolve { })
+        assertEquals(openElsewhere, resolve { "delete" })
+        assertEquals("half a transaction", File("${usual.absolutePath}-journal").readText())
         assertTrue(usual.exists())
         assertFalse(protected.exists())
     }
 
     @Test
-    fun `a database that cannot be moved stays where it is`() {
+    fun `a finished journal file does not keep the database in the backup`() {
+        usual.writeText("routes")
+        // PERSIST mode ends a transaction by zeroing the journal's header.
+        File("${usual.absolutePath}-journal").writeBytes(ByteArray(8_720))
+        assertEquals(at(protected), resolve { "delete" })
+        assertEquals("routes", protected.readText())
+        assertEquals(emptyList<String>(), usual.parentFile!!.list()!!.toList())
+    }
+
+    @Test
+    fun `a database that cannot be moved stays where it is and says so`() {
         usual.writeText("routes")
         // A file where the folder should be.
         noBackup.writeText("")
-        assertEquals(usual, resolve())
+        assertEquals(at(usual, "rename_failed"), resolve())
         assertEquals("routes", usual.readText())
+    }
+
+    @Test
+    fun `the log of a database that is gone is not applied to the moved one`() {
+        usual.writeText("routes")
+        noBackup.mkdirs()
+        File("${protected.absolutePath}-wal").writeText("log of another database")
+        assertEquals(at(protected), resolve())
+        assertFalse(File("${protected.absolutePath}-wal").exists())
     }
 
     @Test
@@ -125,7 +159,7 @@ class RouteDatabaseLocationTest {
         usual.writeText("routes of the older version")
         noBackup.mkdirs()
         protected.writeText("routes")
-        assertEquals(protected, resolve())
+        assertEquals(at(protected), resolve())
         assertEquals("routes of the older version", usual.readText())
         assertEquals("routes", protected.readText())
     }

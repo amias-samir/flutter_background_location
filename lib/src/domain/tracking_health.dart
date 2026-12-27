@@ -128,9 +128,28 @@ final class TrackingSupportReport {
     required Iterable<String> capabilities,
     required this.health,
     required this.batteryOptimization,
-  }) : capabilities = UnmodifiableListView<String>(
+    this.packageVersion,
+    Map<String, Object?> device = const <String, Object?>{},
+  })  : capabilities = UnmodifiableListView<String>(
           List<String>.of(capabilities)..sort(),
+        ),
+        device = UnmodifiableMapView<String, Object?>(
+          <String, Object?>{
+            for (final key in _deviceKeys)
+              if (device[key] case final value?) key: value,
+          },
         );
+
+  /// What a report says about the phone. Anything else is left out.
+  static const _deviceKeys = <String>[
+    'platform',
+    'osVersion',
+    'apiLevel',
+    'manufacturer',
+    'model',
+    'lastExitReason',
+    'lastExitAt',
+  ];
 
   final DateTime createdAt;
   final int protocolVersion;
@@ -138,8 +157,18 @@ final class TrackingSupportReport {
   final TrackingHealthSnapshot health;
   final BatteryOptimizationState batteryOptimization;
 
+  /// Version of this package.
+  final String? packageVersion;
+
+  /// The phone and why its system last ended the app: `platform`,
+  /// `osVersion`, `apiLevel`, `manufacturer`, `model`, `lastExitReason` and
+  /// `lastExitAt` (milliseconds since the epoch), as far as they are known.
+  final UnmodifiableMapView<String, Object?> device;
+
   Map<String, Object?> toRedactedMap() => <String, Object?>{
         'createdAt': createdAt.toIso8601String(),
+        'packageVersion': packageVersion,
+        'device': device,
         'protocolVersion': protocolVersion,
         'capabilities': capabilities,
         'health': health.toRedactedMap(),

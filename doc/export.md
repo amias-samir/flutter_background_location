@@ -84,8 +84,25 @@ print('${result.pointCount} points in ${result.segmentCount} segments');
 The default destination is:
 
 - Android: `Download/flutter_background_location`;
-- iOS: the app's `Documents/flutter_background_location` directory, or the
-  platform-provided downloads directory when available.
+- iOS: `Documents/flutter_background_location` inside the app.
+
+On iOS, people find the files in the Files app only when your `Info.plist` has
+both of these keys. They show everything in the app's Documents folder, so
+keep private files of your own out of it:
+
+```xml
+<key>UIFileSharingEnabled</key>
+<true/>
+<key>LSSupportsOpeningDocumentsInPlace</key>
+<true/>
+```
+
+iPhone backups leave the exports out unless
+[`includeRoutesInBackup`](configuration.md#phone-backups) is set. An app update
+can change the path of the app's folder, so don't store the path of an export.
+`TrackingManagedExportController.listManagedExports(trackId)` returns the
+current path of the files `exportTrackV2` wrote. Of a file from `exportTrack` or
+`exportTrip`, store the name: the folder is the one above.
 
 Android 10 and later use MediaStore and do not need broad storage permission.
 For Android 9 and earlier, public Downloads access follows legacy Android
@@ -233,9 +250,12 @@ await privacy.deleteRecordedTrack(
   still be continued or completed.
 - **Delete** and **Erase** work on a finished route. One day of a longer Trip
   is refused with `track_is_trip_leg`; use `deleteTrip(tripId)` instead.
-- Exports the package wrote are listed by
+- Managed exports are the files `exportTrackV2` wrote. They are listed by
   `(tracking as TrackingManagedExportController).listManagedExports(trackId)`
   and removed one by one with `deleteManagedExport(exportId)`.
+- The package keeps no list of files from `exportTrack` and `exportTrip`, and
+  Delete and Erase leave them. Keep the `TrackExportResult` and call
+  `deleteExport(result)`; delete a Trip's file yourself.
 
 If you built the client yourself with the `TrackingClient()` constructor,
 create `TrackExportServiceV2` and `TrackingPrivacyService` with the same

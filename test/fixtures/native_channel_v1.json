@@ -154,6 +154,7 @@
           "firstFixTimeoutMs": 45000,
           "notificationTitle": "Location tracking active",
           "notificationText": "Recording your route",
+          "iosTerminationRecoveryMode": "significantChange",
           "motionPolicyVersion": 2,
           "samplingPolicyVersion": 2
         }
@@ -207,6 +208,7 @@
           "firstFixTimeoutMs": 45000,
           "notificationTitle": "Location tracking active",
           "notificationText": "Recording your route",
+          "iosTerminationRecoveryMode": "significantChange",
           "motionPolicyVersion": 2,
           "samplingPolicyVersion": 2
         }
@@ -261,6 +263,7 @@
           "firstFixTimeoutMs": 45000,
           "notificationTitle": "Location tracking active",
           "notificationText": "Recording your route",
+          "iosTerminationRecoveryMode": "significantChange",
           "motionPolicyVersion": 2,
           "samplingPolicyVersion": 2
         }

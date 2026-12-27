@@ -3,6 +3,7 @@ package com.samir.flutter_background_location
 import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteDatabaseCorruptException
+import android.database.sqlite.SQLiteDatabaseLockedException
 import java.io.File
 
 /**
@@ -18,52 +19,107 @@ import java.io.File
  * handler delete it.
  */
 internal object RouteDatabaseLocation {
+    /** Somebody else has the database open, so its files may still change. */
+    const val OPEN_ELSEWHERE = "open_elsewhere"
+
+    /** Its log could not be folded into it. */
+    const val LOG_NOT_SETTLED = "log_not_settled"
+
+    /** The file system refused to move it. */
+    const val RENAME_FAILED = "rename_failed"
+
+    /** The [file] to open, and the [reason] when it is not where it should be. */
+    data class Placement(val file: File, val reason: String? = null) {
+        fun toMap(): Map<String, Any?> = linkedMapOf(
+            "path" to file.absolutePath,
+            "backupProtected" to (reason == null),
+            "reason" to reason,
+        )
+    }
+
     // One process can hold several Flutter engines, each opening the database.
     private val lock = Any()
 
     /**
-     * Returns the file to open for the database whose usual place is [usual].
-     * [settle] must fold the write-ahead log into the file it is given, leave
-     * it closed, and throw when it cannot. [isDamaged] is whether SQLite can
-     * no longer read a file.
+     * Finds the database whose usual place is [usual], and moves it when the
+     * backup choice wants it elsewhere. [settle] must fold the log into the
+     * file it is given, leave it closed, and return its journal mode: only the
+     * last connection can turn the log off. [isDamaged] is whether SQLite can
+     * no longer read a file. Both read the file, so not on the main thread.
+     *
+     * Never throws: the caller would open the usual place then, and hide the
+     * routes that are in the other one.
      */
     fun resolve(
         usual: File,
         noBackupFolder: File,
         includeInBackup: Boolean,
-        settle: (File) -> Unit = ::foldLogIntoDatabase,
+        settle: (File) -> String = ::settleLog,
         isDamaged: (File) -> Boolean = ::isUnreadable,
         nowMs: Long = System.currentTimeMillis(),
-    ): File = synchronized(lock) {
+    ): Placement = synchronized(lock) {
         val protected = File(noBackupFolder, usual.name)
         val wanted = if (includeInBackup) usual else protected
         val other = if (includeInBackup) protected else usual
-        wanted.parentFile?.mkdirs()
-        for (file in listOf(wanted, other)) JournalRecovery.deleteExpired(file, nowMs)
-        val current = if (!wanted.exists() && other.exists()) other else wanted
-        if (current.exists() && isDamaged(current)) {
-            // Beside the new database, so the copy follows the backup choice.
-            JournalRecovery.setAside(current, replacement = wanted)
-        }
-        if (current == wanted || !current.exists()) return wanted
+        fun current() = if (!wanted.exists() && other.exists()) other else wanted
         try {
-            settle(other)
-            // SQLite deletes the log when the last connection closes. One that
-            // is left belongs to a database somebody else still has open.
-            if (sidecar(other, "-wal").exists()) return other
-            if (sidecar(other, "-journal").length() > 0L) return other
-            if (!other.renameTo(wanted)) return other
-            for (suffix in listOf("-shm", "-journal")) sidecar(other, suffix).delete()
-            wanted
+            wanted.parentFile?.mkdirs()
+            for (file in listOf(wanted, other)) JournalRecovery.deleteExpired(file, nowMs)
+            val current = current()
+            if (current.exists() && isDamaged(current)) {
+                // Beside the new database, so the copy follows the backup choice.
+                JournalRecovery.setAside(current, replacement = wanted)
+            }
+            val obstacle = if (current == other && other.exists()) move(other, wanted, settle) else null
+            Placement(if (obstacle == null) wanted else other, obstacle)
         } catch (_: Exception) {
-            if (other.exists()) other else wanted
+            Placement(current(), LOG_NOT_SETTLED)
         }
+    }
+
+    /**
+     * Moves one closed file. None of its files is deleted before the rename,
+     * so ending anywhere leaves the whole database in one of the two places.
+     * Returns why it could not be moved, or null.
+     */
+    private fun move(from: File, to: File, settle: (File) -> String): String? {
+        val journalMode = try {
+            settle(from)
+        } catch (_: Exception) {
+            return LOG_NOT_SETTLED
+        }
+        if (!journalMode.equals(SETTLED_JOURNAL_MODE, ignoreCase = true) ||
+            sidecar(from, "-wal").exists() ||
+            isLiveJournal(sidecar(from, "-journal"))
+        ) {
+            return OPEN_ELSEWHERE
+        }
+        // Left by a database that is gone; SQLite would apply it to this one.
+        for (suffix in sidecars) sidecar(to, suffix).delete()
+        if (!from.renameTo(to)) return RENAME_FAILED
+        for (suffix in sidecars) sidecar(from, suffix).delete()
+        return null
+    }
+
+    /**
+     * Whether a rollback journal belongs to a transaction that is not over.
+     * Some journal modes end one by zeroing the header and keep the file.
+     */
+    private fun isLiveJournal(journal: File): Boolean = try {
+        journal.length() > 0L && journal.inputStream().use { it.read() } > 0
+    } catch (_: Exception) {
+        true
     }
 
     private fun sidecar(database: File, suffix: String): File =
         File("${database.absolutePath}$suffix")
 
-    private fun foldLogIntoDatabase(database: File) {
+    private val sidecars = listOf("-wal", "-shm", "-journal")
+
+    /** The mode without a log, in which a finished transaction leaves no file. */
+    private const val SETTLED_JOURNAL_MODE = "delete"
+
+    private fun settleLog(database: File): String = try {
         SQLiteDatabase.openDatabase(
             database.absolutePath,
             null,
@@ -72,7 +128,12 @@ internal object RouteDatabaseLocation {
             keepDamagedFile,
         ).use { source ->
             source.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+            source.rawQuery("PRAGMA journal_mode=DELETE", null).use {
+                if (it.moveToFirst()) it.getString(0).orEmpty() else ""
+            }
         }
+    } catch (_: SQLiteDatabaseLockedException) {
+        "locked"
     }
 
     private fun isUnreadable(database: File): Boolean = try {

@@ -75,13 +75,13 @@ void main() {
 
     expect(
       detail(RouteCaptureIntent.adaptive, TrackingAccuracy.high),
-      'Moving: a fix every 5 s or 5 m and at each turn. Still: slows to '
+      'Moving: a fix every 5 s and at each turn. Still: slows to '
       'every 20 s or 20 m. Records stops; keeps fixes within 20 m (35 m '
       'while riding).',
     );
     expect(
       detail(RouteCaptureIntent.walking, TrackingAccuracy.high),
-      'Always a fix every 3 s or 3 m and at each turn, never slowing when '
+      'Always a fix every 3 s and at each turn, never slowing when '
       'still. Keeps fixes within 20 m; no stop records. Walking and cycling '
       'capture alike.',
     );
@@ -92,7 +92,7 @@ void main() {
     );
     expect(
       detail(RouteCaptureIntent.vehicle, TrackingAccuracy.high),
-      'Always a fix every 3 s or 3 m and at each turn, never slowing when '
+      'Always a fix every 3 s and at each turn, never slowing when '
       'still. Keeps fixes within 35 m, wider for urban streets; no stop '
       'records.',
     );
@@ -103,7 +103,10 @@ void main() {
     );
     expect(
       detail(RouteCaptureIntent.adaptive, TrackingAccuracy.low),
-      isNot(contains('while riding')),
+      allOf(
+        startsWith('Moving: a fix every 20 s, 20 m apart. Still:'),
+        isNot(contains('while riding')),
+      ),
     );
   });
 

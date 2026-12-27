@@ -120,25 +120,34 @@ abstract interface class TrackStopRepository {
 abstract interface class DecisionTailRepository {
   /// The newest points of [segmentId] of [trackId] in sequence order, from
   /// the [contextAcceptedPoints]th last accepted point (or the segment's
-  /// first point) on, at most [maximumPoints] of them; null for an unknown
+  /// first point) on, and at least those of the [lookBack] before the last
+  /// accepted one; at most [maximumPoints] of them. Null for an unknown
   /// segment.
   Future<DecisionTail?> decisionTail(
     String trackId, {
     required String segmentId,
     int contextAcceptedPoints = 30,
+    Duration lookBack = Duration.zero,
     int maximumPoints = 5000,
   });
 }
 
 /// Points returned by [DecisionTailRepository.decisionTail].
 final class DecisionTail {
-  const DecisionTail({required this.segmentStartedAt, required this.points});
+  const DecisionTail({
+    required this.segmentStartedAt,
+    required this.points,
+    this.lastClosedStop,
+  });
 
   /// When the segment began recording.
   final DateTime segmentStartedAt;
 
   /// Points in sequence order.
   final List<TrackPoint> points;
+
+  /// The segment's newest stop that has ended.
+  final TrackStop? lastClosedStop;
 }
 
 /// Optional capability: route details kept in the database as a route
@@ -458,7 +467,9 @@ abstract interface class ConfigurationEpochRepository {
   });
 }
 
-/// Durable primitives for a pause-fenced runtime configuration switch.
+/// Durable steps of a change of a recording route's settings, so that one cut
+/// off halfway is finished or taken back at the next opening. The route goes
+/// on recording meanwhile.
 abstract interface class MutableConfigurationEpochRepository {
   Future<TrackingConfigurationUpdateOperation> beginConfigurationUpdate({
     required TrackingOwner owner,
@@ -475,6 +486,8 @@ abstract interface class MutableConfigurationEpochRepository {
     required String operationId,
   });
 
+  /// Forgets the change, at whatever stage it is; the route keeps the
+  /// settings it had.
   Future<void> cancelConfigurationUpdate(String operationId);
 
   Future<List<TrackingConfigurationUpdateOperation>>

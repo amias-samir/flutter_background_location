@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:sqflite/sqflite.dart';
 
 import '../domain/fix_quality.dart';
+import '../domain/route_review.dart';
 import '../domain/route_summary.dart';
 import '../domain/step_coverage.dart';
 import '../domain/track.dart';
@@ -17,8 +18,10 @@ import '../domain/tracking_continuity.dart';
 /// change behind it.
 abstract final class RouteSummaryStore {
   /// Bumped when a summary's definition changes; rows written under an older
-  /// definition are recomputed when the database opens.
-  static const summaryVersion = 2;
+  /// definition are recomputed when the database opens. Version 3 counts
+  /// recording time by the evidence for it ([_recordingMs]) and takes out
+  /// steps of another route.
+  static const summaryVersion = 3;
 
   /// A Doppler speed counts for the maximum when measured to within this.
   static const maximumSpeedAccuracyMetersPerSecond = 2.0;
@@ -182,8 +185,7 @@ abstract final class RouteSummaryStore {
   }) async {
     final current = summary ?? await _summaryRow(database, trackId);
     if (current == null) return;
-    final recording =
-        await _recordingMs(database, trackId, openEnd: capturedAt);
+    final recording = await _recordingMs(database, trackId, summary: current);
     final stopped = (current['stopped_ms'] as num?)?.toInt() ?? 0;
     final fastest = (current['max_speed_mps'] as num?)?.toDouble();
     final measured = accepted &&
@@ -212,7 +214,8 @@ abstract final class RouteSummaryStore {
     );
   }
 
-  /// After [trackId]'s stop rows changed.
+  /// After a fix changed [trackId]'s stop rows; [onPointStored] follows in
+  /// the same transaction and brings the recording time up to date.
   static Future<void> onStopsChanged(
     DatabaseExecutor database,
     String trackId, {
@@ -406,6 +409,74 @@ abstract final class RouteSummaryStore {
     return (before, coverage?.state.name ?? before);
   }
 
+  /// Whether the steps of capture generation [generation] were counted for
+  /// another route than [trackId]. A generation records one route, but the
+  /// phone keeps its newest final count while the next one records.
+  static Future<bool> countedElsewhere(
+    DatabaseExecutor database,
+    String trackId,
+    String generation,
+  ) async {
+    final rows = await database.query(
+      'track_step_generations',
+      columns: <String>['track_id'],
+      where: 'capture_generation_id = ? AND review_run_id IS NULL',
+      whereArgs: <Object?>[generation],
+    );
+    return rows.isNotEmpty && rows.every((row) => row['track_id'] != trackId);
+  }
+
+  /// Takes the steps of an earlier route out of [trackId]: older builds added
+  /// that route's final count to the one that came next.
+  static Future<void> _dropForeignSteps(
+    DatabaseExecutor database,
+    String trackId,
+  ) async {
+    final shared = await database.rawQuery(
+      '''
+      SELECT own.id, own.segment_id, own.step_count, own.capture_generation_id
+      FROM track_step_generations AS own
+      WHERE own.track_id = ? AND own.review_run_id IS NULL
+        AND own.capture_generation_id != '' AND own.segment_id IS NOT NULL
+        AND EXISTS (
+          SELECT 1 FROM track_step_generations AS earlier
+          WHERE earlier.capture_generation_id = own.capture_generation_id
+            AND earlier.track_id != own.track_id
+            AND earlier.review_run_id IS NULL
+            AND earlier.rowid < own.rowid
+        )
+      ''',
+      <Object?>[trackId],
+    );
+    for (final row in shared) {
+      final fixes = await database.query(
+        'track_points',
+        columns: <String>['id'],
+        where: 'track_id = ? AND capture_generation_id = ?',
+        whereArgs: <Object?>[trackId, row['capture_generation_id']],
+        limit: 1,
+      );
+      if (fixes.isNotEmpty) continue;
+      await database.delete(
+        'track_step_generations',
+        where: 'id = ?',
+        whereArgs: <Object?>[row['id']],
+      );
+      await database.rawUpdate(
+        '''
+        UPDATE track_segments
+        SET step_count = CASE WHEN EXISTS (
+          SELECT 1 FROM track_step_generations AS counted
+          WHERE counted.segment_id = track_segments.id
+            AND counted.review_run_id IS NULL
+        ) THEN MAX(0, COALESCE(step_count, 0) - ?) END
+        WHERE id = ?
+        ''',
+        <Object?>[row['step_count'] ?? 0, row['segment_id']],
+      );
+    }
+  }
+
   /// Where a generation's count stops being complete after [coverage]
   /// arrives: the last rise of a stalled counter or the last count of a
   /// generation that ended unflushed, kept at its earliest; a rise while
@@ -514,16 +585,14 @@ abstract final class RouteSummaryStore {
     final hasRuns = tables.contains('track_quality_runs');
     final hasGaps = tables.contains('track_continuity_gaps');
     final hasSegments = tables.contains('track_segments');
+    final hasStepRows = tables.contains('track_step_generations');
     if (hasRuns) await _fillRunDecisions(database, trackId);
     if (hasGaps) await _fillGapDecisions(database, trackId);
+    if (hasStepRows) await _dropForeignSteps(database, trackId);
     final (stopCount, stopped) = tables.contains('track_stops')
         ? await _stops(database, trackId)
         : (0, 0);
-    final lastPointAt =
-        DateTime.tryParse('${tracks.single['last_point_at']}')?.toUtc();
-    final recording = hasSegments
-        ? await _recordingMs(database, trackId, openEnd: lastPointAt)
-        : 0;
+    final recording = hasSegments ? await _recordingMs(database, trackId) : 0;
     final pointColumns = tables.contains('track_points')
         ? await _columnNames(database, 'track_points')
         : const <String>{};
@@ -603,7 +672,7 @@ abstract final class RouteSummaryStore {
       'stop_evidence_run_count': (runs['stop_evidence'] as num?)?.toInt() ?? 0,
       'visible_gap_count': (visibleGaps as num?)?.toInt() ?? 0,
       'step_count': hasSegments ? await _steps(database, trackId) : null,
-      if (tables.contains('track_step_generations'))
+      if (hasStepRows)
         'step_count_stopped_at': await _stepsStoppedAt(database, trackId),
       'updated_at': _timestamp(now),
     };
@@ -675,11 +744,13 @@ abstract final class RouteSummaryStore {
 
   /// Totals of [tripId]'s legs, computed from the stored leg rows without
   /// writing: the value [refreshTrip] stores. Reads use it, so reading a
-  /// Trip never takes the database write lock.
+  /// Trip never takes the database write lock; they give [settled], the legs
+  /// that no longer count as pending, to learn whether any other one does.
   static Future<TripSummary?> computeTrip(
     DatabaseExecutor database,
     String tripId, {
     required DateTime now,
+    Set<String>? settled,
   }) async {
     final trips = await database.query(
       'trips',
@@ -705,6 +776,7 @@ abstract final class RouteSummaryStore {
       orderBy: 'leg_number ASC',
     );
     final legs = <Map<String, Object?>>[];
+    var pending = false;
     for (final leg in legIds) {
       final trackId = leg['track_id']! as String;
       final tracks = await database.query(
@@ -714,11 +786,19 @@ abstract final class RouteSummaryStore {
         limit: 1,
       );
       if (tracks.isEmpty) continue;
+      final track = tracks.single;
+      final row = await _summaryRow(database, trackId);
+      if (row != null &&
+          settled != null &&
+          !pending &&
+          !settled.contains(trackId)) {
+        pending = await _isPending(database, row, track);
+      }
       legs.add(<String, Object?>{
-        ...?await _summaryRow(database, trackId),
-        'segment_count': tracks.single['segment_count'],
-        'accepted_point_count': tracks.single['accepted_point_count'],
-        'total_distance_m': tracks.single['total_distance_m'],
+        if (row != null) ..._orEstimate(row, track),
+        'segment_count': track['segment_count'],
+        'accepted_point_count': track['accepted_point_count'],
+        'total_distance_m': track['total_distance_m'],
       });
     }
     int sum(String key) => legs.fold(
@@ -797,6 +877,7 @@ abstract final class RouteSummaryStore {
       correctedDistanceMeters: anyReviewed ? corrected : null,
       stepCountStoppedAt: stepsStoppedAt,
       updatedAt: now,
+      isPending: pending,
     );
     return summary;
   }
@@ -817,22 +898,16 @@ abstract final class RouteSummaryStore {
     return rows.isEmpty ? null : rows.single['trip_id'] as String?;
   }
 
-  /// [trackId]'s stored summary with its route's stored totals, or null
-  /// while it has none or only a placeholder.
+  /// [trackId]'s stored summary with its route's stored totals, or null when
+  /// it has none. Never calculates or writes: what an older version stored is
+  /// returned as it is, marked [RouteSummary.isPending] unless [settled].
   static Future<RouteSummary?> readTrack(
     DatabaseExecutor database,
-    String trackId,
-  ) async {
-    final summaries = await database.query(
-      'track_summaries',
-      where: 'track_id = ?',
-      whereArgs: <Object?>[trackId],
-      limit: 1,
-    );
-    if (summaries.isEmpty ||
-        summaries.single['summary_version'] == _placeholderVersion) {
-      return null;
-    }
+    String trackId, {
+    bool settled = false,
+  }) async {
+    final stored = await _summaryRow(database, trackId);
+    if (stored == null) return null;
     final tracks = await database.query(
       'tracks',
       where: 'id = ?',
@@ -841,7 +916,7 @@ abstract final class RouteSummaryStore {
     );
     if (tracks.isEmpty) return null;
     final track = tracks.single;
-    final row = summaries.single;
+    final row = _orEstimate(stored, track);
     DateTime? time(Object? value) =>
         value == null ? null : DateTime.parse(value as String).toUtc();
     int count(String key) => (row[key] as num?)?.toInt() ?? 0;
@@ -873,7 +948,56 @@ abstract final class RouteSummaryStore {
       stopEvidenceRunCount: count('stop_evidence_run_count'),
       stopsSource: row['stops_source'] as String? ?? TrackStopSource.pending,
       updatedAt: DateTime.parse(row['updated_at']! as String).toUtc(),
+      isPending: !settled && await _isPending(database, stored, track),
     );
+  }
+
+  /// Whether the totals of [track] may still change although it has ended:
+  /// [row], its summary, was written under an older definition, or the route
+  /// waits for its stops or its review.
+  static Future<bool> _isPending(
+    DatabaseExecutor database,
+    Map<String, Object?> row,
+    Map<String, Object?> track,
+  ) async {
+    if (track['status'] != TrackStatus.completed.name &&
+        track['status'] != TrackStatus.failed.name) {
+      return false;
+    }
+    if (((row['summary_version'] as num?) ?? 0) < summaryVersion ||
+        row['stops_source'] == TrackStopSource.pending) {
+      return true;
+    }
+    if (((row['review_version'] as num?) ?? 0) >= RouteReview.version) {
+      return false;
+    }
+    final epochs = await database.rawQuery(
+      'SELECT MAX(quality_policy_version) AS newest '
+      'FROM tracking_configuration_epochs WHERE track_id = ?',
+      <Object?>[track['id']],
+    );
+    final newest = epochs.single['newest'] as num?;
+    return newest != null && newest < RouteReview.qualityPolicyVersion;
+  }
+
+  /// [row], or what the [track] row alone says while [row] is a placeholder
+  /// nothing was calculated for yet.
+  static Map<String, Object?> _orEstimate(
+    Map<String, Object?> row,
+    Map<String, Object?> track,
+  ) {
+    if (row['summary_version'] != _placeholderVersion) return row;
+    final started = _microseconds(track['started_at']);
+    final ended = _microseconds(track['ended_at'] ?? track['last_point_at']);
+    final elapsed = started == null || ended == null
+        ? 0
+        : math.max(0, (ended - started) ~/ 1000);
+    return <String, Object?>{
+      ...row,
+      'recording_ms': elapsed,
+      'moving_ms': elapsed,
+      'last_fix_at': track['last_point_at'],
+    };
   }
 
   /// Whether [runRows], the rejected points of a quality run, are all stop
@@ -963,31 +1087,108 @@ abstract final class RouteSummaryStore {
     return rows.isEmpty ? null : rows.single;
   }
 
-  /// Time inside [trackId]'s segments; the open segment ends at [openEnd].
+  /// How long [trackId] recorded: each segment from its start to its newest
+  /// fix, and its stops.
+  ///
+  /// When a segment was closed says little about that. The end of a
+  /// recording is often noticed hours later, and a route waits for location
+  /// as long as it is off. A stop counts in full, also while the phone
+  /// recorded nothing because it did not move.
   static Future<int> _recordingMs(
     DatabaseExecutor database,
     String trackId, {
-    required DateTime? openEnd,
+    Map<String, Object?>? summary,
   }) async {
-    final segments = await database.query(
-      'track_segments',
-      where: 'track_id = ?',
-      whereArgs: <Object?>[trackId],
+    final segmentColumns = await _columnNames(database, 'track_segments');
+    final pointColumns = await _columnNames(database, 'track_points');
+    // An early schema may lack them; its segments end when they were closed.
+    final hasFixes = pointColumns.containsAll(
+      const <String>{'segment_id', 'sequence', 'captured_at'},
     );
-    var total = 0;
-    for (final segment in segments) {
-      final started = segment['started_at'];
-      if (started == null) continue;
-      final start = DateTime.parse(started as String).toUtc();
-      final ended = segment['ended_at'] == null
-          ? openEnd
-          : DateTime.parse(segment['ended_at']! as String).toUtc();
-      if (ended == null) continue;
-      final duration = ended.difference(start).inMilliseconds;
-      if (duration > 0) total += duration;
+    String fixAt(String column) => hasFixes && segmentColumns.contains(column)
+        ? '(SELECT captured_at FROM track_points WHERE id = segment.$column)'
+        : 'NULL';
+    final newestAt = hasFixes
+        ? '(SELECT captured_at FROM track_points '
+            'WHERE segment_id = segment.id ORDER BY sequence DESC LIMIT 1)'
+        : 'segment.ended_at';
+    final hasStops = (await _columnNames(database, 'track_stops')).isNotEmpty;
+    final (stopWhere, stopArgs) = hasStops
+        ? await rowsOf(database, 'track_stops', trackId, summary: summary)
+        : ('', const <Object?>[]);
+    final rows = await database.rawQuery(
+      '''
+      SELECT 0 AS is_stop, started_at, ended_at,
+        ${fixAt('start_point_id')} AS first_accepted_at,
+        ${fixAt('end_point_id')} AS last_accepted_at,
+        $newestAt AS newest_at
+      FROM track_segments AS segment WHERE track_id = ?
+      ${hasStops ? '''
+      UNION ALL
+      SELECT 1, started_at, COALESCE(ended_at, last_seen_at), NULL, NULL, NULL
+      FROM track_stops WHERE $stopWhere
+      ''' : ''}
+      ''',
+      <Object?>[trackId, ...stopArgs],
+    );
+    final segments = <(int, int)>[];
+    final stops = <(int, int)>[];
+    for (final row in rows) {
+      var start = _microseconds(row['started_at']);
+      final closed = _microseconds(row['ended_at']);
+      if (start == null) continue;
+      if (row['is_stop'] == 1) {
+        if (closed != null && closed > start) stops.add((start, closed));
+        continue;
+      }
+      // A route the phone went on with by itself was opened later than its
+      // first fix.
+      final firstAccepted = _microseconds(row['first_accepted_at']);
+      if (firstAccepted != null) start = math.min(start, firstAccepted);
+      var end = _microseconds(row['newest_at']);
+      if (end != null && closed != null) end = math.min(end, closed);
+      // A clock that was set back dates later fixes, and the end, earlier.
+      final lastAccepted = _microseconds(row['last_accepted_at']);
+      if (lastAccepted != null && (end == null || lastAccepted > end)) {
+        end = lastAccepted;
+      }
+      if (end != null && end > start) segments.add((start, end));
     }
-    return total;
+    var total = 0;
+    for (final (start, end) in segments) {
+      total += end - start;
+    }
+    if (stops.isNotEmpty) {
+      final covered = _merged(segments);
+      for (final (start, end) in stops) {
+        total += end - start;
+        for (final (from, until) in covered) {
+          final int sharedFrom = math.max(start, from);
+          final int sharedUntil = math.min(end, until);
+          total -= math.max(0, sharedUntil - sharedFrom);
+        }
+      }
+    }
+    return total ~/ Duration.microsecondsPerMillisecond;
   }
+
+  /// [spans] in order, with overlapping ones joined.
+  static List<(int, int)> _merged(List<(int, int)> spans) {
+    final sorted = spans.toList()..sort((a, b) => a.$1.compareTo(b.$1));
+    final merged = <(int, int)>[];
+    for (final (start, end) in sorted) {
+      if (merged.isNotEmpty && start <= merged.last.$2) {
+        merged.last = (merged.last.$1, math.max(merged.last.$2, end));
+      } else {
+        merged.add((start, end));
+      }
+    }
+    return merged;
+  }
+
+  static int? _microseconds(Object? timestamp) => timestamp is String
+      ? DateTime.tryParse(timestamp)?.microsecondsSinceEpoch
+      : null;
 
   static Future<(int, int)> _stops(
     DatabaseExecutor database,
@@ -1034,18 +1235,26 @@ abstract final class RouteSummaryStore {
     return row['stopped_at'] as String?;
   }
 
+  /// The steps of [trackId]'s segments; null when nothing counted them.
   static Future<int?> _steps(DatabaseExecutor database, String trackId) async {
+    // A drive counts no step, which is not the same as not counting.
+    final hasStepRows =
+        (await _columnNames(database, 'track_step_generations')).isNotEmpty;
     final row = (await database.rawQuery(
       '''
-      SELECT SUM(step_count) AS steps, COUNT(step_count) AS counted
+      SELECT SUM(step_count) AS steps, COUNT(step_count)
+        ${hasStepRows ? '''
+        + (SELECT COUNT(step_count) FROM track_step_generations
+           WHERE track_id = ? AND review_run_id IS NULL)''' : ''}
+        AS counted
       FROM track_segments WHERE track_id = ?
       ''',
-      <Object?>[trackId],
+      <Object?>[if (hasStepRows) trackId, trackId],
     ))
         .single;
     return ((row['counted'] as num?)?.toInt() ?? 0) == 0
         ? null
-        : (row['steps'] as num?)?.toInt();
+        : (row['steps'] as num?)?.toInt() ?? 0;
   }
 
   /// Fills `stop_evidence` for runs stored before schema 17.

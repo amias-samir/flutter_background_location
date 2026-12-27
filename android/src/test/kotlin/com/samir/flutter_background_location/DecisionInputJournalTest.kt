@@ -162,6 +162,70 @@ class DecisionInputJournalTest {
     }
 
     @Test
+    fun aBatchedFixGetsOnlyWhatArrivedBeforeItsCapture() {
+        val journal = DecisionInputJournal()
+        journal.reset(moving)
+        val still = periodic("stationary", 100, 0)
+        val walking = periodic("walking", 90, 1)
+        journal.onActivityReading(still, receivedAtElapsedNanos = 10_000L)
+        journal.onProfileSwitch(15_000L, 1L, moving, stationary, "still_episode")
+        journal.onActivityReading(walking, receivedAtElapsedNanos = 20_000L)
+
+        // One delivery holds three fixes, all captured before it.
+        assertEquals(null, journal.readingAt(5_000L))
+        val first = journal.drain(5_000L)
+        assertTrue(first.activityReadings.isEmpty())
+        assertTrue(first.profileTransitions.isEmpty())
+
+        assertEquals(still, journal.readingAt(12_000L))
+        val second = journal.drain(12_000L)
+        assertEquals(listOf(1L), second.activityReadings.map { it["seq"] })
+        assertTrue(second.profileTransitions.isEmpty())
+
+        assertEquals(walking, journal.readingAt(25_000L))
+        val third = journal.drain(25_000L)
+        assertEquals(listOf(3L), third.activityReadings.map { it["seq"] })
+        assertEquals(listOf(2L), third.profileTransitions.map { it["seq"] })
+    }
+
+    @Test
+    fun whatAFixCouldNotKnowWaitsForTheNextOne() {
+        val journal = DecisionInputJournal()
+        journal.reset(moving)
+        journal.onActivityReading(periodic("walking", 90, 0), receivedAtElapsedNanos = 30_000L)
+        assertTrue(journal.drain(20_000L).activityReadings.isEmpty())
+        // A fix delivered behind a newer one takes nothing that is left.
+        assertTrue(journal.drain(10_000L).activityReadings.isEmpty())
+        assertEquals(listOf(1L), journal.drain(40_000L).activityReadings.map { it["seq"] })
+        // Without a capture time a fix gets the newest reading and all inputs.
+        journal.onActivityReading(periodic("walking", 90, 1), receivedAtElapsedNanos = 50_000L)
+        assertEquals(periodic("walking", 90, 1), journal.readingAt(0L))
+        assertEquals(listOf(2L), journal.drain(0L).activityReadings.map { it["seq"] })
+    }
+
+    @Test
+    fun aMissingSourceIsKnownToEveryFix() {
+        val journal = DecisionInputJournal()
+        journal.reset(moving)
+        val missing = periodic("unknown", 0, 0) + ("available" to false)
+        journal.onActivityReading(missing)
+        assertEquals(missing, journal.readingAt(1L))
+        assertEquals(listOf(1L), journal.drain(1L).activityReadings.map { it["seq"] })
+    }
+
+    @Test
+    fun aSilentProviderKeepsTheListShort() {
+        val journal = DecisionInputJournal(readingHistorySize = 4)
+        journal.reset(moving)
+        repeat(20) { index ->
+            journal.onActivityReading(periodic("walking", 90, index), (index + 1) * 1_000L)
+        }
+        // The oldest are compacted for the next fix, the newest still wait.
+        assertEquals(listOf(1L, 16L), journal.drain(1L).activityReadings.map { it["seq"] })
+        assertEquals(listOf(17L, 20L), journal.drain(99_000L).activityReadings.map { it["seq"] })
+    }
+
+    @Test
     fun theInputsSurviveTheJournalPayloadCodec() {
         val journal = DecisionInputJournal()
         journal.reset(moving)

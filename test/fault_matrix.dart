@@ -1,0 +1,354 @@
+import 'dart:convert';
+
+import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'native_session_fake.dart';
+import 'phone_lab.dart';
+
+/// One command, tried with every fault at every call to the phone and every
+/// write to the database.
+final class FaultScenario {
+  const FaultScenario(
+    this.name, {
+    required this.before,
+    required this.command,
+    this.user = PhoneLab.firstOwner,
+    TrackingOwner? userAfterwards,
+    this.newInstall = false,
+  }) : userAfterwards = userAfterwards ?? user;
+
+  final String name;
+
+  /// What happened before, with a phone and a database that work.
+  final Future<void> Function(PhoneLab lab) before;
+
+  /// The command. It passes the app whose steps count to `arm`.
+  final Future<void> Function(PhoneLab lab, void Function(LabApp app) arm)
+      command;
+
+  /// Who gives the command, and still uses the app when it fails.
+  final TrackingOwner user;
+
+  /// Who uses the app once the command worked.
+  final TrackingOwner userAfterwards;
+
+  /// Whether the app was never opened on this phone.
+  final bool newInstall;
+}
+
+enum _Fault {
+  callRefused('a call is refused', native: NativeFault.refused),
+  callFailed('a call works but fails', native: NativeFault.failedAfterwards),
+  callUnanswered('a call is not answered', native: NativeFault.unanswered),
+  answerLost('an answer is lost', native: NativeFault.answerLost),
+  killedBeforeCall('killed before a call', native: NativeFault.killedBefore),
+  killedAfterCall('killed after a call', native: NativeFault.killedAfterwards),
+  writeRefused('a write is refused', database: DatabaseFault.refused),
+  killedBeforeWrite('killed before a write',
+      database: DatabaseFault.killedBefore),
+  killedAfterWrite('killed after a write',
+      database: DatabaseFault.killedAfterwards),
+  phoneSilent('the phone answers nothing for a minute',
+      native: NativeFault.unanswered, lasts: true),
+  storageFull('the storage is full for a minute',
+      database: DatabaseFault.refused, lasts: true);
+
+  const _Fault(this.label, {this.native, this.database, this.lasts = false});
+
+  final String label;
+  final NativeFault? native;
+  final DatabaseFault? database;
+
+  /// Whether every later step fails as well, until a minute later.
+  final bool lasts;
+}
+
+/// Tests every fault at every step of [scenario]. After each one the phone,
+/// the database and the screen must agree, no fix may be lost, nothing may
+/// run later that was refused, and the user must be able to go on.
+void runFaultMatrix(FaultScenario scenario) {
+  group(scenario.name, () {
+    for (final fault in _Fault.values) {
+      test(fault.label, () async {
+        final problems = <String>[];
+        var step = 0;
+        while (await _tryStep(scenario, fault, step, problems)) {
+          step += 1;
+        }
+        expect(step, greaterThan(0), reason: 'No step was reached.');
+        expect(problems, isEmpty, reason: '\n${problems.join('\n')}');
+      });
+    }
+  });
+}
+
+/// Real time in which a command returns when one call takes 30 ms to time out.
+/// Timers of the lab start at a second, so this one is a little shorter.
+const _longestCommand = Duration(milliseconds: 999);
+
+/// Tries [fault] at one step; false when the command has fewer steps.
+Future<bool> _tryStep(
+  FaultScenario scenario,
+  _Fault fault,
+  int step,
+  List<String> problems,
+) async {
+  String? reached;
+  await PhoneLab.run(newInstall: scenario.newInstall, (lab) async {
+    await scenario.before(lab);
+    var steps = 0;
+    T? injected<T>(String name, T? value) {
+      if (reached != null) return fault.lasts ? value : null;
+      if (steps++ != step) return null;
+      reached = name;
+      return value;
+    }
+
+    final killed = lab.killed;
+    Object? error;
+    final command = scenario.command(lab, (app) {
+      if (fault.native != null) {
+        app.tracker.faultFor = (call) => injected(call, fault.native);
+      } else {
+        app.database.faultFor = (write) => injected(write, fault.database);
+      }
+    }).then<void>((_) {}, onError: (Object thrown) => error = thrown);
+    var returned = true;
+    await Future.any<void>(<Future<void>>[command, killed]).timeout(
+      _longestCommand,
+      onTimeout: () => returned = false,
+    );
+
+    void problem(String text) => problems.add('step $step, $reached: $text');
+    if (!returned) {
+      return problem('it never returned after ${lab.app.tracker.calls}');
+    }
+    await lab.settle();
+    if (reached == null) return;
+
+    try {
+      await _checkAftermath(
+        lab,
+        fault: fault,
+        serviceRestarts: step.isEven,
+        error: error,
+        owner: error == null && lab.isAppRunning
+            ? scenario.userAfterwards
+            : scenario.user,
+        problem: problem,
+      );
+    } on Object catch (thrown, stack) {
+      problem('$thrown\n$stack');
+    }
+  });
+  return reached != null;
+}
+
+Future<void> _checkAftermath(
+  PhoneLab lab, {
+  required _Fault fault,
+  required bool serviceRestarts,
+  required Object? error,
+  required TrackingOwner owner,
+  required void Function(String text) problem,
+}) async {
+  final stateWhenAnswered = lab.device.state;
+  if (fault.lasts) {
+    if (lab.device.capturing) lab.recordFix();
+    if (lab.app.isOpen) await lab.elapse(const Duration(minutes: 1));
+    lab.app.tracker.faultFor = null;
+    lab.app.database.faultFor = null;
+  }
+  if (!lab.isAppRunning) {
+    // Android starts the service of a killed app again, or it does not.
+    if (serviceRestarts) lab.device.restartService();
+    if (lab.device.capturing) lab.recordFix();
+    await lab.open(owner: owner);
+    await lab.settle();
+  } else if (!lab.app.isOpen) {
+    // Without a storage, or with a phone that says nothing at all, it cannot.
+    if (fault.native != null && !fault.lasts) {
+      problem('the app did not open: $error');
+    }
+    await lab.open(owner: owner);
+    await lab.settle();
+  }
+  await _checkTruth(
+    lab,
+    (text) => problem('at once: $text'),
+    settled: false,
+  );
+
+  await lab.elapse(const Duration(minutes: 2));
+  if (error != null && lab.device.state != stateWhenAnswered) {
+    problem('$error, yet the phone went from $stateWhenAnswered to '
+        '${lab.device.state} later');
+  }
+  await _checkTruth(lab, (text) => problem('later: $text'));
+  await _checkNothingPending(lab, problem);
+  await _checkPrivacy(lab, problem);
+
+  final before = await _trackStates(lab);
+  final recorded = lab.device.isTracking;
+  lab.kill();
+  if (recorded) lab.device.restartService();
+  if (lab.device.capturing) lab.recordFix();
+  await lab.open(owner: owner);
+  await lab.settle();
+  final after = await _trackStates(lab);
+  if (after != before) problem('a restart changed $before to $after');
+  await _checkTruth(lab, (text) => problem('restarted: $text'));
+  await _checkNothingPending(lab, problem);
+  await _checkPrivacy(lab, problem);
+
+  await _goOn(lab, owner, problem);
+}
+
+/// The phone, the database and the screen agree, once what failed was tried
+/// again ([settled]).
+Future<void> _checkTruth(
+  PhoneLab lab,
+  void Function(String text) problem, {
+  bool settled = true,
+}) async {
+  final device = lab.device;
+  final session = lab.session;
+  final shown = session.status.lifecycle;
+  final active = <Object?>[
+    for (final row in await lab.query(
+      "SELECT id FROM tracks WHERE status IN ('starting', 'active', "
+      "'stopping')",
+    )) ...<Object?>[row['id']],
+  ];
+  if (!settled) {
+    // The app asks again a second later. Until then it must not claim that
+    // something records.
+    if (!device.isTracking && session.isRecordingNow) {
+      problem('nothing records, the app shows it');
+    }
+  } else if (device.isTracking) {
+    if (active.length != 1 || active.single != device.trackId) {
+      problem('the phone records ${device.trackId}, stored active: $active');
+    }
+    if (shown != TrackerLifecycle.tracking ||
+        session.isRecordingNow != device.capturing ||
+        session.captureBlocker != device.blocker) {
+      problem('the phone records: ${device.capturing}, blocker: '
+          '${device.blocker}; the app shows ${shown.name}, recording: '
+          '${session.isRecordingNow}, blocker: ${session.captureBlocker}');
+    }
+    if (session.currentTrack?.id != device.trackId) {
+      problem('the phone records ${device.trackId}, the app shows '
+          '${session.currentTrack?.id}');
+    }
+    for (final row in await lab.query(
+      'SELECT configuration_json AS settings FROM tracks WHERE id = ?',
+      <Object?>[device.trackId],
+    )) {
+      if (jsonEncode(jsonDecode(row['settings']! as String)) !=
+          jsonEncode(device.config!.toMap())) {
+        problem('the phone records with other settings than the route has');
+      }
+    }
+  } else {
+    if (active.isNotEmpty) problem('nothing records, stored active: $active');
+    if (session.isRecordingNow) problem('nothing records, the app shows it');
+  }
+  final actions = session.allowedActions;
+  if (actions.commandInProgress) problem('stuck in ${shown.name}');
+  if (!actions.canStartNew &&
+      !actions.canPause &&
+      !actions.canResume &&
+      !actions.canComplete &&
+      !actions.needsSetup) {
+    problem('no button works');
+  }
+  final open = await lab.query(
+    'SELECT track_id FROM track_segments WHERE ended_at IS NULL',
+  );
+  if (open.length != active.length) {
+    problem('${open.length} open segments for ${active.length} active routes');
+  }
+  final lost = await lab.lostFixes();
+  if (lost.isNotEmpty) problem('lost $lost');
+  final recorded = lab.recorded.keys.toList();
+  final newest = <Object?, int>{};
+  for (final row in await lab.query(
+    'SELECT track_id, native_event_id AS id FROM track_points '
+    'ORDER BY track_id, sequence',
+  )) {
+    final track = row['track_id'];
+    final position = recorded.indexOf(row['id']! as String);
+    if (position < (newest[track] ?? -1)) {
+      problem('${row['id']} is stored after a later fix');
+    }
+    newest[track] = position;
+  }
+}
+
+Future<void> _checkNothingPending(
+  PhoneLab lab,
+  void Function(String text) problem,
+) async {
+  final commands = await lab.query(
+    'SELECT command_type FROM pending_tracking_commands',
+  );
+  if (commands.isNotEmpty) problem('still pending: $commands');
+  final operations = await lab.query(
+    'SELECT operation_type, stage FROM trip_operations '
+    'WHERE completed_at IS NULL',
+  );
+  if (operations.isNotEmpty) problem('unfinished: $operations');
+  final settings =
+      await lab.query('SELECT stage FROM pending_configuration_updates');
+  if (settings.isNotEmpty) problem('settings half applied: $settings');
+}
+
+Future<void> _checkPrivacy(
+  PhoneLab lab,
+  void Function(String text) problem,
+) async {
+  final seen = await lab.privateTextSeen();
+  if (seen.isNotEmpty) problem('the text of the error is in $seen');
+}
+
+Future<String> _trackStates(PhoneLab lab) async => <String>[
+      for (final row in await lab.query(
+        'SELECT id, status FROM tracks ORDER BY rowid',
+      ))
+        '${row['id']} ${row['status']}',
+    ].join(', ');
+
+/// The user ends the route, if there is one, and records another.
+Future<void> _goOn(
+  PhoneLab lab,
+  TrackingOwner owner,
+  void Function(String text) problem,
+) async {
+  if (lab.device.blocker != null) {
+    lab.device.setBlocker(null);
+    await lab.settle();
+    await _checkTruth(lab, (text) => problem('with access again: $text'));
+  }
+  final current = lab.session.currentTrack;
+  if (current != null && !current.isTerminal) {
+    if (!lab.session.allowedActions.canComplete) problem('cannot complete');
+    await lab.tracking.completeCurrentTrack();
+  }
+  if (!lab.session.allowedActions.canStartNew) problem('cannot start');
+  await lab.tracking.startNewTrack(
+    TrackStartRequest(owner: owner, routeId: 'next'),
+  );
+  lab.recordFix();
+  await lab.tracking.completeCurrentTrack();
+  await lab.settle();
+  await _checkTruth(lab, (text) => problem('in the end: $text'));
+  await _checkNothingPending(lab, problem);
+  if (lab.device.journal.isNotEmpty) {
+    problem('${lab.device.journal.length} fixes stay on the phone');
+  }
+  final aside =
+      await lab.query('SELECT event_id FROM quarantined_native_events');
+  if (aside.isNotEmpty) problem('${aside.length} fixes were set aside');
+}

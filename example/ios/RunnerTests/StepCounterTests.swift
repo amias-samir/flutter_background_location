@@ -3,8 +3,10 @@ import XCTest
 @testable import flutter_background_location_tracker
 
 /// A pedometer the test answers by hand.
-private final class FakeStepCountSource: StepCountSource {
+final class FakeStepCountSource: StepCountSource {
   private(set) var calls: [String] = []
+  /// Queries nobody has answered yet, while `answersQueries` is false.
+  private(set) var openQueries: [(StepCountReading?) -> Void] = []
   private var live: ((StepCountReading?) -> Void)?
   /// The answer to every query; nil answers without data.
   var queryAnswer: StepCountReading?
@@ -22,7 +24,7 @@ private final class FakeStepCountSource: StepCountSource {
 
   func query(from start: Date, to end: Date, handler: @escaping (StepCountReading?) -> Void) {
     calls.append("query")
-    if answersQueries { handler(queryAnswer) }
+    if answersQueries { handler(queryAnswer) } else { openQueries.append(handler) }
   }
 
   func deliver(_ steps: Int, through endDate: Date) {

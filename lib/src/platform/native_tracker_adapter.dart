@@ -30,6 +30,9 @@ final class NativeTrackerAdapter
         NativeTrackingHealthAdapter,
         TrackScopedNativeDataAdapter,
         RouteBackupAdapter,
+        RouteDatabaseStatusAdapter,
+        JournaledFixCountAdapter,
+        DeviceReportAdapter,
         CommandLeaseTrackerAdapter {
   NativeTrackerAdapter({
     MethodChannel? methodChannel,
@@ -176,7 +179,10 @@ final class NativeTrackerAdapter
 
     final current = await permissions();
     if (action == TrackingReadinessAction.requestNotification &&
-        current.platform != 'android') {
+        current.platform != 'android' &&
+        !protocol.supports(
+          NativeTrackingCapabilities.notificationPermissionRequest,
+        )) {
       return current;
     }
     if (!_isPermissionRequestAction(action)) return current;
@@ -582,6 +588,80 @@ final class NativeTrackerAdapter
           <String, Object?>{'path': path, 'includeInBackup': includeInBackup},
         ) ??
         path;
+  }
+
+  @override
+  Future<RouteDatabasePlacement> placeRouteDatabase({
+    required String path,
+    required bool includeInBackup,
+  }) async {
+    if (!(await protocolInfo()).supports(
+      NativeTrackingCapabilities.routeDatabaseStatus,
+    )) {
+      return RouteDatabasePlacement(
+        path: await prepareRouteDatabase(
+          path: path,
+          includeInBackup: includeInBackup,
+        ),
+      );
+    }
+    final answer = _nullableMap(
+      await _methodChannel.invokeMethod<Object?>(
+        'prepareRouteDatabase',
+        <String, Object?>{
+          'path': path,
+          'includeInBackup': includeInBackup,
+          'detailed': true,
+        },
+      ),
+    );
+    return RouteDatabasePlacement(
+      path: switch (answer['path']) {
+        final String value when value.isNotEmpty => value,
+        _ => path,
+      },
+      backupProtected: answer['backupProtected'] as bool? ?? true,
+      reason: answer['reason'] as String?,
+    );
+  }
+
+  @override
+  Future<List<JournaledFixCount>> journaledFixCounts(String trackId) async {
+    if (!(await protocolInfo()).supports(
+      NativeTrackingCapabilities.journaledFixCounts,
+    )) {
+      return const <JournaledFixCount>[];
+    }
+    final rows = await _methodChannel.invokeListMethod<Object?>(
+      'getJournaledFixCounts',
+      <String, Object?>{'trackId': trackId},
+    );
+    return List<JournaledFixCount>.unmodifiable(<JournaledFixCount>[
+      for (final row in rows ?? const <Object?>[])
+        if (row
+            case {
+              'captureGenerationId': final String generation,
+              'count': final num count,
+            } when generation.isNotEmpty && count >= 0)
+          JournaledFixCount(
+            captureGenerationId: generation,
+            count: count.toInt(),
+          ),
+    ]);
+  }
+
+  @override
+  Future<Map<String, Object?>> deviceReport() async {
+    if (!(await protocolInfo()).supports(
+      NativeTrackingCapabilities.deviceReport,
+    )) {
+      return const <String, Object?>{};
+    }
+    return _stringKeyedMap(
+      _nullableMap(
+        await _methodChannel.invokeMethod<Object?>('getDeviceReport'),
+      ),
+    );
   }
 
   @override

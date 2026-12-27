@@ -45,6 +45,11 @@ dart run tool/quality/validate_physical_qualification.dart \
   /approved/private/aggregate-evidence.json
 ```
 
+Both commands take `--release` for the smaller set a release needs: 30 recorded
+days of 8 hours, the checks every phone passes, and a new integrator's first
+try. It covers High and Precised with the automatic travel mode only, so the
+README names what was not tested on phones, and the full protocol stays open.
+
 The generated file is intentionally invalid until its placeholders and review
 flags are completed. The validator rejects coordinate/participant keys,
 missing platform/preset/scenario, fusion-mode, capture-intent, carry-state, or
@@ -57,8 +62,12 @@ qualification:
 
 ```shell
 cd example
-flutter test integration_test/physical_device_lifecycle_test.dart -d DEVICE_ID
+flutter test --no-uninstall integration_test/physical_device_lifecycle_test.dart -d DEVICE_ID
 ```
+
+Without `--no-uninstall` Flutter removes the app after the test, and with it
+every route recorded on that phone. Install the normal app over the test app
+afterwards.
 
 The harness prints `waiting_for_permissions` after an install resets runtime
 grants. Grant foreground/precise location, background/Always location,

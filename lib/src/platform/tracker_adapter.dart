@@ -164,6 +164,64 @@ abstract interface class RouteBackupAdapter {
   });
 }
 
+/// Where the phone keeps the route database, and whether that is where the
+/// host's backup choice wants it.
+final class RouteDatabasePlacement {
+  const RouteDatabasePlacement({
+    required this.path,
+    this.backupProtected = true,
+    this.reason,
+  });
+
+  /// Where to open the database.
+  final String path;
+
+  /// Whether the file lies, or is marked, as the backup choice asks.
+  final bool backupProtected;
+
+  /// Stable code for why it is not [backupProtected]: `open_elsewhere`,
+  /// `log_not_settled`, `rename_failed`, `protected_data_unavailable` or
+  /// `mark_failed`.
+  final String? reason;
+}
+
+/// Optional adapter capability (`route_database_status`): what
+/// [RouteBackupAdapter.prepareRouteDatabase] does, and whether it worked.
+abstract interface class RouteDatabaseStatusAdapter {
+  Future<RouteDatabasePlacement> placeRouteDatabase({
+    required String path,
+    required bool includeInBackup,
+  });
+}
+
+/// Fixes native code journaled in one capture generation of a route.
+final class JournaledFixCount {
+  const JournaledFixCount({
+    required this.captureGenerationId,
+    required this.count,
+  });
+
+  final String captureGenerationId;
+
+  /// Every fix ever written to the journal, acknowledged or not.
+  final int count;
+}
+
+/// Optional adapter capability (`journaled_fix_counts`): how many fixes native
+/// code recorded of a route, so that Dart can tell whether each one arrived.
+abstract interface class JournaledFixCountAdapter {
+  /// One count per capture generation of [trackId]. A missing generation is
+  /// unknown, not zero: an older native build or a repaired journal.
+  Future<List<JournaledFixCount>> journaledFixCounts(String trackId);
+}
+
+/// Optional adapter capability (`device_report`): the device, its system and
+/// why the system last ended the app, for support reports. It holds no IDs,
+/// coordinates or free text from the system.
+abstract interface class DeviceReportAdapter {
+  Future<Map<String, Object?>> deviceReport();
+}
+
 /// Optional destructive native-journal capability used by confirmed erase.
 abstract interface class TrackScopedNativeDataAdapter {
   Future<int> clearNativeTrackData(String trackId);

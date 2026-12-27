@@ -386,8 +386,8 @@ Future<RouteMapContent> loadTrackMap(
   required RouteGeometryContinuity continuity,
   RouteView? view,
 }) async {
-  // Reading a route's stops first also reviews it, when it completed under
-  // older rules.
+  // The stops the package has stored. It prepares missing details in the
+  // background and says so in a history event, on which the page loads again.
   final stops = tracking is TrackingStopController
       ? await (tracking as TrackingStopController).listTrackStops(trackId)
       : const <TrackStop>[];
@@ -505,8 +505,6 @@ Future<RouteMapContent> loadTripMap(
   RouteView? view,
 }) async {
   final bundle = await tracking.loadTripBundle(tripId);
-  // Reading the days' stops first also reviews each day that completed
-  // under older rules.
   final stops = tracking is TrackingStopController
       ? await (tracking as TrackingStopController).listTripStops(tripId)
       : const <TrackStop>[];

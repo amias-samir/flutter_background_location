@@ -125,7 +125,8 @@ class LocationRequestPlanTest {
         val stationaryPlan = LocationRequestPlan.forProfile(stationary, versionTwo, false)
         assertEquals(20_000L, stationaryPlan.providerIntervalMs)
         assertEquals(20f, stationaryPlan.minUpdateDistanceMeters)
-        assertEquals(40_000L, stationaryPlan.maxUpdateDelayMs)
+        // At a stop a fix waits for one interval at most, never for two.
+        assertEquals(20_000L, stationaryPlan.maxUpdateDelayMs)
         assertEquals(Granularity.GRANULARITY_PERMISSION_LEVEL, stationaryPlan.granularity)
         assertNull(stationaryPlan.sampler)
     }

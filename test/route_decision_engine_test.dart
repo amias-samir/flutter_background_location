@@ -1163,10 +1163,14 @@ void main() {
           stop.startedAt.difference(_t0).inSeconds, inInclusiveRange(180, 240));
       expect(
           stop.endedAt!.difference(_t0).inSeconds, inInclusiveRange(670, 770));
+      // The stop ended with the first fix away from it; the walk proves itself
+      // some fixes later.
       final after = route.points
           .where((point) => point.capturedAt.isAfter(stop.endedAt!))
           .toList();
-      expect(after.every((point) => point.accepted), isTrue);
+      final walked = after.skipWhile((point) => !point.accepted).toList();
+      expect(after.length - walked.length, lessThanOrEqualTo(3));
+      expect(walked.every((point) => point.accepted), isTrue);
     });
   });
 

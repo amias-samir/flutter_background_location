@@ -31,7 +31,7 @@ jobs:
       - name: Generate sanitized release evidence
         run: dart run tool/quality/generate_release_evidence.dart
       - name: Check formatting
-        run: dart format --output=none --set-exit-if-changed lib test tool/quality
+        run: dart format --output=none --set-exit-if-changed lib test tool
       - name: Analyze package
         run: flutter analyze
       - name: Test package
@@ -59,16 +59,18 @@ jobs:
       - name: Check that pubspec.yaml names this version
         run: grep -q 'flutter:.*">=3.47.0"' pubspec.yaml
       # Only our own dependencies: the lowest versions of theirs no longer
-      # compile, and no app resolves them.
+      # compile, and no app resolves them. The first step locks theirs at
+      # current versions; without a lock file everything is downgraded.
+      - name: Install package dependencies
+        run: flutter pub get --no-example
       - name: Resolve our dependencies at their lowest allowed versions
-        run: flutter pub downgrade path path_provider sqflite uuid xml
+        run: flutter pub downgrade --no-example path path_provider sqflite uuid xml
       - name: Test package
         run: flutter test
 
   example_android:
     name: Example and Android checks
     runs-on: ubuntu-latest
-    needs: package
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -105,7 +107,6 @@ jobs:
   android_release:
     name: Android release build
     runs-on: ubuntu-latest
-    needs: package
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -124,10 +125,78 @@ jobs:
         working-directory: example
         run: flutter build apk --release
 
+  android_emulator:
+    name: Android API ${{ matrix.api }} emulator checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api: 24
+            image: google_apis
+          # The slim image of Android 12 has no GPS.
+          - api: 31
+            image: google_apis
+          - api: 34
+            image: google_atd
+          - api: 36
+            image: google_atd
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Install dependencies
+        run: flutter pub get
+      - name: Build the test app
+        working-directory: example
+        run: >-
+          flutter build apk --debug --target-platform android-x64
+          -t integration_test/android_checks_app.dart
+      - name: Start an emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          # The runner sets XDG_CONFIG_HOME, which avdmanager follows and the
+          # emulator does not.
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          image="system-images;android-${{ matrix.api }};${{ matrix.image }};x86_64"
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          yes | "$tools/sdkmanager" --install emulator platform-tools "$image" > /dev/null
+          echo no | "$tools/avdmanager" create avd --name checks --package "$image"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd checks -no-window \
+            -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect \
+            > emulator.log 2>&1 &
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          timeout 180 "$ANDROID_HOME/platform-tools/adb" -s emulator-5554 wait-for-device
+      - name: Take location away, kill the app and restart the phone
+        timeout-minutes: 35
+        run: dart run tool/emulator/android_checks.dart emulator-5554
+      # Both need an app that was never opened.
+      - name: Repair a damaged journal
+        working-directory: example
+        run: |
+          adb -s emulator-5554 uninstall com.samir.flutter_background_location_example
+          flutter test integration_test/native_journal_repair_test.dart -d emulator-5554
+      - name: Move the route database out of the backed-up folder
+        working-directory: example
+        run: flutter test integration_test/route_database_move_test.dart -d emulator-5554
+      - name: Show the emulator's log
+        if: failure() || cancelled()
+        run: cat emulator.log
+
   ios:
     name: iOS packaging checks
     runs-on: macos-latest
-    needs: package
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -148,7 +217,6 @@ jobs:
   ios_release:
     name: iOS release build
     runs-on: macos-latest
-    needs: package
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -165,7 +233,6 @@ jobs:
   ios_tests:
     name: iOS unit tests
     runs-on: macos-latest
-    needs: package
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -190,4 +257,4 @@ jobs:
           raise SystemExit("no iPhone simulator is available")')
           xcodebuild test -workspace Runner.xcworkspace -scheme Runner \
             -destination "platform=iOS Simulator,id=$udid" \
-            -only-testing:RunnerTests
+            -parallel-testing-enabled NO -only-testing:RunnerTests

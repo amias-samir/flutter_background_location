@@ -342,6 +342,34 @@ void main() {
       expect((await summary()).stepCount, 52, reason: 'refresh agrees');
     });
 
+    test('a drive counts no step, which is not the same as not counting',
+        () async {
+      await fixWith(0, 'a');
+      expect((await summary()).stepCount, 0);
+      await harness.repository.refreshRouteSummary(trackId);
+      expect((await summary()).stepCount, 0);
+    });
+
+    test('the final count of a route never enters the next one', () async {
+      await fixWith(40, 'a');
+      await harness.repository.completeTrack(trackId, reason: 'finished');
+      final next = await harness.createActiveTrack(trackId: 'next');
+      // The phone still reports it, and names no route.
+      await harness.repository.recordStepCount(
+        next,
+        captureGenerationId: 'a',
+        stepCount: 52,
+      );
+      expect((await harness.repository.routeSummary(next))?.stepCount, isNull);
+      await harness.repository.recordStepCount(
+        next,
+        captureGenerationId: 'b',
+        stepCount: 7,
+      );
+      expect((await harness.repository.routeSummary(next))!.stepCount, 7);
+      expect((await summary()).stepCount, 40);
+    });
+
     test(
         'a stalled counter marks the count incomplete from its last rise, '
         'and counting again clears it', () async {
@@ -403,6 +431,69 @@ void main() {
       final ended = await summary();
       expect(ended.stepCount, 34);
       expect(ended.stepCountStoppedAt, through);
+    });
+
+    test('steps an older build took from the route before are taken out',
+        () async {
+      final directory = await Directory.systemTemp.createTemp('fbl-steps-');
+      addTearDown(() => directory.delete(recursive: true));
+      final path = '${directory.path}/route.sqlite';
+      await harness.repository.close();
+      harness = RepositoryHarness(path: path)..now = t0;
+      await harness.initialize();
+      trackId = await harness.createActiveTrack(trackId: 'first');
+      final first = trackId;
+      await fixWith(3441, 'a');
+      await harness.repository.completeTrack(first, reason: 'finished');
+      trackId = await harness.createActiveTrack(trackId: 'second');
+      await fixWith(373, 'b');
+      await harness.repository.completeTrack(trackId, reason: 'finished');
+      final third = await harness.createActiveTrack(trackId: 'third');
+      await harness.repository.completeTrack(third, reason: 'finished');
+      await harness.repository.close();
+
+      final database = await databaseFactoryFfi.openDatabase(path);
+      for (final (route, generation, steps) in <(String, String, int)>[
+        ('second', 'a', 3441),
+        ('third', 'b', 373),
+      ]) {
+        final segment = (await database.query(
+          'track_segments',
+          where: 'track_id = ?',
+          whereArgs: <Object?>[route],
+        ))
+            .single['id'];
+        await database.insert('track_step_generations', <String, Object?>{
+          'id': 'live:$route:$generation',
+          'track_id': route,
+          'segment_id': segment,
+          'capture_generation_id': generation,
+          'step_count': steps,
+          'decided_by': 'native',
+          'updated_at': t0.toIso8601String(),
+        });
+        await database.rawUpdate(
+          'UPDATE track_segments SET step_count = '
+          'COALESCE(step_count, 0) + ? WHERE id = ?',
+          <Object?>[steps, segment],
+        );
+        await database.rawUpdate(
+          'UPDATE track_summaries SET summary_version = 2, '
+          'step_count = COALESCE(step_count, 0) + ? WHERE track_id = ?',
+          <Object?>[steps, route],
+        );
+      }
+      await database.close();
+
+      harness = RepositoryHarness(path: path)..now = t0;
+      await harness.initialize();
+      Future<int?> stepsOf(String route) async =>
+          (await harness.repository.routeSummary(route))!.stepCount;
+      expect(await stepsOf('first'), 3441);
+      expect(await stepsOf('second'), 373);
+      expect(await stepsOf('third'), isNull, reason: 'it counted none');
+      await harness.repository.refreshRouteSummary('second');
+      expect(await stepsOf('second'), 373);
     });
 
     test('coverage changes leave count-free health events', () async {

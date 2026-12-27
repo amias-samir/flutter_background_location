@@ -12,7 +12,6 @@ String friendlyMessage(Object error, {bool showCode = false}) {
   };
   final text = switch (code) {
     'permission_missing' ||
-    'tracking_not_ready' ||
     'not_ready' ||
     'location_permission_denied' ||
     'background_permission_required' ||
@@ -20,6 +19,9 @@ String friendlyMessage(Object error, {bool showCode = false}) {
     'notification_permission_denied' =>
       'A permission is missing. Tap the button at the bottom to set it up.',
     'location_services_disabled' => 'Location is turned off on this phone.',
+    'background_restricted' =>
+      'Battery use of this app is set to "Restricted". Choose "Optimized" or '
+          '"Unrestricted" in the phone settings.',
     'active_track_conflict' ||
     'active_trip_conflict' ||
     'tracking_already_active' ||
@@ -43,9 +45,14 @@ String friendlyMessage(Object error, {bool showCode = false}) {
     'native_journal_unavailable' ||
     'location_journal_capacity' ||
     'location_journal_failure' ||
+    'location_journal_storage_full' ||
     'native_state_persistence_failed' ||
     'native_persistence_failed' =>
       'The phone cannot store new positions. Free some space, then try again.',
+    'route_storage_unavailable' =>
+      'The route cannot be stored right now. The phone keeps new positions '
+          'and tries again; free some space if it is full.',
+    'native_call_timeout' => 'The phone did not answer. Try again.',
     'google_play_services_unavailable' =>
       'This phone has no Google Play services, which recording needs.',
     'missing_usage_description' ||
@@ -89,6 +96,25 @@ String friendlyMessage(Object error, {bool showCode = false}) {
     'precise_location' => (
       'Precise location is on',
       'Without it, the route is far too rough.',
+    ),
+    'notification_permission' => (
+      'Notifications are on',
+      defaultTargetPlatform == TargetPlatform.iOS
+          ? 'Without them, nobody tells you when a recording has stopped.'
+          : 'Android shows one while a route is recording.',
+    ),
+    'background_restricted' => (
+      'Battery use is not restricted',
+      'Choose "Optimized" or "Unrestricted" in the phone settings.',
+    ),
+    'background_refresh' => (
+      'iOS may start this app again',
+      'Turn on Background App Refresh, and turn off Low Power Mode. '
+          'Otherwise a recording may end when iOS closes the app.',
+    ),
+    'activity_recognition' => (
+      'Movement detection is allowed',
+      'Without it, stops use more battery and are found later.',
     ),
     'native_journal' => (
       'New positions can be stored',

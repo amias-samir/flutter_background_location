@@ -1,6 +1,24 @@
 import CoreMotion
 import Foundation
 
+/// Whether Core Motion's activity and step data may be read.
+enum MotionAccess {
+  /// iOS ends an app that reads them without this text in its Info.plist.
+  static var isDescribed: Bool {
+    Bundle.main.object(forInfoDictionaryKey: "NSMotionUsageDescription") != nil
+  }
+
+  /// The first read makes iOS ask the user. `mayAsk` allows that: when the user
+  /// starts a route, never when one goes on by itself, perhaps in a pocket.
+  static func isAllowed(
+    mayAsk: Bool,
+    status: CMAuthorizationStatus = CMMotionActivityManager.authorizationStatus(),
+    isDescribed: Bool = isDescribed
+  ) -> Bool {
+    isDescribed && (status == .authorized || (mayAsk && status == .notDetermined))
+  }
+}
+
 /// Active-capture-only, coordinate-free motion collector.
 ///
 /// Raw device-motion samples are reduced on a private queue and are never
@@ -36,8 +54,11 @@ final class MotionSensorFusion {
     self.onDecision = onDecision
   }
 
-  func start(configuration: TrackingConfiguration) {
-    queue.addOperation { [weak self] in self?.startOnQueue(configuration: configuration) }
+  /// `mayAsk`: see ``MotionAccess``.
+  func start(configuration: TrackingConfiguration, mayAsk: Bool) {
+    queue.addOperation { [weak self] in
+      self?.startOnQueue(configuration: configuration, mayAsk: mayAsk)
+    }
   }
 
   func stop() {
@@ -51,7 +72,7 @@ final class MotionSensorFusion {
     }
   }
 
-  private func startOnQueue(configuration: TrackingConfiguration) {
+  private func startOnQueue(configuration: TrackingConfiguration, mayAsk: Bool) {
     stopOnQueue()
     self.configuration = configuration
     active = true
@@ -62,6 +83,10 @@ final class MotionSensorFusion {
     }
     guard CMPedometer.isStepCountingAvailable() else {
       emit(state: "unknown", confidence: 0, reason: "pedometer_unavailable")
+      return
+    }
+    guard MotionAccess.isAllowed(mayAsk: mayAsk) else {
+      emit(state: "unknown", confidence: 0, reason: "motion_permission_unavailable")
       return
     }
     let currentGeneration = generation

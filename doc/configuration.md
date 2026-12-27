@@ -43,6 +43,13 @@ const TrackingConfiguration(includeRoutesInBackup: true);
 - The choice can change between app versions. Android moves the database file
   once, the next time it opens; when it cannot, the database stays where it is
   and nothing is lost. iOS marks the files each time they open.
+- On iOS the database lies in the app's Application Support folder, where
+  neither the Files app nor a computer shows it. An older version kept it in
+  Documents; the package moves it once.
+- Exported files on the iPhone follow the same choice: backups leave them out
+  unless `includeRoutesInBackup` is set.
+- When the phone could not apply the choice, `currentHealth.issues` contains
+  `route_backup_choice_not_applied`.
 - A repository you pass to `TrackingClient.open` is yours to place.
 - A backup restored on another phone may bring back the package's settings
   without the routes. The package clears what is left of the old recording,
@@ -72,8 +79,14 @@ values, while stationary values still come from the low profile.
 |---|---:|---:|---|---:|---:|---:|
 | `low` | 20 seconds | 20 m | Balanced / nearest 10 m | 2 minutes | 75 m | 100 m |
 | `medium` | 10 seconds | 10 m | High / best | 1 minute | 50 m | 60 m |
-| `high` (default) | 5 seconds | 5 m | High / navigation | 20 seconds | 20 m | 20 m |
-| `precised` | 3 seconds | 3 m | High / navigation | 15 seconds | 10 m | 15 m |
+| `high` (default) | 5 seconds | None | High / navigation | 20 seconds | 20 m | 20 m |
+| `precised` | 3 seconds | None | High / navigation | 15 seconds | 10 m | 15 m |
+
+`high` and `precised` record one fix per moving interval, whatever the
+distance, and one more where the route turns. For fewer points set a longer
+`movingInterval`: a larger `movingDistanceFilterMeters` does not thin them out,
+it only says how far a turn must lie from the last fix. `low` and `medium` wait
+for the filter's distance.
 
 Android and iOS translate the native request to the closest platform accuracy;
 the table shows Android/iOS terminology. Presets are starting points, not
@@ -86,7 +99,7 @@ for example, `TrackingAccuracy.high.maximumAcceptedAccuracyMeters`.
 | `accuracy` | `high` | Supplies all preset sampling and accepted-accuracy values |
 | `locationAccuracy` | `precised` for the default `high` preset | Overrides only Android/iOS native request accuracy |
 | `movingInterval` | 5 seconds | Requested interval while moving |
-| `movingDistanceFilterMeters` | 5 m | Minimum moving displacement |
+| `movingDistanceFilterMeters` | 5 m | `low`, `medium`: movement before the next fix. `high`, `precised`: movement before a turn counts |
 | `stationaryInterval` | 20 seconds | Requested interval while stationary |
 | `stationaryDistanceFilterMeters` | 20 m | Minimum stationary displacement |
 | `maximumAcceptedAccuracyMeters` | 20 m | Reject fixes with poorer reported accuracy |
@@ -105,7 +118,7 @@ for example, `TrackingAccuracy.high.maximumAcceptedAccuracyMeters`.
 | `largeGapThreshold` | 5 minutes | Flag long gaps between accepted fixes |
 | `batchPointCount` | 25 | Point threshold for an optional uploader |
 | `batchMaxAge` | 2 minutes | Time threshold for an optional uploader |
-| `iosTerminationRecoveryMode` | `interrupted` | Standard/manual recovery or opt-in significant-change relaunch semantics |
+| `iosTerminationRecoveryMode` | `significantChange` | Whether a route goes on by itself after iOS ended the app; `interrupted` leaves it to the user ([details](platform_setup.md#when-ios-takes-the-location-away-or-ends-the-app)) |
 | `androidNotificationTitle`, `androidNotificationText` | "Location tracking active", "Recording your route" | Text of the Android notification |
 | `androidNotificationPauseLabel`, `androidNotificationStopLabel` | "Pause", "Stop" | Text of its two buttons, for your language |
 

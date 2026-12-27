@@ -8,9 +8,10 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'stop_replay_support.dart';
 import 'test_support.dart';
 
-// REL-14: a native event that fails the same way three times is committed to
-// the quarantine table, then acknowledged, so it stops being replayed. Its
-// evidence is kept; other fixes are unaffected.
+// REL-14: a native event that fails the same way three times in a row is
+// committed to the quarantine table, then acknowledged, so it stops being
+// replayed. Its evidence is kept; other fixes are unaffected, and nothing is
+// reported as a storage failure.
 
 Future<void> _waitFor(bool Function() condition) async {
   for (var attempt = 0; attempt < 300; attempt += 1) {
@@ -63,17 +64,15 @@ void main() {
       trackId: trackId,
       nativeReceivedAt: t0,
     );
-    int failures() => statuses
-        .where((status) => status.message?.contains('persist') ?? false)
-        .length;
-    for (var attempt = 1; attempt <= 3; attempt += 1) {
-      adapter.emitLocation(poison, durablePending: true);
-      await _waitFor(() => failures() >= attempt);
-      expect(statuses.last.lifecycle, isNot(TrackerLifecycle.failed));
-    }
+    adapter.emitLocation(poison, durablePending: true);
     await _waitFor(
       () => adapter.pending.every((sample) => sample.eventId != 'poison'),
     );
+    expect(
+      statuses.where((status) => status.message?.contains('persist') ?? false),
+      isEmpty,
+    );
+    expect(statuses.last.lifecycle, isNot(TrackerLifecycle.failed));
 
     // Later fixes are stored as usual.
     final walk = syntheticWalk(

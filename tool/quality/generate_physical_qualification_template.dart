@@ -4,8 +4,15 @@ import 'dart:io';
 const _protocolPath = 'tool/quality/physical_qualification_protocol.json';
 const _defaultOutputPath = 'build/quality/physical_qualification_template.json';
 
+/// Writes an empty evidence file for the full protocol, or with `--release`
+/// for the smaller tier a release needs.
 void main(List<String> arguments) {
-  final outputPath = arguments.isEmpty ? _defaultOutputPath : arguments.single;
+  final isRelease = arguments.contains('--release');
+  final paths = <String>[
+    for (final argument in arguments)
+      if (argument != '--release') argument,
+  ];
+  final outputPath = paths.isEmpty ? _defaultOutputPath : paths.single;
   final protocolFile = File(_protocolPath);
   if (!protocolFile.existsSync()) {
     stderr.writeln('Missing $_protocolPath');
@@ -14,6 +21,63 @@ void main(List<String> arguments) {
   }
   final protocol = (jsonDecode(protocolFile.readAsStringSync()) as Map)
       .cast<String, Object?>();
+  final evidence =
+      isRelease ? releaseEvidenceTemplate(protocol) : _fullTemplate(protocol);
+  final output = File(outputPath);
+  output.parent.createSync(recursive: true);
+  output.writeAsStringSync(
+    '${const JsonEncoder.withIndent('  ').convert(evidence)}\n',
+    flush: true,
+  );
+  stdout.writeln(
+    'Wrote an intentionally incomplete, coordinate-free qualification '
+    'template to $outputPath.',
+  );
+}
+
+/// One day and one phone of each kind to copy, with every check still open.
+Map<String, Object?> releaseEvidenceTemplate(Map<String, Object?> protocol) {
+  final tier = (protocol['releaseTier']! as Map).cast<String, Object?>();
+  final checks = (tier['phoneChecks']! as List).cast<Map<String, Object?>>();
+  final minimumPhones = (tier['minimumPhones']! as Map).cast<String, Object?>();
+  return <String, Object?>{
+    'schemaVersion': protocol['schemaVersion'],
+    'templateOnly': true,
+    'candidateCommit': '',
+    'toolchainId': '',
+    'approvedBaselineCommit': '',
+    'recordedDays': <Map<String, Object?>>[
+      for (final platform in minimumPhones.keys)
+        <String, Object?>{
+          'phone': '$platform-1',
+          'preset': _strings(tier['presets']).first,
+          'hours': null,
+        },
+    ],
+    'phones': <Map<String, Object?>>[
+      for (final MapEntry(key: platform, value: count) in minimumPhones.entries)
+        for (var number = 1; number <= (count! as int); number += 1)
+          <String, Object?>{
+            'id': '$platform-$number',
+            'platform': platform,
+            'model': '',
+            'osVersion': '',
+            'results': <String, Object?>{
+              for (final check in checks)
+                if (check['platform'] == null || check['platform'] == platform)
+                  check['id']! as String: null,
+            },
+          },
+    ],
+    'newIntegratorSteps': <String, Object?>{
+      for (final platform in minimumPhones.keys) platform: null,
+    },
+    'appStorePrivacyWordingApproved': false,
+    'googlePlayDataSafetyWordingApproved': false,
+  };
+}
+
+Map<String, Object?> _fullTemplate(Map<String, Object?> protocol) {
   final routeBenchmarks = <Map<String, Object?>>[];
   var coverageIndex = 0;
   for (final platform in _strings(protocol['platforms'])) {
@@ -43,7 +107,7 @@ void main(List<String> arguments) {
       }
     }
   }
-  final evidence = <String, Object?>{
+  return <String, Object?>{
     'schemaVersion': protocol['schemaVersion'],
     'templateOnly': true,
     'candidateCommit': '',
@@ -63,16 +127,6 @@ void main(List<String> arguments) {
     'appStorePrivacyWordingApproved': false,
     'googlePlayDataSafetyWordingApproved': false,
   };
-  final output = File(outputPath);
-  output.parent.createSync(recursive: true);
-  output.writeAsStringSync(
-    '${const JsonEncoder.withIndent('  ').convert(evidence)}\n',
-    flush: true,
-  );
-  stdout.writeln(
-    'Wrote an intentionally incomplete, coordinate-free qualification '
-    'template to $outputPath.',
-  );
 }
 
 String _cycled(Object? values, int index) {

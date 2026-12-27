@@ -20,13 +20,16 @@ public final class FlutterBackgroundLocationPlugin: NSObject, FlutterPlugin {
   private let engineInstanceId = UUID().uuidString
 
   public static func register(with registrar: FlutterPluginRegistrar) {
+    // Naming the launch observer keeps the linker from dropping it.
+    _ = LaunchRecovery.isObserving
     prepareTerminationRecovery()
     let instance = FlutterBackgroundLocationPlugin(messenger: registrar.messenger())
     registrar.addMethodCallDelegate(instance, channel: instance.methodChannel)
   }
 
-  /// Host AppDelegates that create Flutter engines lazily may call this from a
-  /// Core Location launch path before attaching Flutter UI.
+  /// Goes on with a route that was recording when the app ended. The plugin
+  /// calls this itself when iOS starts the app again, so a host only needs it
+  /// where `launchObserverActive` in the capabilities is false.
   public static func prepareTerminationRecovery() {
     let prepare = {
       BackgroundLocationService.shared.initialize { _ in }
@@ -101,13 +104,11 @@ public final class FlutterBackgroundLocationPlugin: NSObject, FlutterPlugin {
           self?.finish(result, outcome)
         }
       case "requestPermissions":
-        let background = (arguments["background"] as? Bool) ?? true
-        let motion = (arguments["motion"] as? Bool) ?? true
-        try service.requestPermissions(background: background, motion: motion) { permission in
+        try service.requestPermissions(PermissionRequest(arguments: arguments)) { permission in
           result(permission)
         }
       case "getPermissionStatus":
-        result(service.permissionMap())
+        service.permissionStatus { permission in result(permission) }
       case "getCapabilities":
         result(service.capabilitiesMap())
       case "getProtocolInfo":
@@ -221,6 +222,13 @@ public final class FlutterBackgroundLocationPlugin: NSObject, FlutterPlugin {
         ) { [weak self] outcome in
           self?.finish(result, outcome)
         }
+      case "getJournaledFixCounts":
+        guard let trackId = arguments["trackId"] as? String, !trackId.isEmpty else {
+          throw BackgroundLocationServiceError.invalidTrackId
+        }
+        service.journaledFixCounts(trackId: trackId) { [weak self] outcome in
+          self?.finish(result, outcome)
+        }
       case "getNativeJournalDiagnostic":
         service.nativeJournalDiagnostic(
           performMaintenance: arguments["performMaintenance"] as? Bool ?? false
@@ -237,24 +245,35 @@ public final class FlutterBackgroundLocationPlugin: NSObject, FlutterPlugin {
           self?.finish(result, outcome)
         }
       case "prepareRouteDatabase":
-        // The database stays where it is on iOS; its files are marked instead.
-        let path = arguments["path"] as? String
-        if let path, !path.isEmpty { RouteDatabaseFile.prepare(path: path) }
-        result(path)
-      case "applyRouteDatabaseBackup":
         guard let path = arguments["path"] as? String, !path.isEmpty else {
-          result(FlutterError(
-            code: "invalid_arguments",
-            message: "A database path is required.",
-            details: nil
-          ))
+          result(arguments["path"])
           return
         }
-        try RouteDatabaseFile.applyBackup(
-          path: path,
-          include: (arguments["includeInBackup"] as? Bool) ?? false
-        )
-        result(true)
+        let include = (arguments["includeInBackup"] as? Bool) ?? false
+        let detailed = (arguments["detailed"] as? Bool) ?? false
+        // Moving the file can take a moment, so not on the main thread.
+        RouteDatabaseFile.queue.async {
+          let status = RouteDatabaseFile.prepare(path: path, includeInBackup: include)
+          DispatchQueue.main.async { result(detailed ? status.map : status.path) }
+        }
+      case "applyRouteDatabaseBackup":
+        guard let path = arguments["path"] as? String, !path.isEmpty else {
+          throw BackgroundLocationServiceError.invalidArguments("A database path is required.")
+        }
+        let include = (arguments["includeInBackup"] as? Bool) ?? false
+        RouteDatabaseFile.queue.async {
+          let outcome = Result { try RouteDatabaseFile.applyBackup(path: path, include: include) }
+          DispatchQueue.main.async { self.finish(result, outcome.map { true }) }
+        }
+      case "prepareExportFolder":
+        guard let path = arguments["path"] as? String, !path.isEmpty else {
+          throw BackgroundLocationServiceError.invalidArguments("An export folder is required.")
+        }
+        let include = (arguments["includeInBackup"] as? Bool) ?? false
+        RouteDatabaseFile.queue.async {
+          let outcome = Result { try ExportFolder.prepare(path: path, includeInBackup: include) }
+          DispatchQueue.main.async { self.finish(result, outcome.map { true }) }
+        }
       case "clearNativeTrackData":
         guard let trackId = arguments["trackId"] as? String, !trackId.isEmpty else {
           throw BackgroundLocationServiceError.invalidTrackId
@@ -266,8 +285,12 @@ public final class FlutterBackgroundLocationPlugin: NSObject, FlutterPlugin {
         guardLegacyCommand(result: result) {
           result(service.update(configuration: trackingConfiguration(from: arguments)))
         }
-      case "openAppSettings":
+      // iOS has no public link to the Location Services switch. The app's own
+      // page leads to the location permission and is one step away from it.
+      case "openAppSettings", "openLocationSettings":
         openAppSettings(result: result)
+      case "getDeviceReport":
+        result(DeviceReport.map())
       default:
         result(FlutterMethodNotImplemented)
       }
@@ -471,6 +494,15 @@ public final class FlutterBackgroundLocationPlugin: NSObject, FlutterPlugin {
         "recording_detail_mode",
         // `prepareRouteDatabase` and `applyRouteDatabaseBackup`.
         "route_backup_control",
+        // `prepareRouteDatabase` answers `detailed` calls with a map.
+        "route_database_status",
+        "capture_blocker",
+        "journaled_fix_counts",
+        "notification_permission_request",
+        "location_settings",
+        "device_report",
+        // `prepareExportFolder`.
+        "export_folder",
       ] + (StepCounter.isAvailable ? ["step_count", "step_count_coverage"] : []),
     ]
   }

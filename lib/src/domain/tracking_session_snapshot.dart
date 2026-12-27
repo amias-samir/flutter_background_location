@@ -34,11 +34,20 @@ final class TrackingLifecycleActions {
     required TrackingReadiness readiness,
   }) {
     final trackStatus = currentTrack?.status;
+    // The phone does not record the route, although the database could not
+    // store that yet. No command is running, and it can be resumed.
+    final ended = (status.lifecycle == TrackerLifecycle.interrupted ||
+            status.lifecycle == TrackerLifecycle.failed) &&
+        (trackStatus == TrackStatus.starting ||
+            trackStatus == TrackStatus.active ||
+            trackStatus == TrackStatus.stopping);
     final commandInProgress = status.lifecycle == TrackerLifecycle.starting ||
         status.lifecycle == TrackerLifecycle.stopping ||
-        trackStatus == TrackStatus.starting ||
-        trackStatus == TrackStatus.stopping;
-    final resumable = trackStatus == TrackStatus.paused ||
+        !ended &&
+            (trackStatus == TrackStatus.starting ||
+                trackStatus == TrackStatus.stopping);
+    final resumable = ended ||
+        trackStatus == TrackStatus.paused ||
         trackStatus == TrackStatus.interrupted;
     final active = trackStatus == TrackStatus.active;
     final startable = currentTrack == null ||
@@ -73,6 +82,8 @@ final class TrackingSessionSnapshot {
     this.fixState = TrackingFixState.idle,
     this.blockerCode,
     this.blockerRecoveryToken,
+    this.unsavedFixCount = 0,
+    this.lastAcceptedAt,
   });
 
   final int revision;
@@ -80,7 +91,17 @@ final class TrackingSessionSnapshot {
   final TrackerStatus status;
   final Track? currentTrack;
   final ActivitySnapshot activity;
+
+  /// The newest fix of [currentTrack], also one the route left out because it
+  /// was too inaccurate ([TrackPoint.accepted] is false).
   final TrackPoint? lastPoint;
+
+  /// When the newest fix that became part of [currentTrack] was recorded, or
+  /// null before the first one.
+  ///
+  /// While the phone moves, an old value next to a new [lastPoint] means weak
+  /// GPS. At a stop it stays old: the route does not grow there.
+  final DateTime? lastAcceptedAt;
   final TrackingReadiness readiness;
   final TrackingLifecycleActions allowedActions;
   final TrackingHealthSnapshot? health;
@@ -88,6 +109,26 @@ final class TrackingSessionSnapshot {
 
   /// Latest fused motion evidence reported by native capture.
   MotionEvidenceSnapshot? get motionEvidence => status.motionEvidence;
+
+  /// Whether the phone is recording the current route right now. False while
+  /// it waits for [captureBlocker] to go away, although the route is active.
+  ///
+  /// True under [CaptureBlocker.batterySaverStopsLocation]: Android delivers
+  /// no fixes while the screen is off then, and does again once it is on.
+  bool get isRecordingNow =>
+      status.lifecycle == TrackerLifecycle.tracking &&
+      (captureBlocker == null ||
+          captureBlocker == CaptureBlocker.batterySaverStopsLocation);
+
+  /// Why the phone cannot record right now, or null when it can: one of
+  /// [CaptureBlocker]'s codes. The recording continues by itself once the
+  /// cause is gone.
+  String? get captureBlocker => status.captureBlocker;
+
+  /// Fixes the phone recorded while the app was closed that are still being
+  /// stored, oldest first. The numbers of the route rise until this is 0;
+  /// lifecycle commands wait for it.
+  final int unsavedFixCount;
 
   /// Redacted reason that current-session actions are unavailable.
   final String? blockerCode;

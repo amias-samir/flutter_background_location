@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 import '../domain/track.dart';
 import '../domain/track_point.dart';
 import '../domain/tracking_start.dart';
+import '../storage/redacted_error.dart';
 import '../storage/track_repository.dart';
 import 'track_uploader.dart';
 
@@ -55,6 +56,11 @@ final class TrackingBatchUploader {
   final TrackUploader uploader;
   final int maximumPointCount;
   final int maximumEncodedBytes;
+
+  /// How long one upload is reserved for this uploader. A host upload that
+  /// takes longer counts as failed and is tried again: another process could
+  /// upload it by then anyway, and one that never returns would keep every
+  /// later upload waiting.
   final Duration leaseDuration;
   final Duration initialBackoff;
   final Duration maximumBackoff;
@@ -165,7 +171,7 @@ final class TrackingBatchUploader {
           await _outbox.failUpload(
             outboxId: lease.entry.id,
             leaseOwner: lease.leaseOwner,
-            error: error.toString(),
+            error: redactedError(error),
             nextAttemptAt: nextAttemptAt,
           );
           _scheduleRetry(trackId, nextAttemptAt);
@@ -186,7 +192,8 @@ final class TrackingBatchUploader {
     if (batch.encodedByteLength > maximumEncodedBytes) {
       throw StateError('The durable upload batch exceeds its byte limit.');
     }
-    final acknowledgement = await uploader.uploadPoints(batch);
+    final acknowledgement =
+        await uploader.uploadPoints(batch).timeout(leaseDuration);
     await _outbox.acknowledgePointUpload(
       outboxId: lease.entry.id,
       leaseOwner: lease.leaseOwner,
@@ -204,14 +211,16 @@ final class TrackingBatchUploader {
     }
     final implementation = uploader;
     if (implementation is IdempotentTrackCompletionUploader) {
-      await implementation.completeTrackIdempotently(
-        track: track,
-        idempotencyKey: lease.entry.idempotencyKey,
-      );
+      await implementation
+          .completeTrackIdempotently(
+            track: track,
+            idempotencyKey: lease.entry.idempotencyKey,
+          )
+          .timeout(leaseDuration);
     } else {
       // Backward-compatible uploaders use track.id as the stable completion
       // identity and should make that endpoint idempotent.
-      await implementation.completeTrack(track);
+      await implementation.completeTrack(track).timeout(leaseDuration);
     }
     await _outbox.acknowledgeCompletionUpload(
       outboxId: lease.entry.id,

@@ -14,6 +14,7 @@ final class RecordedHistory {
     this.tracks = const <Track>[],
     this.totals = const <String, RouteTotals>{},
     this.hasMore = false,
+    this.loadingMore = false,
     this.busy = false,
   });
 
@@ -24,6 +25,9 @@ final class RecordedHistory {
   /// Stored totals of [tracks], by track ID.
   final Map<String, RouteTotals> totals;
   final bool hasMore;
+
+  /// Whether the next page is being loaded.
+  final bool loadingMore;
 
   /// Whether a command runs; actions wait for it.
   final bool busy;
@@ -53,6 +57,7 @@ final class RecordedHistory {
     List<Track>? tracks,
     Map<String, RouteTotals>? totals,
     bool? hasMore,
+    bool? loadingMore,
     bool? busy,
   }) => RecordedHistory(
     tripMode: tripMode ?? this.tripMode,
@@ -60,6 +65,7 @@ final class RecordedHistory {
     tracks: tracks ?? this.tracks,
     totals: totals ?? this.totals,
     hasMore: hasMore ?? this.hasMore,
+    loadingMore: loadingMore ?? this.loadingMore,
     busy: busy ?? this.busy,
   );
 }

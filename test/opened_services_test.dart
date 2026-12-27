@@ -1,8 +1,8 @@
 import 'dart:io';
 
-import 'package:flutter/services.dart';
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
 import 'native_session_fake.dart';
 import 'test_support.dart';
@@ -20,6 +20,22 @@ final class _MemoryWriter implements ExportFileWriter {
       '/exports/$fileName';
 }
 
+/// Every folder of the phone is [path], whatever system runs the test.
+final class _OneFolder extends PathProviderPlatform {
+  _OneFolder(this.path);
+
+  final String path;
+
+  @override
+  Future<String?> getDownloadsPath() async => path;
+
+  @override
+  Future<String?> getTemporaryPath() async => path;
+
+  @override
+  Future<String?> getApplicationDocumentsPath() async => path;
+}
+
 const _owner = TrackingOwner(userId: 'user-1', organizationId: 'org-1');
 
 /// Export, abort, delete and erase through the controller a host opens.
@@ -35,19 +51,12 @@ void main() {
     await harness.initialize();
     device = FakeNativeDevice();
     folder = await Directory.systemTemp.createTemp('fbl_opened_services');
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(
-      const MethodChannel('plugins.flutter.io/path_provider'),
-      (call) async => folder.path,
-    );
+    final phoneFolders = PathProviderPlatform.instance;
+    PathProviderPlatform.instance = _OneFolder(folder.path);
+    addTearDown(() => PathProviderPlatform.instance = phoneFolders);
   });
 
   tearDown(() async {
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(
-      const MethodChannel('plugins.flutter.io/path_provider'),
-      null,
-    );
     await harness.repository.close();
     await folder.delete(recursive: true);
   });

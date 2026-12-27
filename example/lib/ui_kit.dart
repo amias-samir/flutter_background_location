@@ -466,12 +466,14 @@ List<Widget> routeHistoryStats(double distanceMeters, RouteTotals? totals) =>
       ],
     ];
 
-/// A history card's quieter lines: the steps and, with [showDiagnostics],
-/// the quality events and visible gaps.
+/// A history card's quieter lines: that its numbers of an older version are
+/// being worked out again, the steps and, with [showDiagnostics], the quality
+/// events and visible gaps.
 List<String> routeHistoryDetails(
   RouteTotals? totals, {
   required bool showDiagnostics,
 }) => <String>[
+  if (totals?.isPending ?? false) 'Updating…',
   ?totals?.stepsText,
   if (totals != null && showDiagnostics)
     '${countOf(totals.qualityEventCount, 'quality event')} • '

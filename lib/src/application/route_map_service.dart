@@ -272,7 +272,7 @@ final class RouteMapReader {
     final track = leg.track;
     final ended = track.status == TrackStatus.completed ||
         track.status == TrackStatus.failed;
-    final details = ended && (leg.awaitsReview || leg.stopsPending);
+    final details = leg.summary?.isPending ?? false;
     var cleaning = false;
     var liveCleaning = false;
     if (view == RouteGeometryView.cleaned && track.acceptedPointCount > 0) {

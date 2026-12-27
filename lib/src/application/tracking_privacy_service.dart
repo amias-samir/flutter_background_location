@@ -7,6 +7,7 @@ import '../domain/tracking_privacy.dart';
 import '../domain/tracking_start.dart';
 import '../platform/tracker_adapter.dart';
 import '../storage/track_repository.dart';
+import 'native_calls.dart';
 
 /// Owner-bound implementation of additive Abort/Delete/Erase semantics.
 ///
@@ -327,21 +328,20 @@ final class TrackingPrivacyService implements TrackingPrivacyController {
     return track;
   }
 
+  /// Ends the capture of [track] and lets its last fixes arrive. A phone that
+  /// holds another route has nothing of this one to stop.
   Future<void> _stopAndFence(Track track, {required String reason}) async {
-    final runtime = await tracker.runtimeState();
-    if (runtime.trackId != null && runtime.trackId != track.id) {
-      throw const TrackingOwnershipException(
-        code: 'native_owner_conflict',
-        message: 'Native capture belongs to another hidden route.',
-      );
-    }
-    await tracker.stop(trackId: track.id, reason: reason);
+    final held = (await askPhone(tracker.runtimeState)).trackId;
+    if (held != null && held != track.id) return;
+    await tellPhone(() => tracker.stop(trackId: track.id, reason: reason));
     await onCaptureStopped?.call();
     // The stopped route's lease would refuse the next route.
     final adapter = tracker;
     if (adapter is CommandLeaseTrackerAdapter) {
-      await (adapter as CommandLeaseTrackerAdapter)
-          .releaseCommandLease(trackId: track.id);
+      await askPhone(
+        () => (adapter as CommandLeaseTrackerAdapter)
+            .releaseCommandLease(trackId: track.id),
+      );
     }
   }
 
@@ -351,8 +351,10 @@ final class TrackingPrivacyService implements TrackingPrivacyController {
       return TrackArtifactActionStatuses.failed;
     }
     try {
-      await (adapter as TrackScopedNativeDataAdapter)
-          .clearNativeTrackData(trackId);
+      await askPhone(
+        () => (adapter as TrackScopedNativeDataAdapter)
+            .clearNativeTrackData(trackId),
+      );
       return TrackArtifactActionStatuses.removed;
     } on Object {
       return TrackArtifactActionStatuses.failed;

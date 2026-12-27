@@ -113,3 +113,17 @@ String readFixture(String relativePath) =>
           '\r\n',
           '\n',
         );
+
+/// Runs [write] on a second connection to a database a client has open, again
+/// while the client's commits keep it locked. SQLite's own waiting would
+/// block the isolate both connections share.
+Future<T> retryWhileLocked<T>(Future<T> Function() write) async {
+  for (var attempt = 0;; attempt += 1) {
+    try {
+      return await write();
+    } on DatabaseException catch (error) {
+      if (attempt >= 100 || error.getResultCode() != 5) rethrow;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+  }
+}
