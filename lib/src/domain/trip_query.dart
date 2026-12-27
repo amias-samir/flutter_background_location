@@ -4,12 +4,13 @@ import 'tracking_start.dart';
 /// Owner-scoped bounded query for user-visible Trips.
 final class TripQuery {
   const TripQuery({
-    required this.owner,
+    this.owner = TrackingOwner.local,
     this.limit = 20,
     this.cursor,
     this.statuses = const <TripStatus>{},
   }) : assert(limit > 0 && limit <= 100);
 
+  /// Must be the owner the package was opened for.
   final TrackingOwner owner;
   final int limit;
   final String? cursor;

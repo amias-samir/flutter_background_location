@@ -5,6 +5,7 @@ import 'package:flutter_background_location_tracker/src/domain/export_models.dar
 import 'package:flutter_background_location_tracker/src/domain/track_point.dart';
 import 'package:flutter_background_location_tracker/src/domain/tracker_status.dart';
 import 'package:flutter_background_location_tracker/src/domain/tracking_config.dart';
+import 'package:flutter_background_location_tracker/src/domain/tracking_error.dart';
 import 'package:flutter_background_location_tracker/src/export/track_export_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xml/xml.dart';
@@ -321,7 +322,13 @@ void main() {
         trackId: trackId,
         format: TrackExportFormat.geoJson,
       ),
-      throwsStateError,
+      throwsA(
+        isA<TrackingStorageException>().having(
+          (error) => error.code,
+          'code',
+          'export_track_incomplete',
+        ),
+      ),
     );
     final snapshot = await exporter.renderTrack(
       trackId: trackId,

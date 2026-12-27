@@ -8,7 +8,7 @@ points:
 
 | What changed | What to do |
 |---|---|
-| Flutter 3.47 (Dart 3.13) or later is required | Upgrade Flutter |
+| Flutter 3.44 (Dart 3.12) or later is required | Upgrade Flutter |
 | Routes are left out of phone backups | Tell users, or set `TrackingConfiguration.includeRoutesInBackup: true` |
 | The route database moves once: on Android to the no-backup folder, on iOS from Documents to Application Support | Nothing, unless your app opens the file itself: ask the package instead |
 | A route waits while the phone withholds the location, instead of ending | Show `session.captureBlocker` with a button for `openSetupSettings()`; the lifecycle stays `tracking` |
@@ -21,6 +21,8 @@ points:
 | Stops are recorded: stays of five minutes or more | Change `TrackingConfig.minimumStopDuration` if your product needs another limit |
 | Exports contain stops and a route summary | Set `TrackExportOptions(includeStops: false)` if a reader of yours cannot handle them |
 | Export files are named after the route identifier | Pass `fileName` to keep your own names |
+| `exportTrack` and `deleteExport` report every problem as a `TrackingException`, for example `export_track_incomplete` | Catch that instead of `PlatformException` and `StateError` |
+| `TrackingPermissionException` is a `TrackingException` now, with the code `not_ready` | Where you catch both, put it first |
 
 **Distance.** Routes recorded by 1.x are decided again in the background under
 the current rules. The result is stored beside the recording and can be
@@ -42,13 +44,25 @@ if (readiness.canStart) {
 }
 ```
 
+Your explanation comes once, before the first question about the location, as
+Google Play requires.
+
+**Casts.** `tracking as TrackingExportController` and the like still work.
+Getters say the same: `tracking.exports`, `tracking.privacy`,
+`tracking.summaries`, `tracking.maps`.
+
+**Trips.** `session.currentTrip` is the Trip of the day, or the one waiting
+for its next day, and `allowedActions` has `canEndDay`, `canContinueTrip` and
+`canCompleteTrip`. Code that looked the Trip up itself can go.
+
 **Export, abort and erase.** The controller from `TrackingClient.open()` has
 them now, so you no longer build the services yourself:
 
 ```dart
-final operation =
-    await (tracking as TrackingExportController).exportTrackV2(request);
-await (tracking as TrackingPrivacyController).abortCurrentTrack(
+final operation = await tracking.exports.exportTrackV2(
+  TrackExportRequest(trackId: trackId, format: TrackExportFormat.gpx),
+);
+await tracking.privacy.abortCurrentTrack(
   const AbortTrackRequest(reason: 'operator_cancelled'),
 );
 ```
@@ -154,8 +168,7 @@ Replace automatic `permissions(request: true)` flows with
 Use `listTrackPage(TrackQuery(...))` for route lists. Keep
 `loadTrackBundle(trackId)` for a selected map route; long-route exporters use
 the bounded V2 export service. Existing `listTracks()` and
-`TrackExportResult.path` stay available during the pre-1.0 compatibility
-window.
+`TrackExportResult.path` stay available.
 
 ## Schema 12 continuity and multi-day Trips
 
@@ -225,10 +238,10 @@ network consent, credentials, licensing, cancellation, and privacy policy.
 
 ## Runtime configuration
 
-Feature-detect `TrackingConfigurationController` and call
-`updateTrackingConfig`. The route goes on recording while the package gives the
-phone the new settings and activates an immutable configuration epoch; changing
-a `TrackingConfig` object in host memory does not update an active route.
+Call `tracking.liveConfig.updateTrackingConfig`. The route goes on recording
+while the package gives the phone the new settings and activates an immutable
+configuration epoch; changing a `TrackingConfig` object in host memory does not
+update an active route.
 
 Adaptive behavior remains opt-in. Start with `AdaptiveBatteryMode.shadow`, set
 explicit `AdaptiveFidelityBounds`, and only enable apply mode after comparable
@@ -238,8 +251,8 @@ configuration epoch.
 
 ## Raw and derived geometry
 
-Existing `loadTrackBundle()` and exports remain raw. Feature-detect
-`TrackingGeometryController` to create/list/delete immutable derivation runs,
+Existing `loadTrackBundle()` and exports remain raw. Use
+`tracking.geometry` to create/list/delete immutable derivation runs,
 then pass `TrackGeometrySelection.derived(run.id)` explicitly to map or V2
 export APIs. Deleting a run never deletes or rewrites raw points. The legacy
 materializing exporter rejects derived selection; use V2 for bounded derived

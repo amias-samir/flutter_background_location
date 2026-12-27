@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../domain/permission_state.dart';
 import '../domain/tracker_status.dart';
 import '../domain/tracking_readiness.dart';
 import '../domain/tracking_settings.dart';
@@ -27,10 +28,11 @@ extension TrackingSetup on TrackingController {
   /// }
   /// ```
   ///
-  /// [explainBackground] shows the app's own explanation of why it needs the
-  /// location in the background and returns whether the user agrees. Both app
-  /// stores require it before the background permission is requested, so
-  /// without agreement the call ends there.
+  /// [explainBackground] shows the app's own explanation of why it records the
+  /// location, also in the background, and returns whether the user agrees.
+  /// It comes once, before the first question about the location, as Google
+  /// Play requires; without agreement nothing is asked. For an iPhone, Apple
+  /// asks for a single button that goes on, so return true there.
   ///
   /// The activity permission improves stops and counts steps but is not needed
   /// to record; it is asked last, unless [askForActivity] is false, and a
@@ -47,6 +49,8 @@ extension TrackingSetup on TrackingController {
     bool askForActivity = true,
   }) async {
     final asked = <String>{};
+    bool? agreed;
+    Future<bool> explain() async => agreed ??= await explainBackground();
     var readiness = await checkReadiness();
     while (true) {
       final action = readiness.nextAction;
@@ -61,9 +65,7 @@ extension TrackingSetup on TrackingController {
       }
       switch (action) {
         case TrackingReadinessAction.explainBackgroundLocation:
-          if (!asked.add(question) || !await explainBackground()) {
-            return readiness;
-          }
+          if (!asked.add(question) || !await explain()) return readiness;
           // The explanation may have sent the user to settings.
           readiness = await checkReadiness();
           for (final issue in readiness.issues) {
@@ -76,6 +78,15 @@ extension TrackingSetup on TrackingController {
               TrackingReadinessAction.requestBackgroundLocation ||
               TrackingReadinessAction.requestNotification ||
               TrackingReadinessAction.requestActivityRecognition:
+          if (agreed == null &&
+              action == TrackingReadinessAction.requestForegroundLocation &&
+              readiness.permissions.location !=
+                  LocationPermissionLevel.always) {
+            if (!await explain()) return readiness;
+            // The explanation may have sent the user to settings.
+            readiness = await checkReadiness();
+            continue;
+          }
           // Still missing after it was asked: the user refused.
           if (!asked.add(question)) return readiness;
           readiness = await requestNextPermission();

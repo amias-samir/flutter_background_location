@@ -1,7 +1,7 @@
 # flutter_background_location_tracker
 
 Durable, battery-aware route tracking for Android and iOS. Record a route from
-**Start** to **Complete** in the foreground and background, keep it in SQLite,
+**Start** to **Finish** in the foreground and background, keep it in SQLite,
 and get its stops, steps, distance and moving time without computing anything,
 then export it as GeoJSON, KML or GPX.
 
@@ -11,28 +11,28 @@ then export it as GeoJSON, KML or GPX.
 
 <table>
   <tr>
-    <td align="center"><img src="https://raw.githubusercontent.com/amias-samir/flutter_background_location/main/screenshots/home.png" width="200" alt="Home screen, idle, with tracking preferences and the Start button"/></td>
-    <td align="center"><img src="https://raw.githubusercontent.com/amias-samir/flutter_background_location/main/screenshots/tracking.png" width="200" alt="Recording a Trip, with Pause, End day and Complete Trip"/></td>
-    <td align="center"><img src="https://raw.githubusercontent.com/amias-samir/flutter_background_location/main/screenshots/paused.png" width="200" alt="Paused Trip, with Resume, End day and Complete Trip"/></td>
-    <td align="center"><img src="https://raw.githubusercontent.com/amias-samir/flutter_background_location/main/screenshots/complete.png" width="200" alt="Confirmation before completing the whole Trip"/></td>
+    <td align="center"><img src="https://raw.githubusercontent.com/amias-samir/flutter_background_location/main/screenshots/home.png" width="200" alt="Home screen before a route, with the accuracy, the travel mode and the Start button"/></td>
+    <td align="center"><img src="https://raw.githubusercontent.com/amias-samir/flutter_background_location/main/screenshots/tracking.png" width="200" alt="Recording day 2 of a Trip: a large distance, the time, stops and steps, with Pause and Finish"/></td>
+    <td align="center"><img src="https://raw.githubusercontent.com/amias-samir/flutter_background_location/main/screenshots/finish.png" width="200" alt="A sheet that asks whether the day or the whole Trip is finished"/></td>
+    <td align="center"><img src="https://raw.githubusercontent.com/amias-samir/flutter_background_location/main/screenshots/between_days.png" width="200" alt="Between two days: Start day 2 or Finish"/></td>
   </tr>
   <tr>
     <td align="center">Ready to start</td>
     <td align="center">Recording</td>
-    <td align="center">Paused</td>
-    <td align="center">Complete Trip</td>
+    <td align="center">Finish the day or the Trip</td>
+    <td align="center">Between two days</td>
   </tr>
   <tr>
     <td align="center"><img src="https://raw.githubusercontent.com/amias-samir/flutter_background_location/main/screenshots/preferences.png" width="200" alt="Accuracy picker"/></td>
     <td align="center"><img src="https://raw.githubusercontent.com/amias-samir/flutter_background_location/main/screenshots/history.png" width="200" alt="Recorded Trips with distance, moving and stopped time, and steps"/></td>
-    <td align="center"><img src="https://raw.githubusercontent.com/amias-samir/flutter_background_location/main/screenshots/map.png" width="200" alt="Route map with start, stops and end"/></td>
-    <td align="center"><img src="https://raw.githubusercontent.com/amias-samir/flutter_background_location/main/screenshots/map_stops.png" width="200" alt="Route sheet with figures, legend and stop list"/></td>
+    <td align="center"><img src="https://raw.githubusercontent.com/amias-samir/flutter_background_location/main/screenshots/map.png" width="200" alt="Map of a Trip with numbered stops and a filter by day"/></td>
+    <td align="center"><img src="https://raw.githubusercontent.com/amias-samir/flutter_background_location/main/screenshots/map_stops.png" width="200" alt="Route sheet of one day with figures, legend and stop list"/></td>
   </tr>
   <tr>
-    <td align="center">Tracking preferences</td>
+    <td align="center">Accuracy</td>
     <td align="center">Recorded Trips</td>
-    <td align="center">Route map</td>
-    <td align="center">Stops and figures</td>
+    <td align="center">A Trip on the map</td>
+    <td align="center">One day and its stops</td>
   </tr>
 </table>
 
@@ -65,12 +65,13 @@ builds add diagnostic views such as gap markers and route views).</sub>
 
 | Platform | Minimum | Native implementation |
 |---|---:|---|
-| Flutter | 3.47 (Dart 3.13) | |
-| Android | API 21 | Fused Location Provider, Activity Recognition, foreground service |
-| iOS | 13.0 | Core Location and Core Motion |
+| Flutter | 3.44 (Dart 3.12) | |
+| Android | 7.0 (API 24) with Google Play services | Fused Location Provider, Activity Recognition, foreground service |
+| iOS | 15.0; 13.0 with Flutter 3.44 | Core Location and Core Motion |
 
-The Android plugin targets Java 17 and compile SDK 35. iOS supports
-CocoaPods and Swift Package Manager.
+The two system versions are Flutter's own minimum; the package itself would
+run on Android 5 and iOS 13. The Android plugin targets Java 17 and compile
+SDK 35. iOS supports CocoaPods and Swift Package Manager.
 
 ## Installation
 
@@ -92,13 +93,13 @@ coarse and background location, the `location` foreground service,
 notifications, activity recognition, boot completion and `WAKE_LOCK` (held only
 while capture is active). Don't duplicate or remove them.
 
-Start or resume capture only when all of these are true:
+A route starts only when:
 
-- Location Services are on and **Precise** location is granted.
-- Background location is **Allow all the time**. On Android 11 and later the
-  user can only choose it in Settings.
+- Location is switched on, and the app may use the **precise** location **all
+  the time**. "Only while using the app" is not enough. On Android 11 and
+  later the user can only choose it in Settings.
 - Notifications are allowed (Android 13 and later).
-- The command comes from a visible screen after a user action.
+- The app is on the screen and the user has tapped something.
 
 Activity Recognition is optional. Without it, the route still records, but
 activity is unknown, battery-saving stays conservative, and steps are not
@@ -122,86 +123,208 @@ updates**, and add these keys to `Info.plist` with product-specific text:
 </array>
 ```
 
-Tracking needs **Always** and **Precise Location**. The user grants When In
-Use first, then **Change to Always Allow**. Without Motion & Fitness access
-the route stays on the moving profile and steps are not counted.
+A route starts only with **Always** and **Precise Location**; "While Using the
+App" is not enough. The user first allows the location while using the app,
+then **Change to Always Allow**. Without Motion & Fitness access the route
+stays on the moving profile and steps are not counted.
 
 Neither platform lets an app grant background access itself.
 `prepareToRecord()` asks for each permission in the order the platform needs,
 from one tap, and tells you when only Settings can help. The full manifest,
-the permission sequence per Android version, Play and App Store notes, and what
-happens when the system ends the app are in
+the permission sequence per Android version, and what happens when the system
+ends the app are in
 [Platform setup](https://github.com/amias-samir/flutter_background_location/blob/main/doc/platform_setup.md).
 
 ## Quick start
 
-Open **one** application-scoped controller for the signed-in owner. Render
-every lifecycle button from `sessionStream`, never from local widget flags.
+A complete app: it explains and asks for the permissions, records a route,
+survives being closed, and exports a GPX file. Create an app with
+`flutter create`, do the two steps above, and put this in `lib/main.dart`:
 
 ```dart
-const owner = TrackingOwner(
-  userId: 'signed-in-user',
-  organizationId: 'workspace-id',
-);
+import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
+// Before Flutter 3.50 this is package:flutter/material.dart.
+import 'package:material_ui/material_ui.dart';
 
-final tracking = await TrackingClient.openWithTrips(
-  owner: owner,
-  configuration: const TrackingConfiguration(
-    defaultTrackingConfig: TrackingConfig(
-      accuracy: TrackingAccuracy.high,
-      captureIntent: RouteCaptureIntent.adaptive,
-    ),
-  ),
-);
-
-tracking.sessionStream.listen((session) {
-  final actions = session.allowedActions;
-  // Show Start / Pause / Resume / Complete from
-  // actions.canStartNew, canPause, canResume, canComplete,
-  // and a "Set up" button while actions.needsSetup.
-});
-
-// From the Start or the "Set up" button:
-Future<String?> start() async {
-  final readiness = await tracking.prepareToRecord(
-    // Your own dialog: why the app needs the location in the background.
-    // Both stores require it before that permission is requested.
-    explainBackground: () => showBackgroundLocationDialog(context),
-  );
-  if (!readiness.canStart) {
-    if (readiness.needsSettings) {
-      // Say what is missing, then on the user's tap:
-      await tracking.openSetupSettings();
-    }
-    return null;
-  }
-  final result = await tracking.startTrip(
-    const TripStartRequest(routeId: 'Field visit'),
-  );
-  return result.trip.id;
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  // One controller for the whole app. A route that is still recording is there
+  // again. Where people sign in, pass `owner:` with the signed-in user.
+  runApp(app(await TrackingClient.open()));
 }
 
-// Pause and resume within a day:
-await tracking.pauseCurrentTrack();
-await tracking.resumeCurrentTrack();
+Widget app(TrackingController tracking) =>
+    MaterialApp(home: RecordPage(tracking));
 
-// End the day (stops capture), continue tomorrow, or finish the journey:
-await tracking.endCurrentDay();
-await tracking.continueTrip(tripId);
-await tracking.completeTrip(tripId);
+class RecordPage extends StatefulWidget {
+  const RecordPage(this.tracking, {super.key});
 
-// At sign-out, after Pause or Complete:
-await tracking.dispose();
+  final TrackingController tracking;
+
+  @override
+  State<RecordPage> createState() => _RecordPageState();
+}
+
+class _RecordPageState extends State<RecordPage> {
+  TrackingController get tracking => widget.tracking;
+  String message = '';
+
+  /// Google Play requires this text before the first location question.
+  Future<bool> explain() async {
+    final iPhone = Theme.of(context).platform == TargetPlatform.iOS;
+    final agreed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        title: const Text('Your location'),
+        content: Text(
+          'This app collects your location to record your route, even when '
+          'the app is closed or not in use. When asked, choose '
+          '"${iPhone ? 'Always' : 'Allow all the time'}". It records only '
+          'between Start and Finish.',
+        ),
+        actions: <Widget>[
+          // Apple wants a single button here; people can refuse in the
+          // questions that follow.
+          if (!iPhone)
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Not now'),
+            ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Continue'),
+          ),
+        ],
+      ),
+    );
+    return agreed ?? false;
+  }
+
+  /// Whether the phone can record. Asks for what is missing.
+  Future<bool> setUp() async {
+    final readiness =
+        await tracking.prepareToRecord(explainBackground: explain);
+    if (readiness.canStart) return true;
+    message = 'Recording needs your precise location, all the time.';
+    // The phone shows no more questions: only its settings can help.
+    if (readiness.needsSettings) await tracking.openSetupSettings();
+    return false;
+  }
+
+  Future<void> start() async {
+    if (!await setUp()) return;
+    await tracking.startNewTrack(const TrackStartRequest(routeId: 'Walk'));
+  }
+
+  Future<void> resume() async {
+    if (await setUp()) await tracking.resumeCurrentTrack();
+  }
+
+  Future<void> finish() async {
+    final route = (await tracking.completeCurrentTrack()).track;
+    final file = await tracking.exportTrack(
+      trackId: route.id,
+      format: TrackExportFormat.gpx,
+    );
+    message = 'Saved ${file.path}';
+  }
+
+  Future<void> run(Future<Object?> Function() command) async {
+    message = '';
+    try {
+      await command();
+    } on TrackingException catch (error) {
+      message = 'That did not work: ${error.code}'; // see doc/error_codes.md
+    }
+    if (mounted) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        body: Center(
+          child: StreamBuilder<TrackingSessionSnapshot>(
+            stream: tracking.sessionStream,
+            initialData: tracking.currentSession,
+            builder: (context, snapshot) {
+              final session = snapshot.requireData;
+              final can = session.allowedActions;
+              final route = session.currentTrack;
+              final state = switch (session) {
+                _ when can.commandInProgress => 'One moment…',
+                _ when session.isRecordingNow => 'Recording',
+                // The phone withholds the location; it goes on by itself.
+                _ when session.captureBlocker != null => 'Waiting for location',
+                _ when route != null => 'Paused',
+                _ => 'Ready',
+              };
+              final kilometers = (route?.totalDistanceMeters ?? 0) / 1000;
+              return Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: <Widget>[
+                  Text(state),
+                  Text(
+                    '${kilometers.toStringAsFixed(2)} km',
+                    style: Theme.of(context).textTheme.displayLarge,
+                  ),
+                  for (final (label, shown, command)
+                      in <(String, bool, Future<Object?> Function())>[
+                    ('Start', route == null && (can.canStartNew || can.needsSetup), start),
+                    ('Pause', can.canPause, tracking.pauseCurrentTrack),
+                    ('Resume', route != null && (can.canResume || can.needsSetup), resume),
+                    ('Finish', can.canComplete, finish),
+                  ])
+                    if (shown)
+                      FilledButton(
+                        onPressed: () => run(command),
+                        child: Text(label),
+                      ),
+                  Text(message, textAlign: TextAlign.center),
+                ],
+              );
+            },
+          ),
+        ),
+      );
+}
 ```
 
-Use `TrackingClient.open()` instead when routes are single-day only. It gives
-the same Track controls without Trips: `startNewTrack`, `pauseTrack`,
-`resumeTrack` and `completeTrack`.
+On Android the file is in **Download/flutter_background_location**. On an
+iPhone it is in the app's documents, which the Files app shows with the two
+optional keys of [Export](https://github.com/amias-samir/flutter_background_location/blob/main/doc/export.md).
+Android 9 and older also need the storage permission for this folder, which
+your app asks for; without it, this app says
+`export_storage_permission_required` and the route stays recorded.
+
+### Journeys of several days
+
+Open the package with `openWithTrips()` instead, and one Trip spans as many
+days as the journey takes. `session.currentTrip` names it, also the next
+morning, and `session.allowedActions` says which buttons to show:
+
+```dart
+final tracking = await TrackingClient.openWithTrips();
+
+final started =
+    await tracking.startTrip(const TripStartRequest(routeId: 'Field visit'));
+await tracking.endCurrentDay(); // canEndDay
+
+// The next morning:
+final trip = tracking.currentSession.currentTrip!;
+await tracking.continueTrip(trip.id); // canContinueTrip
+await tracking.completeTrip(trip.id); // canCompleteTrip
+await tracking.exportTrip(
+  tripId: started.trip.id,
+  format: TrackExportFormat.gpx,
+);
+```
+
+### The main calls
 
 | API | Use |
 |---|---|
 | `TrackingClient.open()` / `openWithTrips()` | Initialize and restore one owner-scoped controller |
-| `TrackingSessionSnapshot.allowedActions` | Which lifecycle buttons to enable |
+| `TrackingSessionSnapshot.allowedActions`, `currentTrip` | Which lifecycle buttons to show, and the Trip of the day |
 | `prepareToRecord()` / `openSetupSettings()` | Permission setup from one tap |
 | `checkReadiness()` / `requestNextPermission()` / `openSettings()` | The single steps, for your own setup screen |
 | `TrackingConfig` | Accuracy preset, capture intent, sampling and stop settings |
@@ -211,8 +334,9 @@ the same Track controls without Trips: `startNewTrack`, `pauseTrack`,
 | `exportTrack()` / `exportTrip()` | GeoJSON, KML and GPX files |
 | `deleteTrack()` / `deleteTrip()` | Remove completed routes |
 
-Pass a stable `operationId` to lifecycle commands you may retry; the package
-makes them idempotent and recovers them after a restart. Step-by-step
+At sign-out, after Pause or Finish, call `tracking.dispose()`. Pass a stable
+`operationId` to lifecycle commands you may retry; the package makes them
+idempotent and recovers them after a restart. Step-by-step
 guidance: [Integration guide](https://github.com/amias-samir/flutter_background_location/blob/main/doc/integration_guide.md) ·
 [Multi-day Trips](https://github.com/amias-samir/flutter_background_location/blob/main/doc/multi_day_trips.md).
 
@@ -222,8 +346,7 @@ Each route's figures are kept up to date in the database as it records, so a
 host shows them directly:
 
 ```dart
-final summary =
-    await (tracking as TrackingSummaryController).routeSummary(trackId);
+final summary = await tracking.summaries.routeSummary(trackId);
 print('${summary.displayDistanceMeters} m · moving ${summary.moving} · '
     '${summary.stopCount} stops (${summary.stopped}) · '
     '${summary.stepCount ?? '–'} steps');
@@ -274,8 +397,9 @@ final result = await tracking.exportTrip(
 - `RouteFormatConverter` converts GeoJSON, GPX and KML in memory, in all six
   directions.
 
-Export files are plaintext; delete them after sharing (`deleteExport()` removes
-a Track export).
+Export files are plaintext; delete them after sharing. `tracking.exportFiles`
+does that, and writes a copy for a share sheet that never reaches the phone's
+downloads.
 The opened controller also has the bounded V2 exporter, cleaned geometry, abort
 and erase; see [Export](https://github.com/amias-samir/flutter_background_location/blob/main/doc/export.md).
 
@@ -337,6 +461,24 @@ The details are in [Platform setup](https://github.com/amias-samir/flutter_backg
 **Stop** in the Android notification completes a single route. During a
 multi-day Trip it ends the day, and the Trip stays open.
 
+### Known limits
+
+- **Nothing can record** on an iPhone after the user swipes the app away or
+  switches Location Services off, nor on Android after **Force stop**. On
+  phones of some makers the same happens unless the user allows the app to
+  start by itself; see
+  [phones that stop apps](https://github.com/amias-samir/flutter_background_location/blob/main/doc/platform_setup.md#phones-that-stop-apps).
+- **A phone in a pocket records less.** Two phones on the same journey, one
+  open and one in a jacket pocket, differed by 2.5 % in distance.
+- **Battery is saved at stops only** with the default `adaptive` intent and
+  the activity permission. `walking`, `cycling` and `vehicle` record at the
+  full rate all day.
+- **Uploads run while the app does,** also in the background. After the app was
+  ended they wait until it opens; the points wait with them.
+- **One export holds up to 100,000 points,** about twelve long days. Export the
+  days of a longer Trip one by one.
+- **Google Play services are required** on Android.
+
 ## Storage, security, and privacy
 
 - SQLite is the source of truth. Native fixes are removed from the journal only
@@ -356,14 +498,17 @@ Your app is responsible for:
 
 - a clear in-app tracking indicator and a way to pause and complete;
 - explaining background, motion and step access;
-- its Play Console declaration, Data safety and App Store privacy answers,
-  including fitness data if you upload steps;
+- its Play Console declarations, Data safety and App Store privacy answers,
+  including fitness data if you upload steps; [Store
+  release](https://github.com/amias-samir/flutter_background_location/blob/main/doc/store_release.md)
+  has the forms with suggested wording;
 - a retention policy, and deleting plaintext exports.
 
 ## Production checklist
 
 - Use product-specific permission and notification text.
-- Test on physical Android and iOS devices; simulators are insufficient.
+- Test on physical Android and iOS devices; simulators are insufficient. To try
+  your screens on one, [let it report a speed](https://github.com/amias-samir/flutter_background_location/blob/main/doc/integration_guide.md#trying-it-on-an-emulator).
 - Measure multi-hour route fidelity and battery drain together.
 - Test denied, revoked and reduced-accuracy permissions, disabled location
   services, and OEM battery restrictions.
@@ -377,17 +522,21 @@ Your app is responsible for:
 The [example](https://github.com/amias-samir/flutter_background_location/tree/main/example)
 is a complete Material app built on `openWithTrips()`:
 
-- A single home screen shows the current session and the tracking preferences
-  (pickers). Its bottom bar offers only the actions the lifecycle allows now:
-  Start, Pause, Resume, End day, Start day N and Complete Trip.
-- One tap on Start leads from a fresh install to recording. A setup card shows
-  what is missing, and a live line tells whether positions are arriving.
-- A History screen with a card per Trip (distance, moving and stopped time,
-  steps). Tap a card for its map; GeoJSON, KML and GPX export are in the card
-  menu.
-- A full-screen MapLibre map with a draggable sheet: figures, legend and the
-  stop list (tap a stop to see it on the map), plus a fit-route button. Debug
-  builds add gap markers, route views and a continuity toggle.
+- One tap on **Start** leads from a fresh install to recording: it explains the
+  background location once, asks for what is missing, and opens Settings when
+  only they can help.
+- While a route records, one screen shows the distance in large figures, the
+  time, stops and steps, the day of the Trip, and whether positions are
+  arriving. What the phone senses is folded away under **Details**.
+- There are never more than two buttons. **Finish…** asks whether the day or
+  the whole Trip is over; the next day starts with **Start day 2**.
+- The history has a card per Trip. Tap it for the map; GeoJSON, KML and GPX
+  export are in its menu.
+- The map numbers the stops as its list does, shows a Trip day by day, and
+  draws dashed lines where nothing was recorded. Debug builds add gap markers,
+  route views and a continuity toggle.
+- Screen readers hear when recording pauses or stops, and text at 200 % is not
+  cut.
 
 ```shell
 cd example && flutter run
@@ -402,7 +551,9 @@ cd example && flutter run
 | [Multi-day Trips](https://github.com/amias-samir/flutter_background_location/blob/main/doc/multi_day_trips.md) | End day, Continue trip, restore after restart, presentation, Trip export and deletion |
 | [Route details](https://github.com/amias-samir/flutter_background_location/blob/main/doc/route_details.md) | Stops, quality decisions, turn capture, summaries, steps, derived geometry, clean recording |
 | [Export](https://github.com/amias-samir/flutter_background_location/blob/main/doc/export.md) | Export options and formats, V2 exporter, format conversion, abort/delete/erase |
-| [Configuration](https://github.com/amias-samir/flutter_background_location/blob/main/doc/configuration.md) | Every `TrackingConfig` option, retention, battery behavior, mock locations |
+| [Configuration](https://github.com/amias-samir/flutter_background_location/blob/main/doc/configuration.md) | Every option of both configurations, retention, battery behavior, mock locations |
+| [Store release](https://github.com/amias-samir/flutter_background_location/blob/main/doc/store_release.md) | Google Play and App Store forms, with suggested wording |
+| [Error codes](https://github.com/amias-samir/flutter_background_location/blob/main/doc/error_codes.md) | Every `TrackingException` code: what happened and what to do |
 
 ---
 

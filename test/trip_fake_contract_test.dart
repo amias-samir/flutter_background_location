@@ -1,11 +1,30 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker_testing.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
 import 'native_session_fake.dart';
 import 'test_support.dart';
 
 const _owner = TrackingOwner(userId: 'user', organizationId: 'org');
+
+final class _Folders extends PathProviderPlatform {
+  _Folders(this.root);
+
+  final Directory root;
+
+  @override
+  Future<String?> getTemporaryPath() async => root.path;
+
+  @override
+  Future<String?> getDownloadsPath() async => root.path;
+
+  @override
+  Future<String?> getApplicationDocumentsPath() async => root.path;
+}
 
 /// One phone with an app on it: the real client or the public fake.
 final class _App {
@@ -111,9 +130,363 @@ void main() {
       late _App app;
       late TrackingTripController controller;
       setUp(() async {
+        final root = await Directory.systemTemp.createTemp('trip_contract');
+        addTearDown(() => root.delete(recursive: true));
+        final phoneFolders = PathProviderPlatform.instance;
+        PathProviderPlatform.instance = _Folders(root);
+        addTearDown(() => PathProviderPlatform.instance = phoneFolders);
         app = await open();
         controller = app.controller;
         addTearDown(app.close);
+      });
+
+      test('shows the Trip, its day and the buttons of the moment', () async {
+        // Trip, day, between days; End day, Continue, Complete Trip.
+        Future<(String?, int?, bool?, bool, bool, bool)> shown() async {
+          await Future<void>.delayed(Duration.zero);
+          final session = controller.currentSession;
+          final trip = session.currentTrip;
+          final actions = session.allowedActions;
+          return (
+            trip?.routeId?.split('_').first,
+            trip?.dayNumber,
+            trip?.isBetweenDays,
+            actions.canEndDay,
+            actions.canContinueTrip,
+            actions.canCompleteTrip,
+          );
+        }
+
+        const none = (null, null, null, false, false, false);
+        expect(await shown(), none);
+
+        final tour = await app.start('Tour');
+        const dayOne = ('Tour', 1, false, true, false, true);
+        expect(await shown(), dayOne);
+        expect(controller.currentSession.currentTrip!.id, tour);
+        await controller.pauseCurrentTrack();
+        expect(await shown(), dayOne, reason: 'a paused day can end');
+        await controller.resumeCurrentTrack();
+        expect(await shown(), dayOne);
+
+        await controller.endCurrentDay();
+        expect(await shown(), ('Tour', 1, true, false, true, true));
+        app.later();
+        await controller.continueTrip(tour);
+        expect(await shown(), ('Tour', 2, false, true, false, true));
+        await controller.endCurrentDay();
+
+        // Another Trip meanwhile, then the one still open again.
+        final errand = await app.start('Errand');
+        expect(await shown(), ('Errand', 1, false, true, false, true));
+        await controller.completeTrip(errand);
+        expect(await shown(), ('Tour', 2, true, false, true, true));
+        await controller.completeTrip(tour);
+        expect(await shown(), none);
+
+        // A route of its own has no day to end.
+        app.later();
+        await controller.startNewTrack(const TrackStartRequest(owner: _owner));
+        expect(await shown(), none);
+        await controller.completeCurrentTrack();
+        expect(await shown(), none);
+      });
+
+      test('forgets a Trip whose only day was aborted or erased', () async {
+        await app.start('Aborted');
+        await controller.privacy.abortCurrentTrack(
+          const AbortTrackRequest(),
+        );
+        expect(controller.currentSession.currentTrip, isNull);
+
+        final erased = await app.start('Erased');
+        await controller.endCurrentDay();
+        expect(controller.currentSession.currentTrip?.id, erased);
+        await controller.privacy.eraseTrackEverywhere(
+          EraseTrackRequest(trackId: erased, confirmed: true),
+        );
+        expect(controller.currentSession.currentTrip, isNull);
+      });
+
+      test('keeps the Trips of another account to itself', () async {
+        await app.start('Private');
+        await controller.endCurrentDay();
+        expect(controller.currentSession.allowedActions.canContinueTrip, true);
+
+        await controller.switchOwner(
+          const TrackingOwner(userId: 'other', organizationId: 'org'),
+        );
+        expect(controller.currentSession.currentTrip, isNull);
+        expect(controller.currentSession.allowedActions.canContinueTrip, false);
+      });
+
+      test('shows no Trip of the previous account after a switch', () async {
+        await app.start('Private');
+        await controller.endCurrentDay();
+        const next = TrackingOwner(userId: 'other', organizationId: 'org');
+        final leaks = <String>[];
+        void look(TrackingSessionSnapshot session, String where) {
+          if (controller.currentOwner.userId != next.userId) return;
+          if (session.currentTrip != null ||
+              session.allowedActions.canContinueTrip) {
+            leaks.add(where);
+          }
+        }
+
+        final sessions = controller.sessionStream
+            .listen((session) => look(session, 'the stream'));
+        addTearDown(sessions.cancel);
+        await Future<void>.delayed(Duration.zero);
+
+        // The app looks again at the phone while the account is switched.
+        var switched = false;
+        final switching =
+            controller.switchOwner(next).whenComplete(() => switched = true);
+        while (!switched) {
+          unawaited(controller.checkReadiness());
+          await Future<void>.delayed(Duration.zero);
+          look(controller.currentSession, 'the current session');
+        }
+        await switching;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        look(controller.currentSession, 'the session at the end');
+        expect(leaks, isEmpty);
+      });
+
+      test('exports only what is finished, unless asked for more', () async {
+        const format = TrackExportFormat.gpx;
+        const snapshot = TrackExportOptions(allowIncompleteTrackSnapshot: true);
+        final files = controller.exportFiles;
+        final trip = await app.start('Open');
+
+        // While it records, and between two days for the Trip.
+        for (final export in <Future<Object?> Function()>[
+          () => controller.exportTrack(trackId: trip, format: format),
+          () => files.prepareTrackForSharing(trackId: trip, format: format),
+        ]) {
+          await expectLater(
+            export(),
+            refused<TrackingStorageException>('export_track_incomplete'),
+          );
+        }
+        await controller.exportTrack(
+          trackId: trip,
+          format: format,
+          options: snapshot,
+        );
+        app.later();
+        await controller.endCurrentDay();
+        await controller.exportTrack(trackId: trip, format: format);
+        for (final export in <Future<Object?> Function()>[
+          () => controller.exportTrip(tripId: trip, format: format),
+          () => files.prepareTripForSharing(tripId: trip, format: format),
+        ]) {
+          await expectLater(
+            export(),
+            refused<TrackingStorageException>('export_trip_incomplete'),
+          );
+        }
+        await controller.exportTrip(
+          tripId: trip,
+          format: format,
+          options: snapshot,
+        );
+
+        await controller.completeTrip(trip);
+        await controller.exportTrip(tripId: trip, format: format);
+        await expectLater(
+          controller.exportTrip(
+            tripId: trip,
+            format: format,
+            options: const TrackExportOptions(
+              geometry: DerivedTrackGeometry('run'),
+            ),
+          ),
+          refused<TrackingStorageException>(
+            'trip_derived_geometry_unsupported',
+          ),
+        );
+        await expectLater(
+          controller.exportTrack(trackId: 'unknown', format: format),
+          refused<TrackingOwnershipException>('owner_scope_conflict'),
+        );
+      });
+
+      test('a V2 export says in its result what went wrong', () async {
+        final trip = await app.start('Open');
+        for (final (id, code) in <(String, String)>[
+          (trip, 'export_track_incomplete'),
+          ('unknown', 'track_not_found_in_owner_scope'),
+        ]) {
+          final operation = await controller.exports.exportTrackV2(
+            TrackExportRequest(trackId: id, format: TrackExportFormat.gpx),
+          );
+          await expectLater(
+            operation.result,
+            refused<TrackingException>(code),
+          );
+        }
+      });
+
+      test('completes a Trip whose last day was aborted', () async {
+        final trip = await app.start('Tour');
+        app.later();
+        await controller.endCurrentDay();
+        app.later();
+        await controller.continueTrip(trip);
+        await controller.privacy.abortCurrentTrack(const AbortTrackRequest());
+        expect(controller.currentSession.currentTrip?.id, trip);
+
+        final done = await controller.completeTrip(trip);
+        expect(done.trip.status, TripStatus.completed);
+        expect(controller.currentSession.currentTrip, isNull);
+        await controller.deleteTrip(trip);
+        expect(await controller.getTrip(trip), isNull);
+      });
+
+      test('answers for an unknown route with the same codes', () async {
+        const unknown = 'unknown';
+        for (final read in <Future<Object?> Function()>[
+          () => controller.summaries.routeSummary(unknown),
+          () => controller.summaries.tripSummary(unknown),
+          () => controller.maps.loadTrackMap(unknown),
+          () => controller.maps.loadTripMap(unknown),
+          () => controller.stops.listTrackStops(unknown),
+          () => controller.stops.listTripStops(unknown),
+          () => controller.geometry.listDerivedGeometry(unknown),
+          () => controller.geometry.loadTrackGeometry(unknown),
+        ]) {
+          await expectLater(
+            read(),
+            refused<TrackingOwnershipException>('owner_scope_conflict'),
+          );
+        }
+        for (final read in <Future<Object?> Function()>[
+          () => controller.quality.trackQualitySummary(unknown),
+          () => controller.managedExports.listManagedExports(unknown),
+          () => controller.privacy.deleteRecordedTrack(
+                const DeleteTrackRequest(trackId: unknown, confirmed: true),
+              ),
+          () => controller.privacy.eraseTrackEverywhere(
+                const EraseTrackRequest(trackId: unknown, confirmed: true),
+              ),
+        ]) {
+          await expectLater(
+            read(),
+            refused<TrackingOwnershipException>(
+              'track_not_found_in_owner_scope',
+            ),
+          );
+        }
+        await expectLater(
+          controller.quality.tripQualitySummary(unknown),
+          refused<TrackingOwnershipException>('trip_not_found_in_owner_scope'),
+        );
+        await expectLater(
+          controller.managedExports.deleteManagedExport(unknown),
+          refused<TrackingOwnershipException>(
+            'managed_export_not_found_in_owner_scope',
+          ),
+        );
+      });
+
+      test('summarizes and draws a recording and an ended day', () async {
+        final trip = await app.start('trip');
+        final live = await controller.maps.loadTrackMap(trip);
+        expect(live.views.last, RouteGeometryView.raw);
+        app.later();
+        await controller.endCurrentDay();
+
+        final summary = await controller.summaries.routeSummary(trip);
+        expect(summary.segmentCount, 1);
+        expect(summary.stopCount, 0);
+        expect(summary.endedAt, isNotNull);
+        expect((await controller.summaries.tripSummary(trip)).legCount, 1);
+
+        for (final map in <RouteMap>[
+          await controller.maps.loadTrackMap(trip),
+          await controller.maps.loadTripMap(trip),
+        ]) {
+          expect(map.view, RouteGeometryView.cleaned);
+          expect(map.views, <RouteGeometryView>[
+            RouteGeometryView.cleaned,
+            RouteGeometryView.raw,
+          ]);
+        }
+        await expectLater(
+          controller.maps.loadTrackMap(trip, isCancelled: () => true),
+          refused<TrackingException>('route_map_cancelled'),
+        );
+      });
+
+      test('aborts, deletes and erases by the same rules', () async {
+        final privacy = controller.privacy;
+        await expectLater(
+          privacy.abortCurrentTrack(const AbortTrackRequest()),
+          refused<TrackingConflictException>('no_abortable_track'),
+        );
+        final trip = await app.start('trip');
+        await expectLater(
+          privacy.deleteRecordedTrack(DeleteTrackRequest(trackId: trip)),
+          refused<TrackingConflictException>(
+            'destructive_action_not_confirmed',
+          ),
+        );
+        await expectLater(
+          privacy.deleteRecordedTrack(
+            DeleteTrackRequest(trackId: trip, confirmed: true),
+          ),
+          refused<TrackingConflictException>('track_not_deletable'),
+        );
+        app.later();
+        await controller.endCurrentDay();
+        app.later();
+        final second = (await controller.continueTrip(trip)).leg.trackId;
+
+        // One day of several can't go alone.
+        for (final remove in <Future<Object> Function()>[
+          () => privacy.deleteRecordedTrack(
+                DeleteTrackRequest(trackId: trip, confirmed: true),
+              ),
+          () => privacy.eraseTrackEverywhere(
+                EraseTrackRequest(trackId: trip, confirmed: true),
+              ),
+        ]) {
+          await expectLater(
+            remove(),
+            refused<TrackingStorageException>('track_is_trip_leg'),
+          );
+        }
+        expect(await app.current(), (trip, TrackerLifecycle.tracking));
+
+        // Aborting a day keeps the Trip and its earlier days.
+        await privacy.abortCurrentTrack(const AbortTrackRequest(reason: 'why'));
+        final aborted = (await controller.getTrack(second))!;
+        expect(
+          (aborted.status, aborted.terminalReasonCode),
+          (TrackStatus.failed, 'cancelled_by_host'),
+        );
+        final kept = (await controller.getTrip(trip))!;
+        expect((kept.status, kept.legCount), (TripStatus.suspended, 2));
+
+        // A route is erased while it records.
+        final erased = await app.start('erased');
+        await privacy.eraseTrackEverywhere(
+          EraseTrackRequest(trackId: erased, confirmed: true),
+        );
+        expect(await app.current(), (null, TrackerLifecycle.idle));
+        expect(await controller.getTrip(erased), isNull);
+
+        final single = await app.start('single');
+        await privacy.abortCurrentTrack(const AbortTrackRequest());
+        expect(
+          (await controller.getTrip(single))!.status,
+          TripStatus.failed,
+        );
+        await privacy.deleteRecordedTrack(
+          DeleteTrackRequest(trackId: single, confirmed: true),
+        );
+        expect(await controller.getTrip(single), isNull);
       });
 
       test('continues no Trip while another one records', () async {

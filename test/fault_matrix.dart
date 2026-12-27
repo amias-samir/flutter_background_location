@@ -255,6 +255,7 @@ Future<void> _checkTruth(
     if (active.isNotEmpty) problem('nothing records, stored active: $active');
     if (session.isRecordingNow) problem('nothing records, the app shows it');
   }
+  if (settled) await _checkTrip(lab, problem);
   final actions = session.allowedActions;
   if (actions.commandInProgress) problem('stuck in ${shown.name}');
   if (!actions.canStartNew &&
@@ -284,6 +285,33 @@ Future<void> _checkTruth(
       problem('${row['id']} is stored after a later fix');
     }
     newest[track] = position;
+  }
+}
+
+/// The session shows the Trip that is stored as open, and no other.
+Future<void> _checkTrip(
+  PhoneLab lab,
+  void Function(String text) problem,
+) async {
+  final track = lab.session.currentTrack;
+  final owner = lab.tracking.currentOwner;
+  final open = track == null
+      ? await lab.query(
+          "SELECT id FROM trips WHERE status = 'suspended' AND user_id = ? "
+          'AND organization_id = ? ORDER BY started_at DESC LIMIT 1',
+          <Object?>[owner.userId, owner.organizationId],
+        )
+      : await lab.query(
+          'SELECT trips.id FROM trips JOIN trip_operations AS started '
+          'ON started.trip_id = trips.id '
+          "AND started.operation_type IN ('start', 'continueTrip') "
+          'WHERE trips.current_leg_track_id = ? LIMIT 1',
+          <Object?>[track.id],
+        );
+  final stored = open.isEmpty ? null : open.first['id'];
+  if (lab.session.currentTrip?.id != stored) {
+    problem('the open Trip is $stored, the app shows '
+        '${lab.session.currentTrip?.id}');
   }
 }
 

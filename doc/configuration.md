@@ -1,7 +1,28 @@
 # Configuration
 
-Accuracy presets, every `TrackingConfig` option, history retention, phone
-backups, battery behavior and mock-location evidence. Back to the [README](../README.md).
+Every option of `TrackingConfiguration` (the package) and `TrackingConfig` (one
+route), the accuracy presets, history retention, phone backups, battery
+behavior and mock-location evidence. Back to the [README](../README.md).
+
+## Package configuration
+
+Pass a `TrackingConfiguration` once, when the app opens the package. None of
+its options has to be set:
+
+| Option | Default | Purpose |
+|---|---:|---|
+| `defaultTrackingConfig` | `TrackingConfig()` | The [tracking configuration](#tracking-configuration) of every route started without one |
+| `recordRetentionPolicy` | `keepAll` | Whether older routes are kept ([below](#retaining-track-history)) |
+| `includeRoutesInBackup` | `false` | Whether the phone's own backup contains the routes ([below](#phone-backups)) |
+| `recordingDetail` | `automatic` | How much is stored beside the route: everything in debug builds, a clean route in profile and release builds ([details](route_details.md#release-builds-record-a-clean-route)) |
+| `databaseName` | `flutter_background_location.sqlite` | File name of the route database. Never change it in a published app: the routes stay in the old file |
+| `exportDirectoryName` | `flutter_background_location` | Folder of the exported files |
+| `maximumUploadBatchPointCount` | 100 | Most points in one upload batch |
+| `maximumUploadBatchBytes` | 256 KiB | Largest size of one upload batch |
+| `uploadLeaseDuration` | 2 minutes | Time limit of one call to your uploader; afterwards the batch counts as failed and is sent again |
+| `uploadInitialBackoff` | 5 seconds | Wait after the first failed upload; it doubles with every further one |
+| `uploadMaximumBackoff` | 15 minutes | Longest wait between two attempts |
+| `uploadRecoveryInterval` | 30 seconds | How soon the package looks for uploads left over from before; doubles to 15 minutes |
 
 ## Retaining track history
 
@@ -115,7 +136,16 @@ for example, `TrackingAccuracy.high.maximumAcceptedAccuracyMeters`.
 | `motionEvidenceFreshness` | 30 seconds | Expire stale fused-motion evidence |
 | `maximumProviderFixAge` | 5 minutes | Reject genuinely stale provider fixes while retaining delayed background batches |
 | `mockLocationPolicy` | `flag` | Allow, flag, or reject detected mock fixes |
-| `largeGapThreshold` | 5 minutes | Flag long gaps between accepted fixes |
+| `minimumStopDuration` | 5 minutes | Shortest stay that counts as a [stop](route_details.md#stops) |
+| `captureIntent` | `adaptive` | Saves battery while still and records stops. `walking`, `cycling` and `vehicle` record every 3 seconds and never rest ([details](route_details.md#capture-intent-and-motion-evidence)) |
+| `stationaryLocationAccuracy` | like `locationAccuracy` | Native request accuracy while the route rests |
+| `firstFixTimeout` | 45 seconds (`precised` 30, `medium` 90, `low` 120) | Wait for the first fix before the session reports `firstFixTimedOut`. Recording goes on |
+| `callbackHealthWarningThreshold` | 2 minutes | Silence between two fixes that is recorded as a possible gap |
+| `acceptedGeometryGapThreshold` | 5 minutes | Time between two accepted fixes that is recorded as a possible gap |
+| `continuityPolicy` | `conservative` | Whether a gap nothing explains splits the route. `preferContinuous` joins it while the recording was active |
+| `motionFusionMode` | `platformActivityOnly` | `lowPowerSensorFusion` adds steps and significant motion, `enhancedSensorFusion` also short accelerometer and gyroscope probes. iPhone apps need the motion text in `Info.plist` |
+| `sensorProbeDuration`, `sensorProbeCooldown`, `sensorProbeMaximumDurationPerHour` | 4 seconds, 20 seconds, 3 minutes | Limits of those probes: length, pause between two, and total per hour |
+| `staleActivityFallback`, `unknownMotionFallback` | `keepMovingProfile` | What to do when the activity reading is old or says nothing: record at the moving rate, or keep the current one (`preserveCurrentProfile`) |
 | `batchPointCount` | 25 | Point threshold for an optional uploader |
 | `batchMaxAge` | 2 minutes | Time threshold for an optional uploader |
 | `iosTerminationRecoveryMode` | `significantChange` | Whether a route goes on by itself after iOS ended the app; `interrupted` leaves it to the user ([details](platform_setup.md#when-ios-takes-the-location-away-or-ends-the-app)) |
@@ -169,7 +199,7 @@ final engine = AdaptiveBatteryPolicyEngine(
   ),
 );
 final coordinator = AdaptiveTrackingCoordinator(
-  controller: tracking as TrackingConfigurationController,
+  controller: tracking.liveConfig,
   engine: engine,
 );
 final decision = await coordinator.observe(

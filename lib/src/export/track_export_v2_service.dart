@@ -11,8 +11,10 @@ import '../domain/native_tracking_protocol.dart';
 import '../domain/tracking_error.dart';
 import '../domain/tracking_start.dart';
 import '../storage/track_repository.dart';
+import 'export_files.dart';
 import 'export_folder.dart';
 import 'incremental_track_export.dart';
+import 'share_folder.dart';
 import 'track_export_service.dart';
 
 typedef ExportDirectoryProvider = Future<Directory> Function();
@@ -143,12 +145,10 @@ final class TrackExportServiceV2
       );
     }
 
-    final cacheRoot = await _shareCacheDirectoryProvider();
-    final cacheDirectory = Directory(
-      path_util.join(cacheRoot.path, 'flutter_background_location_share'),
-    );
-    await cacheDirectory.create(recursive: true);
-    await _sweepStaleShareFiles(cacheDirectory);
+    final cacheDirectory = await ShareFolder(
+      _shareCacheDirectoryProvider,
+      staleAfter: staleShareFileAge,
+    ).open();
     final safeName = sanitizeExportFileName(result.destination.displayName);
     final destination = File(
       path_util.join(
@@ -169,7 +169,8 @@ final class TrackExportServiceV2
             message: 'The export destination cannot be copied for sharing.',
           );
         }
-        final copied = await _methodChannel.invokeMethod<Object?>(
+        final copied = await callExport<Object?>(
+          _methodChannel,
           'copyExportToCacheV2',
           <String, Object?>{
             'contentUri': contentUri.toString(),
@@ -189,7 +190,7 @@ final class TrackExportServiceV2
           message: 'The owner scope changed during share preparation.',
         );
       }
-      return _PreparedTrackShareFile(
+      return ShareFile(
         file: destination,
         allowedRoot: cacheDirectory.path,
         mimeType: result.destination.mimeType,
@@ -262,7 +263,8 @@ final class TrackExportServiceV2
     final destination = (await _current(record.destination))!;
     final bool removed;
     if (_useAndroidNativeDestination) {
-      removed = await _methodChannel.invokeMethod<bool>(
+      removed = await callExport<bool>(
+            _methodChannel,
             'deleteExportDestinationV2',
             <String, Object?>{
               if (destination.contentUri case final uri?)
@@ -359,19 +361,6 @@ final class TrackExportServiceV2
     }
   }
 
-  Future<void> _sweepStaleShareFiles(Directory directory) async {
-    final threshold = DateTime.now().toUtc().subtract(staleShareFileAge);
-    await for (final entity in directory.list(followLinks: false)) {
-      if (entity is! File) continue;
-      try {
-        final modified = (await entity.stat()).modified.toUtc();
-        if (modified.isBefore(threshold)) await entity.delete();
-      } on FileSystemException {
-        // Best-effort cleanup must not prevent a new share operation.
-      }
-    }
-  }
-
   static Future<void> _copyLocalFile(File source, File destination) async {
     if (!await source.exists()) {
       throw const TrackingExportException(
@@ -425,68 +414,57 @@ final class _AndroidDownloadsV2Sink implements IncrementalExportSink {
   @override
   Future<void> open(IncrementalExportDescriptor descriptor) async {
     _descriptor = descriptor;
-    try {
-      final raw = await channel.invokeMethod<Object?>(
-        'beginExportToDownloadsV2',
-        <String, Object?>{
-          'directoryName': directoryName,
-          'fileName': sanitizeExportFileName(descriptor.fileName),
-          'mimeType': descriptor.mimeType,
-        },
-      );
-      final map = _asMap(raw);
-      final handleId = map['handleId'] as String?;
-      if (handleId == null || handleId.isEmpty) {
-        throw const FormatException('Native export handle is missing.');
-      }
-      _handleId = handleId;
-    } on PlatformException catch (error) {
-      throw _nativeExportError(error);
+    final raw = await callExport<Object?>(
+      channel,
+      'beginExportToDownloadsV2',
+      <String, Object?>{
+        'directoryName': directoryName,
+        'fileName': sanitizeExportFileName(descriptor.fileName),
+        'mimeType': descriptor.mimeType,
+      },
+    );
+    final map = _asMap(raw);
+    final handleId = map['handleId'] as String?;
+    if (handleId == null || handleId.isEmpty) {
+      throw const FormatException('Native export handle is missing.');
     }
+    _handleId = handleId;
   }
 
   @override
   Future<void> addUtf8(List<int> bytes) async {
     final handleId = _requireOpenHandle();
-    try {
-      for (var offset = 0;
-          offset < bytes.length;
-          offset += _maximumChunkBytes) {
-        final end = (offset + _maximumChunkBytes).clamp(0, bytes.length);
-        await channel.invokeMethod<Object?>(
-          'appendExportToDownloadsV2',
-          <String, Object?>{
-            'handleId': handleId,
-            'bytes': Uint8List.fromList(bytes.sublist(offset, end)),
-          },
-        );
-      }
-    } on PlatformException catch (error) {
-      throw _nativeExportError(error);
+    for (var offset = 0; offset < bytes.length; offset += _maximumChunkBytes) {
+      final end = (offset + _maximumChunkBytes).clamp(0, bytes.length);
+      await callExport<Object?>(
+        channel,
+        'appendExportToDownloadsV2',
+        <String, Object?>{
+          'handleId': handleId,
+          'bytes': Uint8List.fromList(bytes.sublist(offset, end)),
+        },
+      );
     }
   }
 
   @override
   Future<TrackExportDestination> commit() async {
     final handleId = _requireOpenHandle();
-    try {
-      final raw = await channel.invokeMethod<Object?>(
-        'commitExportToDownloadsV2',
-        <String, Object?>{'handleId': handleId},
+    final raw = await callExport<Object?>(
+      channel,
+      'commitExportToDownloadsV2',
+      <String, Object?>{'handleId': handleId},
+    );
+    final destination = TrackExportDestination.fromMap(_asMap(raw));
+    final descriptor = _descriptor;
+    if (descriptor == null || destination.mimeType != descriptor.mimeType) {
+      throw const FormatException(
+        'Native export destination metadata does not match the request.',
       );
-      final destination = TrackExportDestination.fromMap(_asMap(raw));
-      final descriptor = _descriptor;
-      if (descriptor == null || destination.mimeType != descriptor.mimeType) {
-        throw const FormatException(
-          'Native export destination metadata does not match the request.',
-        );
-      }
-      _committed = true;
-      _destination = destination;
-      return destination;
-    } on PlatformException catch (error) {
-      throw _nativeExportError(error);
     }
+    _committed = true;
+    _destination = destination;
+    return destination;
   }
 
   @override
@@ -495,7 +473,8 @@ final class _AndroidDownloadsV2Sink implements IncrementalExportSink {
     _handleId = null;
     if (handleId == null) return;
     try {
-      await channel.invokeMethod<Object?>(
+      await callExport<Object?>(
+        channel,
         'abortExportToDownloadsV2',
         <String, Object?>{
           'handleId': handleId,
@@ -523,46 +502,5 @@ final class _AndroidDownloadsV2Sink implements IncrementalExportSink {
     if (value is Map<Object?, Object?>) return value;
     if (value is Map) return value.cast<Object?, Object?>();
     throw const FormatException('Native export response must be a map.');
-  }
-
-  static TrackingExportException _nativeExportError(PlatformException error) =>
-      TrackingExportException(
-        code: error.code,
-        message: error.message ?? 'The native export operation failed.',
-        cause: error.details,
-      );
-}
-
-final class _PreparedTrackShareFile implements PreparedTrackShareFile {
-  const _PreparedTrackShareFile({
-    required this.file,
-    required this.allowedRoot,
-    required this.mimeType,
-    required this.displayName,
-  });
-
-  final File file;
-  final String allowedRoot;
-
-  @override
-  String get path => file.path;
-
-  @override
-  final String mimeType;
-
-  @override
-  final String displayName;
-
-  @override
-  Future<void> delete() async {
-    final root = path_util.normalize(path_util.absolute(allowedRoot));
-    final candidate = path_util.normalize(path_util.absolute(file.path));
-    if (!path_util.isWithin(root, candidate)) {
-      throw const TrackingExportException(
-        code: 'unsafe_share_cache_path',
-        message: 'The prepared share file is outside the managed cache.',
-      );
-    }
-    if (await file.exists()) await file.delete();
   }
 }

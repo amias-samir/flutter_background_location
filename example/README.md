@@ -6,17 +6,18 @@ This app demonstrates the package's recommended integration in three screens.
 
 - a setup card while something is missing, with the next step in plain words
   and one button. It is gone once the phone is ready;
-- the current session: lifecycle, route name, activity, GPS uncertainty in
-  metres, distance and start time, and while recording a line that says "Last
-  position 6 s ago" or "Searching for GPS…" (debug builds add activity
-  confidence, fused motion, capture profile, fix, sequence and mock evidence);
-- tracking preferences as tiles that open a picker: accuracy, capture intent,
-  motion evidence (platform, low-power or enhanced sensor fusion) and the
-  multi-day display, plus Keep all / Latest only history retention. They are
-  locked while a route is open;
-- a bottom bar with only the actions the session allows now: Start, Pause,
-  Resume, End day and Complete Trip (both confirmed), and between two days
-  "Start day 2" and "Complete Trip";
+- while a route is open, one card with the day, the route's name, a large
+  distance, time, stops and steps, and a line that says "Last position 6 s
+  ago", "Weak GPS" or what keeps the phone from recording, with a button that
+  fixes it. **Details** unfolds the settings, the position's uncertainty and
+  the activity (debug builds add confidence, motion, profile, fix, sequence and
+  mock evidence);
+- while no route is open, the settings for the next one: accuracy and travel
+  mode, and under **More settings** motion sensors, days on the map, and
+  whether finished routes are kept;
+- a bottom bar with at most two buttons: **Start**; **Pause** or **Resume** and
+  **Finish…**, which asks whether the day or the whole Trip is over; between two
+  days **Start day 2** and **Finish**;
 - "Check setup" in the app bar, which lists what is missing and fixes it, app
   and battery settings, and owner-conflict recovery that pauses and preserves a
   previous owner's local capture after confirmation;
@@ -29,13 +30,14 @@ menu holds Continue completed Trip or Start day N, GeoJSON, KML, GPX and
 cleaned GPX export with user-named files, a diagnostic GeoJSON export (debug
 only), and confirmed deletion.
 
-**Map** shows the whole Trip full screen with MapLibre and the muted
-OpenFreeMap Positron style, with a green S where the route starts, blue stops
-and a red E where it ends. A draggable sheet holds the distance, moving and
-stopped time, steps, the legend and the stop list. Tapping a stop collapses the
-sheet and shows the stop on the map; a button fits the whole route. When the
-map background cannot load, the route is still drawn, with a message and
-**Retry**.
+**Map** shows the whole Trip or one of its days full screen with MapLibre and
+the muted OpenFreeMap Positron style, with a green S where the route starts,
+numbered blue stops and a red E where it ends. Dashed lines join parts between
+which nothing was recorded, when the Trip asks for it. A draggable sheet holds
+the distance, moving and stopped time, steps, the legend and the stop list.
+Tapping a stop collapses the sheet and shows the stop on the map; a button fits
+the whole route. When the map background cannot load, the route is still drawn,
+with a message and **Retry**.
 Debug builds add orange gap and yellow uncertain-stretch markers, the
 Reviewed / Cleaned / Raw route views and the three-mode continuity menu.
 
@@ -49,8 +51,10 @@ The example is split into copyable integration units:
 - `lib/setup_card.dart` turns the readiness into one step with one button;
 - `lib/recording_line.dart` tells whether positions are arriving;
 - `lib/messages.dart` turns error codes and setup findings into plain language;
-- `lib/tracking_controls.dart` contains the session card, the preference tiles
-  and the session-driven action bar;
+- `lib/recording_card.dart` contains the card of the open route, of the time
+  between two days and of a phone that is ready;
+- `lib/tracking_controls.dart` contains the settings for the next route and the
+  session-driven action bar;
 - `lib/history_page.dart` contains the history screen and the home tile that
   opens it;
 - `lib/recorded_trips_section.dart` presents each Trip as one card with its
@@ -63,9 +67,9 @@ The example is split into copyable integration units:
 - `lib/route_totals.dart` adapts the stored `RouteSummary` and `TripSummary`
   for the cards and the map sheet; the example computes nothing itself;
 - `lib/ui_kit.dart` holds the shared widgets: stat tiles, status pills,
-  preference pickers and history cards;
-- `lib/tracking_dialogs.dart` contains the name, confirmation and setup-check
-  dialogs.
+  preference pickers, history cards and what a screen reader announces;
+- `lib/tracking_dialogs.dart` contains the location explanation and the name,
+  finish, confirmation and setup-check dialogs.
 
 ## Run the example
 
@@ -77,24 +81,25 @@ flutter run
 Use a physical device for background, screen-lock, activity, mock-signal, OEM,
 and battery tests. Simulator/emulator success is not production validation.
 
-When **Start** is pressed, the example asks for whatever permission is still
-missing, then for a route name. The plugin normalizes whitespace to underscores and adds a UTC timestamp suffix before
-storing it as `Track.routeId`; for example, `Morning delivery route` becomes
-`Morning_delivery_route_20260819_091530_123456`. Recorded-route cards and
-default export names use this readable identifier while the internal track ID
-continues to manage lifecycle operations.
+When **Start** is pressed, the example explains why it needs the location, asks
+for whatever permission is still missing, then offers a route name that can stay
+as it is. The plugin normalizes whitespace to underscores and adds a UTC
+timestamp suffix before storing it as `Track.routeId`; for example, `Morning delivery route` becomes
+`Morning_delivery_route_20260819_091530_123456`. The cards show it without the
+suffix, default export names use all of it, and the internal track ID continues
+to manage lifecycle operations.
 
-The History retention control starts with **Keep all** selected. Every completed Trip
+**Finished routes** starts with **Keep all** selected. Every completed Trip
 therefore remains in history until the user deletes it or changes the selector
 to **Latest only** before starting another Trip. Choosing **Latest only** asks
 first and says how many routes it will delete. Continuing a retained Trip never
 deletes its earlier daily legs.
 
-**End day** stops the native service, completes the current daily Track leg,
-and leaves the Trip suspended without active location battery use, after a
-confirmation. **Start day 2** (and so on) creates one new immutable Track leg
-under the same Trip ID. The Stop button in the Android notification ends the
-day the same way. **Complete Trip** is reserved for the final destination and requires confirmation. A
+**Finish… → Day 1** stops the native service, completes the current daily Track
+leg, and leaves the Trip suspended without active location battery use. **Start
+day 2** (and so on) creates one new immutable Track leg under the same Trip ID.
+**End day** in the Android notification does the same. **Finish… → The whole
+Trip** is for the final destination. A
 completed Trip can be deliberately continued after another confirmation unless
 its final revision was already acknowledged by a configured Trip uploader.
 
@@ -133,15 +138,15 @@ between accepted anchors in the same segment after rejected fixes. Genuine
 Pause, interruption, and overnight inferred connectors remain excluded.
 
 Activity confidence (shown in debug builds) and location uncertainty are
-intentionally separate in the session card. `unknown 40%` means the platform is unsure about the activity;
+intentionally separate under **Details**. `unknown 40%` means the platform is unsure about the activity;
 it does not mean location is 40% accurate. GPS uncertainty is shown in metres,
 and stale activity is labeled stale instead of repeating an old percentage.
 
 The example widget tests inject `FakeTrackingController` from
 `flutter_background_location_tracker_testing.dart`; they exercise a fresh
-install from "denied" to recording, interrupted restoration, the home layout on small and large-text screens, the actions the
-bar offers, every history card action, the map sheet's stops, the views clean
-builds hide, and pause-safe map segments without method channels, a device, or filesystem access. The public testing
+install from "denied" to recording, interrupted restoration, the home layout on
+small and large-text screens, the actions the bar offers, every history card
+action, the map's days, stops and dashed lines, the views clean builds hide, and pause-safe map segments without method channels, a device, or filesystem access. The public testing
 library also includes deterministic clocks, synthetic routes, permission
 fixtures, a temporary SQLite fixture, and faultable adapter/export doubles.
 
@@ -225,13 +230,13 @@ activity and battery-optimization behavior.
 
 One tap on **Start** leads through this sequence:
 
-1. Open the example and tap **Start** while it is visible.
+1. Open the example and tap **Start** while it is visible. Read why the app
+   needs the location, also while it is closed, and continue.
 2. Select **Precise** and **While using the app** in the foreground location
    prompt.
 3. On Android 9 and earlier, this foreground grant satisfies the older
    background permission model.
-4. Read why the app records in the background and continue. On Android 10,
-   accept the separate **Allow all the time** prompt.
+4. On Android 10, accept the separate **Allow all the time** prompt.
 5. On Android 11 and later, the location page of the app's settings opens.
    Select **Allow all the time**, keep **Use precise location** enabled, and go
    back to the app, which goes on by itself.
@@ -293,10 +298,11 @@ The package supports iOS 13 and later, so it uses the modern
 The plugin requires Location Services, **Precise Location**, and **Always**
 authorization before background tracking starts:
 
-1. Tap **Start** and choose **Allow While Using App**. Do not choose **Allow
-   Once** when you intend to enable Always access.
-2. Return to the Start flow after the app explains why the active track must
-   continue in the background. The plugin then requests Always authorization.
+1. Tap **Start** and read why the app needs the location, also while it is
+   closed.
+2. Choose **Allow While Using App**. Do not choose **Allow Once** when you
+   intend to enable Always access. The plugin then requests Always
+   authorization.
 3. Choose **Change to Always Allow** when iOS presents the elevation prompt.
    iOS controls when this prompt appears.
 4. If authorization remains When In Use, is denied, or Precise Location is
@@ -305,8 +311,8 @@ authorization before background tracking starts:
 5. Return to the app and tap **Start** again. Tracking begins only after
    `canTrackInBackground` becomes true.
 
-Do not repeatedly trigger system prompts. Show a clear explanation before the
-Always request and respect the user's decision. Motion permission can be denied
+Do not repeatedly trigger system prompts. Show a clear explanation once, before
+the first location question, and respect the user's decision. Motion permission can be denied
 without stopping the route, but activity becomes unknown and stationary battery
 optimization stays conservative.
 

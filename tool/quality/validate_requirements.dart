@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'generate_error_codes.dart' show errorCodesPage, errorCodesPagePath;
+
 const _path = 'tool/quality/requirements.yaml';
 const _errorCodePath = 'tool/quality/error_codes.yaml';
 const _ignoredMaintainerDocsPrefix = 'plugin_documents/';
@@ -185,7 +187,7 @@ RequirementsReport validateRequirements({String root = '.'}) {
   final lines = file.readAsLinesSync();
   final errors = <String>[];
   final ids = _validateWorkPackageIds(lines, errors);
-  _validateEvidencePaths(lines, errors);
+  _validateEvidencePaths(root, lines, errors);
   final compatibility = _validateSections(lines, errors);
   _validateCompatibilityAgainstCode(root, compatibility, errors);
   _validateReleaseMetadata(root, errors);
@@ -223,17 +225,28 @@ Set<String> _validateWorkPackageIds(List<String> lines, List<String> errors) {
   return ids;
 }
 
-void _validateEvidencePaths(List<String> lines, List<String> errors) {
+void _validateEvidencePaths(
+  String root,
+  List<String> lines,
+  List<String> errors,
+) {
   for (final line in lines) {
-    final trimmed = line.trim();
-    if (trimmed.startsWith('- $_ignoredMaintainerDocsPrefix')) {
+    final path = _evidencePath.firstMatch(line)?.group(1);
+    if (path == null) continue;
+    if (path.startsWith(_ignoredMaintainerDocsPrefix)) {
       errors.add(
         'Evidence must be available in a clean checkout; replace ignored '
-        '${trimmed.substring(2)} with a tracked package artifact.',
+        '$path with a tracked package artifact.',
       );
+    } else if (!File('$root/$path').existsSync() &&
+        !Directory('$root/$path').existsSync()) {
+      errors.add('Evidence does not exist: $path.');
     }
   }
 }
+
+/// A file or folder named in a list of the ledger.
+final _evidencePath = RegExp(r'^\s+- ([\w.-]+/[\w./-]+)$');
 
 Map<String, String> _validateSections(
   List<String> lines,
@@ -551,6 +564,18 @@ int _validateErrorCodes(String root, List<String> errors) {
   }
   for (final source in _errorCodeSources) {
     errors.addAll(source.envelopeIssues(root));
+  }
+  final page = File('$root/$errorCodesPagePath');
+  try {
+    final expected = errorCodesPage(errorCodeFile.readAsStringSync());
+    if (!page.existsSync() || page.readAsStringSync() != expected) {
+      errors.add(
+        '$errorCodesPagePath is out of date. Run '
+        '`dart run tool/quality/generate_error_codes.dart`.',
+      );
+    }
+  } on FormatException catch (error) {
+    errors.add('$_errorCodePath: ${error.message}.');
   }
   return codes.length;
 }

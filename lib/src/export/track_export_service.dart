@@ -18,6 +18,7 @@ import '../domain/tracking_continuity.dart';
 import '../domain/tracking_error.dart';
 import '../storage/track_repository.dart';
 import 'export_diagnostics.dart';
+import 'export_files.dart';
 import 'export_folder.dart';
 import 'export_stops.dart';
 import 'export_summary.dart';
@@ -61,7 +62,8 @@ final class PublicDownloadsExportWriter implements ExportFileWriter {
   }) async {
     final safeName = sanitizeExportFileName(fileName);
     if (Platform.isAndroid) {
-      final path = await _methodChannel.invokeMethod<String>(
+      final path = await callExport<String>(
+        _methodChannel,
         'exportToDownloads',
         <String, Object?>{
           'directoryName': directoryName,
@@ -71,7 +73,10 @@ final class PublicDownloadsExportWriter implements ExportFileWriter {
         },
       );
       if (path == null || path.isEmpty) {
-        throw StateError('Android export did not return a destination path.');
+        throw const TrackingExportException(
+          code: 'export_failed',
+          message: 'Android export did not return a destination path.',
+        );
       }
       return path;
     }
@@ -87,7 +92,8 @@ final class PublicDownloadsExportWriter implements ExportFileWriter {
   @override
   Future<void> delete(String exportPath) async {
     if (Platform.isAndroid) {
-      await _methodChannel.invokeMethod<Object?>(
+      await callExport<Object?>(
+        _methodChannel,
         'deleteDownloadExport',
         <String, Object?>{
           'directoryName': directoryName,
@@ -123,28 +129,19 @@ final class FileSystemExportWriter implements ExportFileWriter {
     final directory = Directory(directoryPath);
     await directory.create(recursive: true);
     final safeName = sanitizeExportFileName(fileName);
-    var destination = File(path_util.join(directory.path, safeName));
-    var counter = 1;
-    final extension = path_util.extension(safeName);
-    final base = path_util.basenameWithoutExtension(safeName);
-    while (await destination.exists()) {
-      destination = File(
-        path_util.join(directory.path, '${base}_$counter$extension'),
-      );
-      counter += 1;
-    }
-    final temporary = File('${destination.path}.${const Uuid().v4()}.tmp');
+    final temporary = File(
+      path_util.join(directory.path, '$safeName.${const Uuid().v4()}.tmp'),
+    );
     try {
       await temporary.writeAsString(
         contents,
         encoding: utf8,
         flush: true,
       );
-      await temporary.rename(destination.path);
+      return moveToFreeName(temporary, directory.path, safeName).path;
     } finally {
       if (await temporary.exists()) await temporary.delete();
     }
-    return destination.path;
   }
 
   @override
@@ -232,7 +229,11 @@ final class TrackExportService {
     bundle ??= await repository.loadTrackBundle(trackId);
     if (bundle.track.status != TrackStatus.completed &&
         !options.allowIncompleteTrackSnapshot) {
-      throw StateError('Only completed tracks can be exported.');
+      throw TrackingStorageException(
+        code: 'export_track_incomplete',
+        message: 'Only completed routes can be exported by default.',
+        trackId: bundle.track.id,
+      );
     }
     final continuityRepository = repository is ContinuityTrackRepository
         ? repository as ContinuityTrackRepository

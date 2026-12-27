@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -15,6 +13,8 @@ import 'package:flutter_background_location_tracker_example/setup_card.dart';
 import 'package:flutter_background_location_tracker_example/tracking_dialogs.dart';
 import 'package:flutter_background_location_tracker_example/ui_kit.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'roboto.dart';
 
 const _owner = TrackingOwner(
   userId: 'example-user',
@@ -58,7 +58,7 @@ FakeTrackingTripController _freshInstall() =>
       };
 
 void main() {
-  setUpAll(_loadRoboto);
+  setUpAll(loadRoboto);
 
   Future<void> pumpHome(
     WidgetTester tester,
@@ -104,8 +104,9 @@ void main() {
       expect(called(controller, 'requestNextPermission'), 0);
 
       await tapAction(tester, 'Start');
-      expect(find.text('Allow background location'), findsOneWidget);
-      expect(called(controller, 'requestNextPermission'), 1);
+      // Said once, before the first question about the location.
+      expect(find.text('Your location'), findsOneWidget);
+      expect(called(controller, 'requestNextPermission'), 0);
       await tapAction(tester, 'Continue');
 
       // Every permission was asked once; the route still needs its name.
@@ -142,9 +143,31 @@ void main() {
       await tapAction(tester, 'Not now');
       await tester.pumpAndSettle();
 
-      expect(called(controller, 'requestNextPermission'), 1);
-      expect(find.text('Allow location in the background'), findsOneWidget);
-    });
+      expect(called(controller, 'requestNextPermission'), 0);
+      expect(find.text('Allow location'), findsOneWidget);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+    testWidgets('on iPhone the explanation only leads on, as Apple asks', (
+      tester,
+    ) async {
+      await pumpHome(tester, _freshInstall());
+      await tapAction(tester, 'Start');
+      final dialog = find.byType(AlertDialog);
+      expect(
+        find.descendant(of: dialog, matching: find.byType(TextButton)),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: dialog, matching: find.text('Continue')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('closed or not in use'), findsOneWidget);
+      // Neither a tap beside it nor the back gesture leaves it.
+      await tester.tapAt(const Offset(5, 5));
+      await tester.binding.handlePopRoute();
+      await pumpDialog(tester);
+      expect(dialog, findsOneWidget);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
     testWidgets('a blocked permission leads to the settings', (tester) async {
       final controller = FakeTrackingTripController(
@@ -258,6 +281,13 @@ void main() {
   });
 
   group('multi-day Trip', () {
+    /// Presses Finish… and picks [what].
+    Future<void> finish(WidgetTester tester, String what) async {
+      await tapAction(tester, 'Finish…');
+      await tester.tap(find.text(what).last);
+      await tester.pumpAndSettle();
+    }
+
     Future<FakeTrackingTripController> recording(WidgetTester tester) async {
       final controller = FakeTrackingTripController(owner: _owner);
       await controller.startTrip(const TripStartRequest(routeId: 'valley'));
@@ -265,31 +295,59 @@ void main() {
       return controller;
     }
 
-    testWidgets('End day asks, then offers the next day and Complete Trip', (
+    testWidgets('Finish asks for the day or the Trip, then offers the next', (
       tester,
     ) async {
       final controller = await recording(tester);
+      expect(find.text('Day 1'), findsOneWidget);
 
-      await tapAction(tester, 'End day');
-      expect(find.text('End day 1?'), findsOneWidget);
-      await tapAction(tester, 'Cancel');
+      await tapAction(tester, 'Finish…');
+      expect(find.text('What do you want to finish?'), findsOneWidget);
+      await tapAction(tester, 'Not yet');
+      await tester.pumpAndSettle();
       expect(controller.currentStatus.lifecycle, TrackerLifecycle.tracking);
 
-      await tester.pumpAndSettle();
-      await tapAction(tester, 'End day');
-      await tapAction(tester, 'End day 1');
-      await tester.pumpAndSettle();
+      await finish(tester, 'Day 1');
       expect(find.text('Day 1 has ended'), findsOneWidget);
-      expect(find.text('Complete Trip'), findsOneWidget);
+      expect(find.text('Finish'), findsOneWidget);
       expect(find.widgetWithText(FilledButton, 'Start'), findsNothing);
 
       await tester.tap(find.text('Start day 2'));
       await tester.pumpAndSettle();
       expect(controller.currentStatus.lifecycle, TrackerLifecycle.tracking);
+      expect(find.text('Day 2'), findsOneWidget);
       final trips = await controller.listTripPage(
         const TripQuery(owner: _owner),
       );
       expect(trips.items.single.legCount, 2);
+    });
+
+    testWidgets('Finish ends the whole Trip with its open day', (tester) async {
+      final controller = await recording(tester);
+      await finish(tester, 'The whole Trip');
+      final trips = await controller.listTripPage(
+        const TripQuery(owner: _owner),
+      );
+      expect(trips.items.single.status, TripStatus.completed);
+      expect(find.text('Ready to record'), findsOneWidget);
+    });
+
+    testWidgets('the notification ends the day, and says so', (tester) async {
+      final controller = _freshInstall()..setReadiness(_needs(null));
+      await pumpHome(tester, controller);
+      await tapAction(tester, 'Start');
+      await tester.enterText(find.byType(TextField), 'valley');
+      await tester.pump();
+      await tester.tap(find.widgetWithText(FilledButton, 'Start').last);
+      await tester.pumpAndSettle();
+      expect(
+        controller
+            .currentSession
+            .currentTrack!
+            .config
+            .androidNotificationStopLabel,
+        'End day',
+      );
     });
 
     testWidgets('the next day records with the intent the page shows', (
@@ -318,8 +376,8 @@ void main() {
       await controller.endCurrentDay();
       await tester.pumpAndSettle();
 
-      await tapAction(tester, 'Complete Trip');
-      await tester.tap(find.widgetWithText(FilledButton, 'Complete Trip'));
+      await tapAction(tester, 'Finish');
+      await tester.tap(find.widgetWithText(FilledButton, 'Finish Trip'));
       await tester.pumpAndSettle();
       final trips = await controller.listTripPage(
         const TripQuery(owner: _owner),
@@ -336,14 +394,13 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Resume'), findsOneWidget);
-      expect(find.text('Complete Trip'), findsOneWidget);
       expect(
         find.text('Paused. Nothing is recorded until you resume.'),
         findsOneWidget,
       );
-      await tapAction(tester, 'End day');
+      await tapAction(tester, 'Finish…');
       expect(find.textContaining('Recording stops'), findsNothing);
-      await tapAction(tester, 'End day 1');
+      await tester.tap(find.text('Day 1').last);
       await tester.pumpAndSettle();
       expect(find.text('Day 1 has ended'), findsOneWidget);
       expect(called(controller, 'resumeCurrentTrack'), 0);
@@ -354,9 +411,7 @@ void main() {
         ..seedInterruptedTrack(routeId: 'restored_route');
       await pumpHome(tester, controller);
       expect(find.text('Resume'), findsOneWidget);
-      await tapAction(tester, 'End day');
-      await tapAction(tester, 'End day 1');
-      await tester.pumpAndSettle();
+      await finish(tester, 'Day 1');
       expect(find.text('Day 1 has ended'), findsOneWidget);
     });
 
@@ -385,9 +440,7 @@ void main() {
       await tester.pumpAndSettle();
       expect((await dayConfig()).accuracy, TrackingAccuracy.precised);
 
-      await tapAction(tester, 'End day');
-      await tapAction(tester, 'End day 2');
-      await tester.pumpAndSettle();
+      await finish(tester, 'Day 2');
       await tester.ensureVisible(find.text('Precised'));
       await tester.tap(find.text('Precised'));
       await tester.pumpAndSettle();
@@ -413,7 +466,7 @@ void main() {
       await pumpHome(tester, controller);
       // The explanation is open: Resume waits for the answer.
       await tapAction(tester, 'Resume');
-      expect(find.text('Allow background location'), findsOneWidget);
+      expect(find.text('Your location'), findsOneWidget);
       ButtonStyleButton button(String label) => tester.widget(
         find.ancestor(
           of: find.text(label),
@@ -421,8 +474,7 @@ void main() {
         ),
       );
       expect(button('Resuming…').onPressed, isNull);
-      expect(button('End day').onPressed, isNull);
-      expect(button('Complete Trip').onPressed, isNull);
+      expect(button('Finish…').onPressed, isNull);
       expect(find.text('Start'), findsNothing);
 
       await tapAction(tester, 'Continue');
@@ -495,6 +547,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    await tester.tap(find.text('More settings'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Finished routes'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Latest only'));
     await tester.pumpAndSettle();
     expect(find.textContaining('all 3 finished routes'), findsOneWidget);
@@ -682,12 +738,12 @@ void main() {
     final controller = FakeTrackingTripController(owner: _owner);
     await controller.startTrip(const TripStartRequest(routeId: 'valley'));
     await pumpHome(tester, controller);
-    expect(find.text('Tracking'), findsOneWidget);
+    expect(find.text('Recording'), findsOneWidget);
 
     controller.setCaptureBlocker(CaptureBlocker.locationServicesDisabled);
     await tester.pumpAndSettle();
     expect(find.text('Not recording'), findsOneWidget);
-    expect(find.text('Tracking'), findsNothing);
+    expect(find.text('Recording'), findsNothing);
     expect(find.text('Pause'), findsOneWidget, reason: 'the route is open');
     await tester.tap(find.text('Open settings'));
     await tester.pumpAndSettle();
@@ -697,7 +753,7 @@ void main() {
 
     controller.setCaptureBlocker(null);
     await tester.pumpAndSettle();
-    expect(find.text('Tracking'), findsOneWidget);
+    expect(find.text('Recording'), findsOneWidget);
     expect(find.text('Open settings'), findsNothing);
   });
 
@@ -882,18 +938,4 @@ void main() {
       );
     });
   });
-}
-
-/// The test font draws every letter as a full square; the SDK's Roboto shows
-/// what fits on a phone.
-Future<void> _loadRoboto() async {
-  final file = File(
-    '${Platform.environment['FLUTTER_ROOT']}'
-    '/bin/cache/artifacts/material_fonts/Roboto-Regular.ttf',
-  );
-  final font = FontLoader('Roboto')
-    ..addFont(
-      Future<ByteData>.value(file.readAsBytesSync().buffer.asByteData()),
-    );
-  await font.load();
 }

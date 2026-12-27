@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
 
 import 'messages.dart';
+import 'route_totals.dart';
 
 /// Asks before something that cannot be taken back; true when the user
 /// agrees. [destructive] draws the button in red.
@@ -44,6 +45,120 @@ Future<bool> confirmAction(
   );
   return confirmed ?? false;
 }
+
+/// Says why the location is recorded, before the first question about it;
+/// true when the user goes on.
+///
+/// Google Play wants the text in the app, with the words "when the app is
+/// closed or not in use". Apple wants a single button that leads to the
+/// system's question, so only Android offers a way out here.
+Future<bool> explainLocation(BuildContext context) async {
+  final iPhone = Theme.of(context).platform == TargetPlatform.iOS;
+  final agreed = await showDialog<bool>(
+    context: context,
+    barrierDismissible: false,
+    builder: (context) => PopScope(
+      canPop: !iPhone,
+      child: AlertDialog(
+        scrollable: true,
+        icon: const Icon(Icons.my_location_rounded),
+        title: const Text('Your location'),
+        content: Text(
+          'This app collects your location to record your route, even when the '
+          'app is closed or not in use. When asked, choose '
+          '"${iPhone ? 'Always' : 'Allow all the time'}". It records only '
+          'between Start and Finish, and the routes stay on this phone.',
+        ),
+        actions: <Widget>[
+          if (!iPhone)
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Not now'),
+            ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Continue'),
+          ),
+        ],
+      ),
+    ),
+  );
+  return agreed ?? false;
+}
+
+/// What the user finishes.
+enum FinishChoice { day, trip }
+
+/// Asks whether the open [day] ends or the whole Trip; null when neither.
+/// [records] is whether the phone records right now.
+Future<FinishChoice?> chooseFinish(
+  BuildContext context, {
+  required int day,
+  required bool records,
+}) => showModalBottomSheet<FinishChoice>(
+  context: context,
+  showDragHandle: true,
+  isScrollControlled: true,
+  builder: (context) {
+    final theme = Theme.of(context);
+    Widget choice(
+      FinishChoice value,
+      IconData icon,
+      String title,
+      String detail,
+    ) => ListTile(
+      leading: Icon(icon, color: theme.colorScheme.primary),
+      title: Text(title),
+      subtitle: Text(detail),
+      onTap: () => Navigator.pop(context, value),
+    );
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(8, 0, 8, 16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: Text(
+                'What do you want to finish?',
+                style: theme.textTheme.titleLarge?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            choice(
+              FinishChoice.day,
+              Icons.bedtime_outlined,
+              'Day $day',
+              '${records ? 'Recording stops. ' : ''}The Trip stays open: '
+                  'start day ${day + 1} when you go on.',
+            ),
+            choice(
+              FinishChoice.trip,
+              Icons.flag_rounded,
+              'The whole Trip',
+              '${records ? 'Recording stops and the' : 'The'} Trip is '
+                  'finished. You can still continue it later from the '
+                  'history.',
+            ),
+            Align(
+              alignment: Alignment.centerRight,
+              child: Padding(
+                padding: const EdgeInsets.only(right: 8, top: 4),
+                child: TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Not yet'),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  },
+);
 
 /// What the user picked in the setup check.
 enum SetupCheckAction { setUp, batterySettings }
@@ -134,6 +249,8 @@ class SetupCheckDialog extends StatelessWidget {
   }
 }
 
+/// Asks for the route's name. It is optional, so that nobody has to type
+/// before recording: the field shows the name the route gets otherwise.
 class RouteIdentifierDialog extends StatefulWidget {
   const RouteIdentifierDialog({super.key});
 
@@ -143,6 +260,7 @@ class RouteIdentifierDialog extends StatefulWidget {
 
 class _RouteIdentifierDialogState extends State<RouteIdentifierDialog> {
   final TextEditingController _controller = TextEditingController();
+  final String _suggested = suggestedRouteName(DateTime.now());
 
   @override
   void dispose() {
@@ -155,13 +273,12 @@ class _RouteIdentifierDialogState extends State<RouteIdentifierDialog> {
     title: const Text('Name this route'),
     content: TextField(
       controller: _controller,
-      autofocus: true,
-      decoration: const InputDecoration(
-        hintText: 'Morning delivery route',
-        helperText: 'A date and time is added, so names never clash.',
+      textCapitalization: TextCapitalization.sentences,
+      decoration: InputDecoration(
+        hintText: _suggested,
+        helperText: 'Optional. A date and time is added, so names never clash.',
         helperMaxLines: 3,
       ),
-      onChanged: (_) => setState(() {}),
       onSubmitted: (_) => _submit(),
     ),
     actions: <Widget>[
@@ -169,16 +286,13 @@ class _RouteIdentifierDialogState extends State<RouteIdentifierDialog> {
         onPressed: () => Navigator.pop(context),
         child: const Text('Cancel'),
       ),
-      FilledButton(
-        onPressed: _controller.text.trim().isEmpty ? null : _submit,
-        child: const Text('Start'),
-      ),
+      FilledButton(onPressed: _submit, child: const Text('Start')),
     ],
   );
 
   void _submit() {
-    final value = _controller.text.trim();
-    if (value.isNotEmpty) Navigator.pop(context, value);
+    final name = _controller.text.trim();
+    Navigator.pop(context, name.isEmpty ? _suggested : name);
   }
 }
 

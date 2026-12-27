@@ -106,6 +106,7 @@ void main() {
     final readiness = await client.prepareToRecord(
       explainBackground: () {
         explained += 1;
+        expect(phone.asked, isEmpty, reason: 'it comes before any question');
         return true;
       },
     );
@@ -141,20 +142,38 @@ void main() {
     expect(phone.asked, hasLength(1));
   });
 
-  test('without the explanation accepted, background is never asked', () async {
-    final phone = _Phone();
+  test('without the explanation accepted, nothing is asked', () async {
+    for (final location in <LocationPermissionLevel>[
+      LocationPermissionLevel.denied,
+      LocationPermissionLevel.whileInUse,
+    ]) {
+      final phone = _Phone(location: location);
+      final (client, _) = await open(phone);
+      final readiness = await client.prepareToRecord(
+        explainBackground: () async => false,
+      );
+      expect(readiness.canStart, isFalse);
+      expect(readiness.needsSettings, isFalse);
+      expect(phone.asked, isEmpty);
+    }
+  });
+
+  test('who allowed "while using" is told why the app needs more', () async {
+    final phone = _Phone(location: LocationPermissionLevel.whileInUse);
     final (client, _) = await open(phone);
+    var explained = 0;
     final readiness = await client.prepareToRecord(
-      explainBackground: () async => false,
+      explainBackground: () {
+        explained += 1;
+        return true;
+      },
     );
-    expect(readiness.canStart, isFalse);
+    expect(readiness.canStart, isTrue);
+    expect(explained, 1);
     expect(
-      readiness.nextAction,
-      TrackingReadinessAction.explainBackgroundLocation,
+      phone.asked.first,
+      TrackingReadinessAction.requestBackgroundLocation,
     );
-    expect(phone.asked, <TrackingReadinessAction>[
-      TrackingReadinessAction.requestForegroundLocation,
-    ]);
   });
 
   test('refused steps recognition does not stop recording', () async {

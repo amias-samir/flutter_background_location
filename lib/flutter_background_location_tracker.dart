@@ -32,6 +32,7 @@ export 'src/application/motion_evidence_reducer.dart';
 export 'src/application/route_detail_service.dart'
     show TrackingSummaryController;
 export 'src/application/route_map_service.dart' show TrackingMapController;
+export 'src/application/tracking_features.dart';
 export 'src/application/tracking_privacy_service.dart';
 export 'src/application/route_geometry_assembler.dart';
 export 'src/application/tracking_setup.dart';

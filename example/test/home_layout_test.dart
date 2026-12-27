@@ -4,14 +4,20 @@ import 'package:flutter_background_location_tracker/flutter_background_location_
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker_testing.dart';
 import 'package:flutter_background_location_tracker_example/main.dart';
 import 'package:flutter_background_location_tracker_example/recorded_tracks_section.dart';
+import 'package:flutter_background_location_tracker_example/recording_card.dart';
 import 'package:flutter_background_location_tracker_example/tracking_controls.dart';
 import 'package:flutter_background_location_tracker_example/tracking_dialogs.dart';
+import 'package:flutter_background_location_tracker_example/ui_kit.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'roboto.dart';
 
 // The home page shows the session, the preferences and the route controls
 // on one screen; it scrolls only when it cannot fit.
 
 void main() {
+  setUpAll(loadRoboto);
+
   const owner = TrackingOwner(
     userId: 'example-user',
     organizationId: 'example-organization',
@@ -31,7 +37,10 @@ void main() {
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     final tracking = controller ?? FakeTrackingController(owner: owner);
     await tester.pumpWidget(
-      TrackingExampleApp(controllerFactory: (_, _) async => tracking),
+      TrackingExampleApp(
+        key: UniqueKey(),
+        controllerFactory: (_, _) async => tracking,
+      ),
     );
     await tester.pumpAndSettle();
   }
@@ -48,45 +57,127 @@ void main() {
       .position
       .maxScrollExtent;
 
-  // Tests run as a debug build, the densest home: every diagnostic shows.
-  testWidgets('home fits 390×844 without scrolling', (tester) async {
-    await pumpHome(tester, size: const Size(390, 844));
+  Future<FakeTrackingTripController> recording() async {
+    final controller = FakeTrackingTripController(owner: owner);
+    await controller.startTrip(const TripStartRequest(routeId: 'valley walk'));
+    controller.emitPoint(latitude: 0.5, longitude: 0.5);
+    final track = controller.currentSession.currentTrack!;
+    controller.setRouteSummary(
+      RouteSummary(
+        trackId: track.id,
+        startedAt: track.startedAt,
+        distanceMeters: 0,
+        acceptedPointCount: 1,
+        rejectedPointCount: 0,
+        segmentCount: 1,
+        recording: const Duration(hours: 1, minutes: 23),
+        moving: const Duration(hours: 1),
+        stopped: const Duration(minutes: 23),
+        stopCount: 2,
+        stepCount: 4321,
+        qualityEventCount: 0,
+        visibleGapCount: 0,
+        stopEvidenceRunCount: 0,
+        stopsSource: TrackStopSource.recorded,
+        updatedAt: track.startedAt,
+      ),
+    );
+    return controller;
+  }
 
-    expect(homeScrollExtent(tester), 0);
-    expect(find.byType(TrackingStatusCard), findsOneWidget);
-    expect(find.byType(TrackingConfigurationControls), findsOneWidget);
-    expect(find.widgetWithText(FilledButton, 'Start'), findsOneWidget);
-    expect(find.text('Recorded routes · 0'), findsOneWidget);
-  });
+  for (final (name, size) in <(String, Size)>[
+    ('390×844', const Size(390, 844)),
+    ('360×640', const Size(360, 640)),
+  ]) {
+    testWidgets('home fits $name without scrolling, idle and recording', (
+      tester,
+    ) async {
+      await pumpHome(tester, size: size);
+      expect(homeScrollExtent(tester), 0);
+      expect(find.text('Ready to record'), findsOneWidget);
+      expect(find.byType(TrackingConfigurationControls), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, 'Start'), findsOneWidget);
+      expect(find.text('Recorded routes · 0'), findsOneWidget);
 
-  testWidgets('a small phone shows the debug home without overflow', (
+      await pumpHome(tester, size: size, controller: await recording());
+      expect(homeScrollExtent(tester), 0);
+      expect(find.byType(RecordingCard), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  for (final scale in <double>[1.3, 2]) {
+    testWidgets('text at ${(scale * 100).round()} % is never cut', (
+      tester,
+    ) async {
+      for (final controller in <FakeTrackingController>[
+        FakeTrackingTripController(owner: owner),
+        await recording(),
+        (await recording())
+          ..setCaptureBlocker(CaptureBlocker.locationServicesDisabled),
+      ]) {
+        await pumpHome(
+          tester,
+          size: const Size(360, 640),
+          textScale: scale,
+          controller: controller,
+        );
+        expect(tester.takeException(), isNull);
+        for (final element
+            in find
+                .descendant(
+                  of: find.byType(Scaffold),
+                  matching: find.byType(RichText, skipOffstage: false),
+                  skipOffstage: false,
+                )
+                .evaluate()) {
+          final paragraph = element.renderObject! as RenderParagraph;
+          expect(
+            paragraph.didExceedMaxLines,
+            isFalse,
+            reason: paragraph.text.toPlainText(),
+          );
+        }
+      }
+    });
+  }
+
+  testWidgets('the open route shows how far, how long and which day', (
     tester,
   ) async {
-    await pumpHome(tester, size: const Size(360, 640));
+    final controller = await recording();
+    final semantics = tester.ensureSemantics();
+    await pumpHome(tester, size: const Size(360, 640), controller: controller);
 
-    expect(tester.takeException(), isNull);
-    expect(find.widgetWithText(FilledButton, 'Start'), findsOneWidget);
-  });
-
-  testWidgets('large text scrolls instead of overflowing', (tester) async {
-    await pumpHome(tester, size: const Size(360, 640), textScale: 2);
-
-    expect(tester.takeException(), isNull);
-    expect(homeScrollExtent(tester), greaterThan(0));
-  });
-
-  testWidgets('preferences lock while a route is open', (tester) async {
-    await pumpHome(
-      tester,
-      size: const Size(390, 844),
-      controller: FakeTrackingController(owner: owner)
-        ..seedInterruptedTrack(routeId: 'restored_route'),
-    );
-
-    expect(find.text('Locked while tracking'), findsOneWidget);
-    await tester.tap(find.text('Accuracy'));
+    expect(find.text('valley walk'), findsOneWidget, reason: 'no UTC time');
+    expect(find.text('Day 1'), findsOneWidget);
+    expect(find.bySemanticsLabel('Distance 0.00 kilometres'), findsOneWidget);
+    expect(find.text('1 h 23 min'), findsOneWidget);
+    expect(find.text('2'), findsOneWidget);
+    expect(find.text('4321'), findsOneWidget);
+    // The preferences count for the next route only.
+    expect(find.byType(TrackingConfigurationControls), findsNothing);
+    // What the phone senses is folded away.
+    expect(find.text('Confidence'), findsNothing);
+    await tester.tap(find.text('Details'));
     await tester.pumpAndSettle();
-    expect(find.text('Accuracy profile'), findsNothing);
+    expect(find.text('Confidence'), findsOneWidget);
+    expect(find.text('Travel mode'), findsOneWidget);
+    semantics.dispose();
+  });
+
+  testWidgets('a screen reader hears that the recording changed', (
+    tester,
+  ) async {
+    Future<void> show(String label) => tester.pumpWidget(
+      MaterialApp(
+        home: AnnouncedStatus(label: label, color: Colors.teal),
+      ),
+    );
+    await show('Recording');
+    expect(tester.takeAnnouncements(), isEmpty);
+    await show('Not recording');
+    expect(tester.takeAnnouncements().single.message, 'Not recording');
   });
 
   testWidgets('a small phone shows the whole hint of a dialog', (tester) async {
@@ -105,7 +196,7 @@ void main() {
     await expectWhole(
       const RouteIdentifierDialog(),
       'Name this route',
-      'A date and time is added, so names never clash.',
+      'Optional. A date and time is added, so names never clash.',
     );
     for (final (format, title) in <(TrackExportFormat, String)>[
       (TrackExportFormat.geoJson, 'Export GeoJSON'),
@@ -141,8 +232,9 @@ void main() {
       bool canStart = false,
       bool canPause = false,
       bool canResume = false,
-      bool canComplete = false,
-      bool tripMode = false,
+      bool canFinish = false,
+      bool finishAsks = false,
+      int? nextDay,
     }) => tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -153,14 +245,13 @@ void main() {
                 canStart: canStart,
                 canPause: canPause,
                 canResume: canResume,
-                canComplete: canComplete,
-                canEndDay: tripMode && canComplete,
-                tripMode: tripMode,
+                canFinish: canFinish,
+                finishAsks: finishAsks,
+                nextDay: nextDay,
                 onStart: () {},
                 onPause: () {},
                 onResume: () {},
-                onComplete: () {},
-                onEndDay: () {},
+                onFinish: () {},
               ),
             ),
           ),
@@ -169,15 +260,7 @@ void main() {
     );
 
     List<String> labels(WidgetTester tester) => <String>[
-      for (final label in <String>[
-        'Start',
-        'Pause',
-        'Resume',
-        'End day',
-        'Complete',
-        'Complete Trip',
-      ])
-        if (find.text(label).evaluate().isNotEmpty) label,
+      for (final text in tester.widgetList<Text>(find.byType(Text))) text.data!,
     ];
 
     testWidgets('idle shows Start only', (tester) async {
@@ -196,25 +279,23 @@ void main() {
       );
     });
 
-    testWidgets('tracking shows Pause and Complete', (tester) async {
-      await pumpPanel(tester, canPause: true, canComplete: true);
-      expect(labels(tester), <String>['Pause', 'Complete']);
-    });
-
-    testWidgets('paused shows Resume and Complete', (tester) async {
-      await pumpPanel(tester, canResume: true, canComplete: true);
-      expect(labels(tester), <String>['Resume', 'Complete']);
-    });
-
-    testWidgets('a Trip adds End day, every label whole', (tester) async {
+    testWidgets('an open route shows two buttons at most', (tester) async {
+      await pumpPanel(tester, canPause: true, canFinish: true);
+      expect(labels(tester), <String>['Pause', 'Finish']);
+      await pumpPanel(tester, canResume: true, canFinish: true);
+      expect(labels(tester), <String>['Resume', 'Finish']);
       await pumpPanel(
         tester,
         canPause: true,
-        canComplete: true,
-        tripMode: true,
+        canFinish: true,
+        finishAsks: true,
       );
-      expect(labels(tester), <String>['Pause', 'End day', 'Complete Trip']);
-      expect(tester.takeException(), isNull);
+      expect(labels(tester), <String>['Pause', 'Finish…']);
+    });
+
+    testWidgets('between two days the next one leads', (tester) async {
+      await pumpPanel(tester, canStart: true, canFinish: true, nextDay: 3);
+      expect(labels(tester), <String>['Start day 3', 'Finish']);
     });
   });
 }

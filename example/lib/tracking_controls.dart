@@ -1,198 +1,19 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
 
-import 'recording_line.dart';
-import 'route_totals.dart';
 import 'ui_kit.dart';
 
-/// The current session: its lifecycle, route and live figures.
-class TrackingStatusCard extends StatelessWidget {
-  const TrackingStatusCard({
-    super.key,
-    required this.session,
-    this.onOpenSettings,
-    this.showDiagnostics = true,
-  });
+/// The phone's activity in plain words.
+String activityLabel(TrackingActivityType type) => switch (type) {
+  TrackingActivityType.stationary => 'Still',
+  TrackingActivityType.walking => 'Walking',
+  TrackingActivityType.running => 'Running',
+  TrackingActivityType.onBicycle => 'Cycling',
+  TrackingActivityType.inVehicle => 'Riding',
+  TrackingActivityType.unknown => 'Unknown',
+};
 
-  final TrackingSessionSnapshot? session;
-
-  /// Opens the setting a waiting recording needs; null while a command runs.
-  final VoidCallback? onOpenSettings;
-
-  /// Whether the capture diagnostics show: activity confidence, motion
-  /// evidence, capture profile, fix state, sequence and mock signal.
-  final bool showDiagnostics;
-
-  @override
-  Widget build(BuildContext context) {
-    final value = session;
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final lifecycle = value?.status.lifecycle;
-    // The route is open, but the phone waits, for example for its location
-    // to be turned on again.
-    final waiting =
-        lifecycle == TrackerLifecycle.tracking && !value!.isRecordingNow;
-    final tone = switch (lifecycle) {
-      _ when waiting => colors.error,
-      TrackerLifecycle.tracking => colors.primary,
-      TrackerLifecycle.paused => colors.tertiary,
-      TrackerLifecycle.interrupted || TrackerLifecycle.failed => colors.error,
-      _ => colors.secondary,
-    };
-    final track = value?.currentTrack;
-    final accuracy = value?.lastPoint?.horizontalAccuracy;
-    final metrics = <Widget>[
-      StatTile(
-        value: value?.activity.type.value ?? 'unknown',
-        label: 'Activity',
-        icon: Icons.directions_walk_outlined,
-      ),
-      StatTile(
-        value: accuracy == null ? '—' : '${accuracy.toStringAsFixed(1)} m',
-        label: 'Uncertainty',
-        icon: Icons.gps_fixed,
-      ),
-      StatTile(
-        value: track == null ? '—' : kilometres(track.totalDistanceMeters),
-        label: 'Distance',
-        icon: Icons.straighten_rounded,
-      ),
-      if (showDiagnostics) ...<Widget>[
-        StatTile(
-          value: value == null
-              ? 'unknown'
-              : value.activity.evidenceState == ActivityEvidenceState.fresh
-              ? '${value.activity.confidence}%'
-              : value.activity.evidenceState.name,
-          label: 'Confidence',
-          icon: Icons.query_stats,
-        ),
-        StatTile(
-          value: _motionEvidenceLabel(value?.motionEvidence),
-          label: 'Motion',
-          icon: Icons.sensors_rounded,
-        ),
-        StatTile(
-          value: value?.status.samplingProfile.name ?? 'unknown',
-          label: 'Profile',
-          icon: Icons.battery_saver_outlined,
-        ),
-        StatTile(
-          value: value?.fixState.name ?? 'idle',
-          label: 'Fix',
-          icon: Icons.health_and_safety_outlined,
-        ),
-        StatTile(
-          value: '${value?.lastPoint?.sequence ?? '—'}',
-          label: 'Sequence',
-          icon: Icons.pin_outlined,
-        ),
-        StatTile(
-          value: value?.lastPoint?.mockAssessment.name ?? '—',
-          label: 'Mock',
-          icon: Icons.verified_user_outlined,
-        ),
-      ],
-    ];
-    return Card(
-      margin: EdgeInsets.zero,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Row(
-              children: <Widget>[
-                Icon(
-                  waiting
-                      ? Icons.location_disabled_rounded
-                      : _lifecycleIcon(lifecycle),
-                  size: 20,
-                  color: tone,
-                ),
-                const SizedBox(width: 8),
-                Flexible(
-                  child: StatusPill(
-                    label: waiting
-                        ? 'Not recording'
-                        : _displayName(lifecycle?.name ?? 'initializing'),
-                    color: tone,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    track == null ? '' : 'since ${clockTime(track.startedAt)}',
-                    textAlign: TextAlign.end,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelMedium?.copyWith(
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Text(
-              track?.routeId ?? 'No active route',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w600,
-                color: track == null ? colors.onSurfaceVariant : null,
-              ),
-            ),
-            if (value != null && recordingLine(value, DateTime.now()) != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: RecordingLine(
-                  session: value,
-                  onOpenSettings: onOpenSettings,
-                ),
-              ),
-            const SizedBox(height: 14),
-            StatGrid(
-              columns: 3,
-              spacing: 16,
-              runSpacing: 14,
-              children: metrics,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  static IconData _lifecycleIcon(TrackerLifecycle? lifecycle) =>
-      switch (lifecycle) {
-        TrackerLifecycle.tracking => Icons.route,
-        TrackerLifecycle.paused => Icons.pause_rounded,
-        TrackerLifecycle.interrupted => Icons.portable_wifi_off_rounded,
-        TrackerLifecycle.failed => Icons.error_outline,
-        TrackerLifecycle.starting => Icons.hourglass_top_rounded,
-        TrackerLifecycle.stopping => Icons.hourglass_bottom_rounded,
-        _ => Icons.location_searching,
-      };
-
-  static String _displayName(String value) =>
-      value.isEmpty ? value : '${value[0].toUpperCase()}${value.substring(1)}';
-
-  static String _motionEvidenceLabel(MotionEvidenceSnapshot? evidence) {
-    if (evidence == null) return '—';
-    final sources = evidence.supportingSources
-        .map((source) => source.name)
-        .take(2)
-        .join('+');
-    return sources.isEmpty
-        ? evidence.state.name
-        : '${evidence.state.name} • $sources';
-  }
-}
-
-/// How each preference reads on its tile and in its picker.
+/// How each preference reads in its row and in its picker.
 abstract final class PreferenceLabels {
   static String accuracy(TrackingAccuracy value) => switch (value) {
     TrackingAccuracy.low => 'Low',
@@ -276,6 +97,14 @@ abstract final class PreferenceLabels {
     TrackRecordRetentionPolicy.keepLatestOnly => 'Latest only',
   };
 
+  static String retentionDetail(TrackRecordRetentionPolicy value) =>
+      switch (value) {
+        TrackRecordRetentionPolicy.keepAll =>
+          'Every route stays on this phone until you delete it.',
+        TrackRecordRetentionPolicy.keepLatestOnly =>
+          'A new route deletes the finished ones for good.',
+      };
+
   static String motion(MotionFusionMode value) => switch (value) {
     MotionFusionMode.platformActivityOnly => 'Activity only',
     MotionFusionMode.lowPowerSensorFusion => 'Low-power sensors',
@@ -300,16 +129,17 @@ abstract final class PreferenceLabels {
   static String presentationDetail(MultiDayRoutePresentation value) =>
       switch (value) {
         MultiDayRoutePresentation.separateRecordedParts =>
-          'Keep recorded parts separate.',
+          'Show only what was recorded.',
         MultiDayRoutePresentation.connectDailyLegs =>
-          'Join the days with labeled straight inferred lines.',
+          'Join the days with a dashed line.',
         MultiDayRoutePresentation.continuousPresentation =>
-          'Join every part with labeled straight inferred lines.',
+          'Join all recorded parts with dashed lines.',
       };
 }
 
-/// The preferences for the next route, each showing its current value; a
-/// tap opens its picker. Locked while a route is active.
+/// The preferences for the next route, each showing its current value; a tap
+/// opens its picker. The home page leaves them out while a route is open: they
+/// only count for the next one.
 class TrackingConfigurationControls extends StatelessWidget {
   const TrackingConfigurationControls({
     super.key,
@@ -319,6 +149,7 @@ class TrackingConfigurationControls extends StatelessWidget {
     required this.routePresentation,
     required this.motionFusionMode,
     required this.enabled,
+    this.showRoutePresentation = true,
     required this.onRetentionChanged,
     required this.onAccuracyChanged,
     required this.onCaptureIntentChanged,
@@ -331,315 +162,140 @@ class TrackingConfigurationControls extends StatelessWidget {
   final RouteCaptureIntent captureIntent;
   final MultiDayRoutePresentation routePresentation;
   final MotionFusionMode motionFusionMode;
+
+  /// False while a command runs.
   final bool enabled;
+
+  /// Whether the app records journeys of several days.
+  final bool showRoutePresentation;
   final ValueChanged<TrackRecordRetentionPolicy> onRetentionChanged;
   final ValueChanged<TrackingAccuracy> onAccuracyChanged;
   final ValueChanged<RouteCaptureIntent> onCaptureIntentChanged;
   final ValueChanged<MultiDayRoutePresentation> onRoutePresentationChanged;
   final ValueChanged<MotionFusionMode> onMotionFusionModeChanged;
 
-  /// Opens a picker for [values] and reports a changed choice.
-  VoidCallback? _picker<T>(
+  /// A row that opens a picker for [values] and reports a changed choice.
+  Widget _row<T>(
     BuildContext context, {
-    required String title,
-    String? description,
+    required IconData icon,
+    required String label,
+    required String description,
     required List<T> values,
     required T selected,
     required String Function(T) labelOf,
     required String Function(T) detailOf,
     required ValueChanged<T> onChanged,
-  }) => enabled
-      ? () async {
-          final picked = await showPreferencePicker<T>(
-            context: context,
-            title: title,
-            description: description,
-            values: values,
-            selected: selected,
-            labelOf: labelOf,
-            detailOf: detailOf,
-          );
-          if (picked != null && picked != selected) onChanged(picked);
-        }
-      : null;
-
-  static const _retentions = <TrackRecordRetentionPolicy>[
-    TrackRecordRetentionPolicy.keepAll,
-    TrackRecordRetentionPolicy.keepLatestOnly,
-  ];
-
-  Widget _retentionRow(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final label = Padding(
-      padding: const EdgeInsets.only(left: 4, right: 12),
-      child: Text('History', style: Theme.of(context).textTheme.labelLarge),
-    );
-    if (usesLargeText(context)) {
-      // Two segments side by side cut their labels; radio rows wrap them.
-      return RadioGroup<TrackRecordRetentionPolicy>(
-        groupValue: retention,
-        onChanged: (value) {
-          if (enabled && value != null) onRetentionChanged(value);
-        },
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            label,
-            for (final value in _retentions)
-              RadioListTile<TrackRecordRetentionPolicy>(
-                value: value,
-                enabled: enabled,
-                contentPadding: EdgeInsets.zero,
-                title: Text(PreferenceLabels.retention(value)),
-              ),
-          ],
-        ),
-      );
-    }
-    return Row(
-      children: <Widget>[
-        label,
-        Expanded(
-          child: SegmentedButton<TrackRecordRetentionPolicy>(
-            // Locked, the choice still has to be readable, and visible.
-            style:
-                SegmentedButton.styleFrom(
-                  disabledForegroundColor: colors.onSurfaceVariant,
-                ).copyWith(
-                  backgroundColor: WidgetStateProperty.resolveWith(
-                    (states) => states.contains(WidgetState.selected)
-                        ? colors.secondaryContainer
-                        : null,
-                  ),
-                ),
-            showSelectedIcon: false,
-            segments: <ButtonSegment<TrackRecordRetentionPolicy>>[
-              for (final value in _retentions)
-                ButtonSegment(
-                  value: value,
-                  icon: Icon(
-                    value == TrackRecordRetentionPolicy.keepAll
-                        ? Icons.all_inbox_outlined
-                        : Icons.filter_1_outlined,
-                  ),
-                  label: Text(PreferenceLabels.retention(value)),
-                ),
-            ],
-            selected: <TrackRecordRetentionPolicy>{retention},
-            onSelectionChanged: enabled
-                ? (value) => onRetentionChanged(value.single)
-                : null,
-          ),
-        ),
-      ],
-    );
-  }
+  }) => PreferenceRow(
+    icon: icon,
+    label: label,
+    value: labelOf(selected),
+    onTap: enabled
+        ? () async {
+            final picked = await showPreferencePicker<T>(
+              context: context,
+              title: label,
+              description: description,
+              values: values,
+              selected: selected,
+              labelOf: labelOf,
+              detailOf: detailOf,
+            );
+            if (picked != null && picked != selected) onChanged(picked);
+          }
+        : null,
+  );
 
   @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        SectionLabel(
-          'Tracking preferences',
-          trailing: enabled
-              ? null
-              : Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Icon(
-                      Icons.lock_outline,
-                      size: 14,
-                      color: colors.onSurfaceVariant,
-                    ),
-                    const SizedBox(width: 4),
-                    Flexible(
-                      child: Text(
-                        'Locked while tracking',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-        ),
-        StatGrid(
-          columns: 2,
-          spacing: 8,
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    mainAxisSize: MainAxisSize.min,
+    children: <Widget>[
+      const SectionLabel('For the next route'),
+      Card(
+        margin: EdgeInsets.zero,
+        clipBehavior: Clip.antiAlias,
+        child: Column(
           children: <Widget>[
-            PreferenceTile(
+            _row(
+              context,
               icon: Icons.gps_fixed_rounded,
               label: 'Accuracy',
-              value: PreferenceLabels.accuracy(accuracy),
-              onTap: _picker(
-                context,
-                title: 'Accuracy profile',
-                description: 'How often and how precisely fixes are requested.',
-                values: TrackingAccuracy.values,
-                selected: accuracy,
-                labelOf: PreferenceLabels.accuracy,
-                detailOf: PreferenceLabels.accuracyDetail,
-                onChanged: onAccuracyChanged,
-              ),
+              description: 'How often and how precisely positions are asked.',
+              values: TrackingAccuracy.values,
+              selected: accuracy,
+              labelOf: PreferenceLabels.accuracy,
+              detailOf: PreferenceLabels.accuracyDetail,
+              onChanged: onAccuracyChanged,
             ),
-            PreferenceTile(
+            _row(
+              context,
               icon: Icons.directions_walk_rounded,
-              label: 'Capture intent',
-              value: PreferenceLabels.intent(captureIntent),
-              onTap: _picker(
-                context,
-                title: 'Capture intent',
-                description:
-                    'How each intent captures a route at '
-                    '${PreferenceLabels.accuracy(accuracy)} accuracy.',
-                values: RouteCaptureIntent.values,
-                selected: captureIntent,
-                labelOf: PreferenceLabels.intent,
-                detailOf: (intent) =>
-                    PreferenceLabels.intentDetail(intent, accuracy),
-                onChanged: onCaptureIntentChanged,
-              ),
+              label: 'Travel mode',
+              description:
+                  'How each mode records a route at '
+                  '${PreferenceLabels.accuracy(accuracy)} accuracy.',
+              values: RouteCaptureIntent.values,
+              selected: captureIntent,
+              labelOf: PreferenceLabels.intent,
+              detailOf: (intent) =>
+                  PreferenceLabels.intentDetail(intent, accuracy),
+              onChanged: onCaptureIntentChanged,
             ),
-            PreferenceTile(
-              icon: Icons.sensors_rounded,
-              label: 'Motion evidence',
-              value: PreferenceLabels.motion(motionFusionMode),
-              onTap: _picker(
-                context,
-                title: 'Motion evidence',
-                description:
-                    'Optional sensors improve moving/stationary decisions, '
-                    'not coordinates.',
-                values: MotionFusionMode.values,
-                selected: motionFusionMode,
-                labelOf: PreferenceLabels.motion,
-                detailOf: PreferenceLabels.motionDetail,
-                onChanged: onMotionFusionModeChanged,
-              ),
-            ),
-            PreferenceTile(
-              icon: Icons.route_rounded,
-              label: 'Multi-day display',
-              value: PreferenceLabels.presentation(routePresentation),
-              onTap: _picker(
-                context,
-                title: 'Multi-day route display',
-                description:
-                    'Connected modes add labeled straight inferred lines.',
-                values: MultiDayRoutePresentation.values,
-                selected: routePresentation,
-                labelOf: PreferenceLabels.presentation,
-                detailOf: PreferenceLabels.presentationDetail,
-                onChanged: onRoutePresentationChanged,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        _retentionRow(context),
-        if (accuracy == TrackingAccuracy.precised)
-          Container(
-            margin: const EdgeInsets.only(top: 8),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: BoxDecoration(
-              color: colors.tertiaryContainer.withValues(alpha: 0.65),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Row(
+            ExpansionTile(
+              title: const Text('More settings'),
+              leading: const Icon(Icons.tune_rounded, size: 20),
+              visualDensity: VisualDensity.compact,
+              tilePadding: const EdgeInsets.only(left: 16, right: 8),
+              shape: const Border(),
               children: <Widget>[
-                Icon(
-                  Icons.battery_alert_outlined,
-                  size: 18,
-                  color: colors.onTertiaryContainer,
+                _row(
+                  context,
+                  icon: Icons.sensors_rounded,
+                  label: 'Motion sensors',
+                  description:
+                      'More sensors tell better whether the phone moves. They '
+                      'never change a position.',
+                  values: MotionFusionMode.values,
+                  selected: motionFusionMode,
+                  labelOf: PreferenceLabels.motion,
+                  detailOf: PreferenceLabels.motionDetail,
+                  onChanged: onMotionFusionModeChanged,
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'Precised: 3 s updates within 15 m, more battery.',
-                    maxLines: 2,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colors.onTertiaryContainer,
-                    ),
+                if (showRoutePresentation)
+                  _row(
+                    context,
+                    icon: Icons.route_rounded,
+                    label: 'Days on the map',
+                    description:
+                        'What the map draws where nothing was recorded. Those '
+                        'lines never count as distance.',
+                    values: MultiDayRoutePresentation.values,
+                    selected: routePresentation,
+                    labelOf: PreferenceLabels.presentation,
+                    detailOf: PreferenceLabels.presentationDetail,
+                    onChanged: onRoutePresentationChanged,
                   ),
+                _row(
+                  context,
+                  icon: Icons.history_rounded,
+                  label: 'Finished routes',
+                  description: 'What happens to them when a new route starts.',
+                  values: const <TrackRecordRetentionPolicy>[
+                    TrackRecordRetentionPolicy.keepAll,
+                    TrackRecordRetentionPolicy.keepLatestOnly,
+                  ],
+                  selected: retention,
+                  labelOf: PreferenceLabels.retention,
+                  detailOf: PreferenceLabels.retentionDetail,
+                  onChanged: onRetentionChanged,
                 ),
               ],
-            ),
-          ),
-      ],
-    );
-  }
-}
-
-/// A Trip whose last day has ended: the next day can start, or the Trip can
-/// be completed. The buttons for both are in the bottom bar.
-class OpenTripCard extends StatelessWidget {
-  const OpenTripCard({
-    super.key,
-    required this.trip,
-    required this.onStartNewTrip,
-  });
-
-  final Trip trip;
-
-  /// Null while a command runs.
-  final VoidCallback? onStartNewTrip;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    return Card(
-      margin: EdgeInsets.zero,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Row(
-              children: <Widget>[
-                Icon(Icons.bedtime_outlined, color: colors.primary),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        'Day ${trip.legCount} has ended',
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      Text(
-                        '${trip.routeId ?? 'Your Trip'} is still open.',
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton(
-                onPressed: onStartNewTrip,
-                child: const Text('Start a new Trip instead'),
-              ),
             ),
           ],
         ),
       ),
-    );
-  }
+    ],
+  );
 }
 
 /// A lifecycle command, and what its button says while it runs.
@@ -648,43 +304,42 @@ enum TrackingCommand {
   pause('Pausing…'),
   resume('Resuming…'),
   endDay('Ending…'),
-  complete('Completing…');
+  complete('Finishing…');
 
   const TrackingCommand(this.progress);
 
   final String progress;
 }
 
-/// The route's lifecycle actions, only those allowed now: Start while idle;
-/// the next day or Complete Trip after a day has ended; Pause or Resume,
-/// then Complete and, for a Trip, End day while a route is open. A disabled
-/// Start shows while nothing is allowed.
+/// The route's lifecycle actions, only those allowed now, never more than two:
+/// Start; Pause or Resume beside Finish; or, between two days, the next day
+/// beside Finish. A disabled Start shows while nothing is allowed.
 class TrackingActionPanel extends StatelessWidget {
   const TrackingActionPanel({
     super.key,
     required this.canStart,
     required this.canPause,
     required this.canResume,
-    required this.canComplete,
-    this.canEndDay = false,
-    this.tripMode = false,
+    required this.canFinish,
+    this.finishAsks = false,
     this.enabled = true,
     this.running,
     this.nextDay,
     required this.onStart,
     required this.onPause,
     required this.onResume,
-    required this.onComplete,
-    this.onEndDay,
+    required this.onFinish,
     this.onStartNextDay,
   });
 
   final bool canStart;
   final bool canPause;
   final bool canResume;
-  final bool canComplete;
-  final bool canEndDay;
-  final bool tripMode;
+  final bool canFinish;
+
+  /// Whether Finish first asks what to finish, the day or the journey. Its
+  /// label then ends in "…".
+  final bool finishAsks;
 
   /// False while something runs: the buttons stay where they are and wait.
   final bool enabled;
@@ -697,168 +352,72 @@ class TrackingActionPanel extends StatelessWidget {
   final VoidCallback onStart;
   final VoidCallback onPause;
   final VoidCallback onResume;
-  final VoidCallback onComplete;
-  final VoidCallback? onEndDay;
+  final VoidCallback onFinish;
   final VoidCallback? onStartNextDay;
 
   @override
   Widget build(BuildContext context) {
-    _Action action(
-      TrackingCommand command,
-      _Kind kind,
-      IconData icon,
-      String label,
-      VoidCallback? onPressed,
-    ) => _Action(
-      kind,
-      icon,
-      running == command ? command.progress : label,
-      enabled ? onPressed : null,
-    );
-    final actions = <_Action>[
+    VoidCallback? ifEnabled(VoidCallback? action) => enabled ? action : null;
+    Widget label(String text) =>
+        Text(text, maxLines: 1, overflow: TextOverflow.ellipsis);
+    String shown(TrackingCommand command, String text) =>
+        running == command ? command.progress : text;
+    final actions = <Widget>[
       if (nextDay case final day?)
-        action(
-          TrackingCommand.start,
-          _Kind.filled,
-          Icons.wb_sunny_outlined,
-          'Start day $day',
-          canStart ? onStartNextDay : null,
+        FilledButton.icon(
+          onPressed: ifEnabled(canStart ? onStartNextDay : null),
+          icon: const Icon(Icons.wb_sunny_outlined),
+          label: label(shown(TrackingCommand.start, 'Start day $day')),
         ),
       if (canPause)
-        action(
-          TrackingCommand.pause,
-          _Kind.tonal,
-          Icons.pause_rounded,
-          'Pause',
-          onPause,
+        FilledButton.tonalIcon(
+          onPressed: ifEnabled(onPause),
+          icon: const Icon(Icons.pause_rounded),
+          label: label(shown(TrackingCommand.pause, 'Pause')),
         ),
       if (canResume)
-        action(
-          TrackingCommand.resume,
-          _Kind.filled,
-          Icons.play_arrow_rounded,
-          'Resume',
-          onResume,
+        FilledButton.icon(
+          onPressed: ifEnabled(onResume),
+          icon: const Icon(Icons.play_arrow_rounded),
+          label: label(shown(TrackingCommand.resume, 'Resume')),
         ),
-      if (tripMode && canEndDay)
-        action(
-          TrackingCommand.endDay,
-          _Kind.tonal,
-          Icons.bedtime_outlined,
-          'End day',
-          onEndDay,
-        ),
-      if (canComplete)
-        action(
-          TrackingCommand.complete,
-          _Kind.outlined,
-          Icons.flag_outlined,
-          tripMode ? 'Complete Trip' : 'Complete',
-          onComplete,
+      if (canFinish)
+        OutlinedButton.icon(
+          onPressed: ifEnabled(onFinish),
+          icon: const Icon(Icons.flag_outlined),
+          label: label(
+            running == TrackingCommand.endDay
+                ? TrackingCommand.endDay.progress
+                : shown(
+                    TrackingCommand.complete,
+                    finishAsks ? 'Finish…' : 'Finish',
+                  ),
+          ),
         ),
     ];
     if (actions.isEmpty) {
-      return SizedBox(
-        width: double.infinity,
-        child: action(
-          TrackingCommand.start,
-          _Kind.filled,
-          Icons.play_arrow_rounded,
-          'Start',
-          canStart ? onStart : null,
-        ).build(stacked: false),
+      actions.add(
+        FilledButton.icon(
+          onPressed: ifEnabled(canStart ? onStart : null),
+          icon: const Icon(Icons.play_arrow_rounded),
+          label: label(shown(TrackingCommand.start, 'Start')),
+        ),
       );
     }
     // Large text needs the whole width for each label.
-    if (usesLargeText(context)) {
-      return Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          for (final (index, action) in actions.indexed) ...<Widget>[
-            if (index > 0) const SizedBox(height: 8),
-            action.build(stacked: false),
-          ],
-        ],
-      );
-    }
-    // Three actions stack each icon over its label to keep the labels whole.
-    final stacked = actions.length > 2;
-    return Row(
-      children: <Widget>[
-        for (final (index, action) in actions.indexed) ...<Widget>[
-          if (index > 0) const SizedBox(width: 8),
-          Expanded(child: action.build(stacked: stacked)),
-        ],
-      ],
-    );
-  }
-}
-
-enum _Kind { filled, tonal, outlined }
-
-/// One lifecycle button of [TrackingActionPanel].
-final class _Action {
-  const _Action(this.kind, this.icon, this.label, this.onPressed);
-
-  final _Kind kind;
-  final IconData icon;
-  final String label;
-  final VoidCallback? onPressed;
-
-  Widget build({required bool stacked}) {
-    if (!stacked) {
-      final iconWidget = Icon(icon);
-      final text = Text(label, maxLines: 1, overflow: TextOverflow.ellipsis);
-      return switch (kind) {
-        _Kind.filled => FilledButton.icon(
-          onPressed: onPressed,
-          icon: iconWidget,
-          label: text,
-        ),
-        _Kind.tonal => FilledButton.tonalIcon(
-          onPressed: onPressed,
-          icon: iconWidget,
-          label: text,
-        ),
-        _Kind.outlined => OutlinedButton.icon(
-          onPressed: onPressed,
-          icon: iconWidget,
-          label: text,
-        ),
-      };
-    }
-    const style = ButtonStyle(
-      padding: WidgetStatePropertyAll(
-        EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-      ),
-      minimumSize: WidgetStatePropertyAll(Size(0, 60)),
-    );
-    final child = Column(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        Icon(icon, size: 20),
-        const SizedBox(height: 2),
-        Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
-      ],
-    );
-    return switch (kind) {
-      _Kind.filled => FilledButton(
-        onPressed: onPressed,
-        style: style,
-        child: child,
-      ),
-      _Kind.tonal => FilledButton.tonal(
-        onPressed: onPressed,
-        style: style,
-        child: child,
-      ),
-      _Kind.outlined => OutlinedButton(
-        onPressed: onPressed,
-        style: style,
-        child: child,
-      ),
-    };
+    return usesLargeText(context)
+        ? Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 8,
+            children: actions,
+          )
+        : Row(
+            spacing: 8,
+            children: <Widget>[
+              for (final action in actions) Expanded(child: action),
+            ],
+          );
   }
 }
 

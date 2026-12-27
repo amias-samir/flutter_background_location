@@ -85,11 +85,11 @@ const config = TrackingConfig(minimumStopDuration: Duration(minutes: 3));
 The duration must be at least one millisecond. Existing recorded stops are not rewritten when
 the setting changes. Stop-aware derived geometry uses the route's stored value.
 
-Each stop is recorded with its place and its start and end times. The
-owner-scoped controllers implement `TrackingStopController`:
+Each stop is recorded with its place and its start and end times.
+`tracking.stops` lists them:
 
 ```dart
-final stops = await (tracking as TrackingStopController).listTripStops(tripId);
+final stops = await tracking.stops.listTripStops(tripId);
 for (final stop in stops) {
   print('${stop.startedAt}: stayed ${stop.duration.inMinutes} min');
 }
@@ -177,7 +177,7 @@ those anchors. Database schema 14 repairs older totals that excluded these
 same-segment edges. It does not add inferred Pause, interruption, or overnight
 connector distance.
 
-Feature-detect `TrackingQualityController` for coordinate-free accepted,
+Use `tracking.quality` for coordinate-free accepted,
 rejected, quality-run, visible-gap, lifecycle-boundary, activity-freshness,
 and uncertainty-percentile diagnostics.
 
@@ -207,18 +207,16 @@ connecting the location before a pause to the location after a resume.
 
 ### Loading a route for a map
 
-To draw a route or a Trip, feature-detect `TrackingMapController` on the
-owner-scoped controller. One call returns the route ready to draw:
+To draw a route or a Trip, use `tracking.maps`. One call returns the route
+ready to draw:
 
 ```dart
-if (tracking case final TrackingMapController maps) {
-  final map = await maps.loadTrackMap(trackId); // or loadTripMap(tripId)
-  for (final part in map.geometry.parts) {
-    drawPolyline(part.points.map((p) => (p.latitude, p.longitude)));
-  }
-  drawStops(map.stops);
-  if (map.preparing) showNote('Preparing route details…');
+final map = await tracking.maps.loadTrackMap(trackId); // or loadTripMap
+for (final part in map.geometry.parts) {
+  drawPolyline(part.points.map((p) => (p.latitude, p.longitude)));
 }
+drawStops(map.stops);
+if (map.preparing) showNote('Preparing route details…');
 ```
 
 - `map.geometry` is the route assembled by `RouteGeometryAssembler`, with each
@@ -252,15 +250,14 @@ other renderer.
 
 The route database keeps each route's details up to date in the transaction
 that changes them, so a host shows or uploads them without computing
-anything. The owner-scoped controllers implement `TrackingSummaryController`:
+anything. `tracking.summaries` reads them:
 
 ```dart
-final details = tracking as TrackingSummaryController;
-final summary = await details.routeSummary(trackId);
+final summary = await tracking.summaries.routeSummary(trackId);
 print('${summary.displayDistanceMeters} m, moving ${summary.moving}, '
     'stopped ${summary.stopped} at ${summary.stopCount} stops, '
     '${summary.stepCount ?? 'no'} steps');
-final trip = await details.tripSummary(tripId);
+final trip = await tracking.summaries.tripSummary(tripId);
 ```
 
 Reading a summary never waits for a calculation. After an app update, totals
@@ -317,7 +314,7 @@ cleaned view: the newest run when it covers the route's newest point under the
 current cleaning version, otherwise a new one. It stores the cleaned distance
 in the summary, then deletes older runs. The package also prepares this view
 in the background when a route completes and when a map asks for it, so most
-calls find it ready. A map load (`TrackingMapController`) never derives it.
+calls find it ready. A map load (`tracking.maps`) never derives it.
 
 ## Steps
 
@@ -360,8 +357,7 @@ Raw point coordinates are immutable. To create a separately versioned,
 post-capture smoothed route, use the additive geometry capability:
 
 ```dart
-final geometry = tracking as TrackingGeometryController;
-final run = await geometry.deriveGeometry(
+final run = await tracking.geometry.deriveGeometry(
   completedTrackId,
   request: const DerivedGeometryRequest(
     name: 'display_smoothing',
@@ -370,7 +366,7 @@ final run = await geometry.deriveGeometry(
   ),
 );
 
-final mapBundle = await geometry.loadTrackGeometry(
+final mapBundle = await tracking.geometry.loadTrackGeometry(
   completedTrackId,
   geometry: TrackGeometrySelection.derived(run.id),
 );
@@ -387,7 +383,7 @@ hold existed. Runs record the version they applied; derive again when
 export a track's cleaned view:
 
 ```dart
-final cleaned = await geometry.deriveGeometry(
+final cleaned = await tracking.geometry.deriveGeometry(
   trackId,
   request: const DerivedGeometryRequest(
     name: 'cleaned',

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
+import 'package:flutter_background_location_tracker/flutter_background_location_tracker_testing.dart';
 import 'package:flutter_background_location_tracker_example/route_map_page.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maplibre_gl/maplibre_gl.dart' as maplibre;
@@ -254,6 +255,59 @@ void main() {
     });
   });
 
+  testWidgets('a Trip of several days shows one day at a time', (tester) async {
+    final tracking = FakeTrackingTripController();
+    addTearDown(tracking.dispose);
+    final started = await tracking.startTrip(
+      const TripStartRequest(routeId: 'valley'),
+    );
+    tracking
+      ..emitPoint(latitude: 0.5, longitude: 0.5)
+      ..emitPoint(latitude: 0.5, longitude: 0.501);
+    await tracking.endCurrentDay();
+    await tracking.continueTrip(started.trip.id);
+    tracking
+      ..emitPoint(latitude: 0.6, longitude: 0.6)
+      ..emitPoint(latitude: 0.6, longitude: 0.601);
+    final completed = await tracking.completeTrip(started.trip.id);
+    final drawn = <RouteGeometry>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: TripMapPage(
+          tracking: tracking,
+          trip: completed.trip,
+          mapBuilder: (key, route, showDiagnostics, fitPadding) {
+            drawn.add(route);
+            return const SizedBox.expand();
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(drawn.last.pointCount, 4);
+    expect(find.text('All days'), findsOneWidget);
+
+    await tester.tap(find.textContaining('Day 2 ·'));
+    await tester.pumpAndSettle();
+    expect(drawn.last.pointCount, 2);
+    expect(drawn.last.start.latitude, 0.6);
+    expect(
+      tester
+          .widget<ChoiceChip>(
+            find.ancestor(
+              of: find.textContaining('Day 2 ·'),
+              matching: find.byType(ChoiceChip),
+            ),
+          )
+          .selected,
+      isTrue,
+    );
+
+    await tester.tap(find.text('All days'));
+    await tester.pumpAndSettle();
+    expect(drawn.last.pointCount, 4);
+  });
+
   group('map layers', () {
     test('the route is one feature collection of line strings', () {
       final lines = routeFeatureCollection(_route().segments);
@@ -330,6 +384,7 @@ void main() {
               as List<Map<String, dynamic>>;
       expect(labels, hasLength(1));
       expect((labels.single['properties'] as Map)['label'], '12 min');
+      expect((labels.single['properties'] as Map)['number'], '1');
       final at =
           (labels.single['geometry'] as Map)['coordinates'] as List<double>;
       expect(at[0], closeTo(0.5005, 1e-9), reason: '[lng, lat]');

@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
+import '../tool/quality/generate_error_codes.dart' show errorCodesPage;
 import '../tool/quality/validate_requirements.dart' as ledger;
 
 void main() {
@@ -151,6 +152,25 @@ func fail(result: FlutterResult) {
       });
     });
 
+    test('requires a meaning for every error code and a page to match', () {
+      _write(root, 'doc/error_codes.md', '# Error codes');
+      expect(
+        ledger.validateRequirements(root: root.path).errors,
+        <Matcher>[startsWith('doc/error_codes.md is out of date.')],
+      );
+
+      _replace(
+        root,
+        'tool/quality/error_codes.yaml',
+        '    meaning: The sample failed.\n',
+        '',
+      );
+      expect(ledger.validateRequirements(root: root.path).errors, <String>[
+        'tool/quality/error_codes.yaml: registered_code has no topic or '
+            'meaning.',
+      ]);
+    });
+
     test('rejects evidence that lives in ignored maintainer documents', () {
       _replace(
         root,
@@ -163,6 +183,20 @@ func fail(result: FlutterResult) {
         ledger.validateRequirements(root: root.path).errors,
         contains(contains('plugin_documents/ARCHITECTURE.md')),
       );
+    });
+
+    test('rejects evidence that does not exist', () {
+      _replace(
+        root,
+        _requirements,
+        '    evidence: []',
+        '    evidence:\n      - pubspec.yaml\n      - lib/src/gone.dart\n'
+            '      - lib/src/storage/sqlite_track_repository.dart',
+      );
+
+      expect(ledger.validateRequirements(root: root.path).errors, <String>[
+        'Evidence does not exist: lib/src/gone.dart.',
+      ]);
     });
 
     test('rejects native error envelopes that leak state or platform text', () {
@@ -370,16 +404,21 @@ work_packages:
     title: Synthetic work package
     evidence: []
 ''');
-  _write(root, 'tool/quality/error_codes.yaml', '''
+  const errorCodes = '''
 schema_version: 1
 codes:
   - code: registered_code
     owner: TrackingException
+    topic: Samples
+    meaning: The sample failed.
+    remedy: Try again.
     recovery: retry
     redaction: none
     commands:
       - sample
-''');
+''';
+  _write(root, 'tool/quality/error_codes.yaml', errorCodes);
+  _write(root, 'doc/error_codes.md', errorCodesPage(errorCodes));
   _write(
     root,
     'android/src/main/kotlin/com/samir/flutter_background_location/'

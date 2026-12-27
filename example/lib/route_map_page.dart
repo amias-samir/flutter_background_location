@@ -51,6 +51,8 @@ final class RouteMapContent {
     this.view = RouteView.raw,
     this.views = const <RouteView>[RouteView.raw],
     this.preparing = false,
+    this.days = const <TripLeg>[],
+    this.day,
   });
 
   final RouteGeometry route;
@@ -60,6 +62,22 @@ final class RouteMapContent {
   /// Whether the package is still preparing details of the route in the
   /// background, such as its cleaned view ([RouteMap.preparing]).
   final bool preparing;
+
+  /// The days of a Trip of several days, which the page offers one by one.
+  final List<TripLeg> days;
+
+  /// The day [route] is, counted from 1; null for the whole route or Trip.
+  final int? day;
+
+  /// The same for [day] of [days].
+  RouteMapContent forDay(int? day, List<TripLeg> days) => RouteMapContent(
+    route: route,
+    view: view,
+    views: views,
+    preparing: preparing,
+    days: days,
+    day: day,
+  );
 }
 
 class TrackMapPage extends StatelessWidget {
@@ -84,7 +102,7 @@ class TrackMapPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => RouteMapPage(
-    title: track.routeId ?? 'Recorded route',
+    title: routeName(track.routeId) ?? 'Recorded route',
     showDiagnostics: showDiagnostics,
     mapBuilder: mapBuilder,
     initialContinuity: RouteGeometryContinuity.mergeAutomaticCallbackGaps,
@@ -129,7 +147,7 @@ class TripMapPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => RouteMapPage(
-    title: trip.routeId ?? 'Multi-day Trip',
+    title: routeName(trip.routeId) ?? 'Multi-day Trip',
     showDiagnostics: showDiagnostics,
     mapBuilder: mapBuilder,
     initialContinuity: trip.routePresentation.geometryContinuity,
@@ -137,29 +155,54 @@ class TripMapPage extends StatelessWidget {
     updates: tracking is TrackingMapController && tracking is TrackingController
         ? (tracking as TrackingController).trackHistoryEvents
         : null,
-    loader: (request, isCancelled) => tracking is TrackingMapController
-        ? loadRouteMapContent(
+    loader: _load,
+  );
+
+  /// The whole Trip, or one of its days, which is a route of its own.
+  Future<RouteMapContent> _load(
+    RouteMapRequest request,
+    bool Function() isCancelled,
+  ) async {
+    final days = trip.legCount < 2
+        ? const <TripLeg>[]
+        : (await tracking.loadTripBundle(trip.id)).legs;
+    final trackId = days
+        .where((day) => day.legNumber == request.day)
+        .firstOrNull
+        ?.trackId;
+    final content = tracking is TrackingMapController
+        ? await loadRouteMapContent(
             tracking as TrackingMapController,
-            tripId: trip.id,
+            trackId: trackId,
+            tripId: trackId == null ? trip.id : null,
             request: request,
             isCancelled: isCancelled,
             showDiagnostics: showDiagnostics,
           )
-        : loadTripMap(
+        : trackId == null
+        ? await loadTripMap(
             tracking,
             trip.id,
             continuity: request.continuity,
             view: request.view,
-          ),
-  );
+          )
+        : await loadTrackMap(
+            tracking as Tracking,
+            trackId,
+            continuity: request.continuity,
+            view: request.view,
+          );
+    return content.forDay(trackId == null ? null : request.day, days);
+  }
 }
 
 /// What the map page asks for: a [view], or the route's default, drawn
-/// with [continuity].
+/// with [continuity], of one [day] or the whole Trip.
 @immutable
 final class RouteMapRequest {
-  const RouteMapRequest({required this.continuity, this.view});
+  const RouteMapRequest({required this.continuity, this.view, this.day});
 
+  final int? day;
   final RouteView? view;
   final RouteGeometryContinuity continuity;
 }
@@ -278,6 +321,9 @@ class _RouteMapPageState extends State<RouteMapPage> {
 
   /// The view picked on the page; null draws the route's default view.
   RouteView? _view;
+
+  /// The day picked on the page; null draws the whole Trip.
+  int? _day;
   RouteMapContent? _content;
   Object? _error;
   var _loading = true;
@@ -325,7 +371,7 @@ class _RouteMapPageState extends State<RouteMapPage> {
     }
     try {
       final content = await widget.loader(
-        RouteMapRequest(view: _view, continuity: _continuity),
+        RouteMapRequest(view: _view, continuity: _continuity, day: _day),
         cancelled,
       );
       if (cancelled()) return;
@@ -359,9 +405,17 @@ class _RouteMapPageState extends State<RouteMapPage> {
     unawaited(_load());
   }
 
+  void _selectDay(int? day) {
+    if (day == _day) return;
+    setState(() => _day = day);
+    unawaited(_load());
+  }
+
   @override
   Widget build(BuildContext context) => _RouteMapScaffold(
     title: widget.title,
+    day: _day,
+    onDayChanged: _selectDay,
     showDiagnostics: widget.showDiagnostics,
     mapBuilder: widget.mapBuilder,
     continuity: _continuity,
@@ -621,6 +675,7 @@ abstract final class _RouteColors {
   static const stop = Color(0xFF1565C0);
   static const gap = Color(0xFFC25100);
   static const uncertain = Color(0xFFA86400);
+  static const connector = Color(0xFF5A6166);
 
   static String hex(Color color) =>
       '#${(color.toARGB32() & 0xFFFFFF).toRadixString(16).padLeft(6, '0')}';
@@ -650,6 +705,8 @@ Widget _mapLibreMap(
 class _RouteMapScaffold extends StatefulWidget {
   const _RouteMapScaffold({
     required this.title,
+    required this.day,
+    required this.onDayChanged,
     required this.showDiagnostics,
     required this.continuity,
     required this.content,
@@ -665,6 +722,10 @@ class _RouteMapScaffold extends StatefulWidget {
   });
 
   final String title;
+
+  /// The day picked, which may still load.
+  final int? day;
+  final ValueChanged<int?> onDayChanged;
   final bool showDiagnostics;
   final RouteGeometryContinuity continuity;
 
@@ -789,6 +850,15 @@ class _RouteMapScaffoldState extends State<_RouteMapScaffold> {
         context,
       ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600),
       toolbarHeight: 64,
+      bottom: switch (widget.content?.days) {
+        final days? when days.length > 1 => _DayFilter(
+          days: days,
+          selected: widget.day,
+          onSelected: widget.onDayChanged,
+          height: 32 + MediaQuery.textScalerOf(context).scale(20),
+        ),
+        _ => null,
+      },
     ),
     body: _body(context),
   );
@@ -804,7 +874,16 @@ class _RouteMapScaffoldState extends State<_RouteMapScaffold> {
           onRetry: widget.onRetry,
         );
       }
-      return const Center(child: CircularProgressIndicator());
+      return const Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 16,
+          children: <Widget>[
+            CircularProgressIndicator(semanticsLabel: 'Loading the route'),
+            Text('Loading the route…'),
+          ],
+        ),
+      );
     }
     final route = content.route;
     // A review that keeps no fix still offers the recorded route.
@@ -825,12 +904,19 @@ class _RouteMapScaffoldState extends State<_RouteMapScaffold> {
             Positioned.fill(
               child: route.points.isEmpty
                   ? const Center(child: Text('No accepted coordinates yet.'))
-                  : widget.mapBuilder(
-                      _map,
-                      route,
-                      widget.showDiagnostics,
-                      // The fitted route stays clear of the stats.
-                      EdgeInsets.fromLTRB(48, 48, 48, peekPixels + 32),
+                  : Semantics(
+                      container: true,
+                      // The map itself says nothing to a screen reader.
+                      label:
+                          'Map of the route. Its figures and stops are listed '
+                          'below.',
+                      child: widget.mapBuilder(
+                        _map,
+                        route,
+                        widget.showDiagnostics,
+                        // The fitted route stays clear of the stats.
+                        EdgeInsets.fromLTRB(48, 48, 48, peekPixels + 32),
+                      ),
                     ),
             ),
             if (widget.loading)
@@ -838,7 +924,10 @@ class _RouteMapScaffoldState extends State<_RouteMapScaffold> {
                 left: 0,
                 right: 0,
                 top: 0,
-                child: LinearProgressIndicator(minHeight: 3),
+                child: LinearProgressIndicator(
+                  minHeight: 3,
+                  semanticsLabel: 'Loading the route',
+                ),
               ),
             if (banner != null)
               Positioned(left: 12, right: 12, top: 12, child: banner),
@@ -950,6 +1039,49 @@ class _RouteMapScaffoldState extends State<_RouteMapScaffold> {
           : 'Preparing route details.',
     );
   }
+}
+
+/// Chooses between the whole Trip and one of its [days].
+class _DayFilter extends StatelessWidget implements PreferredSizeWidget {
+  const _DayFilter({
+    required this.days,
+    required this.selected,
+    required this.onSelected,
+    required this.height,
+  });
+
+  final List<TripLeg> days;
+  final int? selected;
+  final ValueChanged<int?> onSelected;
+  final double height;
+
+  @override
+  Size get preferredSize => Size.fromHeight(height);
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    height: height,
+    child: ListView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      children: <Widget>[
+        for (final day in <TripLeg?>[null, ...days])
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: ChoiceChip(
+              label: Text(
+                day == null
+                    ? 'All days'
+                    : 'Day ${day.legNumber} · ${shortDate(day.startedAt)}',
+              ),
+              showCheckmark: false,
+              selected: selected == day?.legNumber,
+              onSelected: (_) => onSelected(day?.legNumber),
+            ),
+          ),
+      ],
+    ),
+  );
 }
 
 /// Who the basemap is from, always visible above the sheet.
@@ -1222,6 +1354,9 @@ class RouteMapHeader extends StatelessWidget {
       cleaned: content.view == RouteView.cleaned,
     );
     final stops = route.stopMarkers;
+    final severalDays =
+        stops.isNotEmpty &&
+        shortDate(stops.first.startedAt) != shortDate(stops.last.startedAt);
     final layout = sheet;
     final details = <Widget>[
       // The distance is the main figure and has the row to itself.
@@ -1274,7 +1409,10 @@ class RouteMapHeader extends StatelessWidget {
           ),
         ),
       const SizedBox(height: 16),
-      _RouteLegend(showDiagnostics: showDiagnostics),
+      _RouteLegend(
+        showDiagnostics: showDiagnostics,
+        showConnectors: route.connectors.isNotEmpty,
+      ),
       const SizedBox(height: 10),
       Text(
         routeHeadline(route, showDiagnostics: showDiagnostics),
@@ -1287,9 +1425,9 @@ class RouteMapHeader extends StatelessWidget {
             RouteGeometryContinuity.preserveEvidenceSegments =>
               'Recorded daily and lifecycle parts stay separate.',
             RouteGeometryContinuity.connectDailyLegs =>
-              'Only daily boundaries receive straight inferred connectors.',
+              'Dashed lines join the days. They do not count as distance.',
             RouteGeometryContinuity.connectAllChronologicalPoints =>
-              'All parts receive straight inferred connectors; inferred distance is excluded.',
+              'Dashed lines join all parts. They do not count as distance.',
             RouteGeometryContinuity.mergeAutomaticCallbackGaps =>
               'Only proven automatic callback gaps are joined.',
           }, style: muted),
@@ -1311,7 +1449,7 @@ class RouteMapHeader extends StatelessWidget {
           ),
           itemCount: stops.length,
           itemBuilder: (context, index) =>
-              _stopTile(context, index, stops[index]),
+              _stopTile(context, index, stops[index], withDate: severalDays),
         );
     if (layout == null) {
       return Column(
@@ -1362,7 +1500,7 @@ class RouteMapHeader extends StatelessWidget {
           handle,
           ...details,
           for (final (index, stop) in stops.indexed)
-            _stopTile(context, index, stop),
+            _stopTile(context, index, stop, withDate: severalDays),
         ],
       );
     }
@@ -1396,41 +1534,46 @@ class RouteMapHeader extends StatelessWidget {
     );
   }
 
-  Widget _stopTile(BuildContext context, int index, RouteStopMarker stop) =>
-      ListTile(
-        contentPadding: EdgeInsets.zero,
-        dense: true,
-        leading: CircleAvatar(
-          radius: 14,
-          backgroundColor: _RouteColors.stop,
-          foregroundColor: Colors.white,
-          child: Text('${index + 1}', style: const TextStyle(fontSize: 12)),
+  Widget _stopTile(
+    BuildContext context,
+    int index,
+    RouteStopMarker stop, {
+    required bool withDate,
+  }) => ListTile(
+    contentPadding: EdgeInsets.zero,
+    dense: true,
+    leading: CircleAvatar(
+      radius: 14,
+      backgroundColor: _RouteColors.stop,
+      foregroundColor: Colors.white,
+      child: Text('${index + 1}', style: const TextStyle(fontSize: 12)),
+    ),
+    title: Text(
+      stopDurationLabel(stop.duration),
+      style: const TextStyle(fontWeight: FontWeight.w500),
+    ),
+    subtitle: withDate ? Text(shortDate(stop.startedAt)) : null,
+    trailing: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Text(
+          stop.current
+              ? 'since ${clockTime(stop.startedAt)}'
+              : '${clockTime(stop.startedAt)}–${clockTime(stop.endedAt)}',
+          style: Theme.of(context).textTheme.bodySmall,
         ),
-        title: Text(
-          stopDurationLabel(stop.duration),
-          style: const TextStyle(fontWeight: FontWeight.w500),
-        ),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Text(
-              stop.current
-                  ? 'since ${clockTime(stop.startedAt)}'
-                  : '${clockTime(stop.startedAt)}–${clockTime(stop.endedAt)}',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            if (onStopSelected != null) ...<Widget>[
-              const SizedBox(width: 8),
-              Icon(
-                Icons.my_location_rounded,
-                size: 18,
-                color: Theme.of(context).colorScheme.primary,
-              ),
-            ],
-          ],
-        ),
-        onTap: onStopSelected == null ? null : () => onStopSelected!(stop),
-      );
+        if (onStopSelected != null) ...<Widget>[
+          const SizedBox(width: 8),
+          Icon(
+            Icons.my_location_rounded,
+            size: 18,
+            color: Theme.of(context).colorScheme.primary,
+          ),
+        ],
+      ],
+    ),
+    onTap: onStopSelected == null ? null : () => onStopSelected!(stop),
+  );
 }
 
 /// The map panel's counts line: the route database's count of stops and,
@@ -1527,8 +1670,7 @@ class TrackRouteMap extends StatefulWidget {
   State<TrackRouteMap> createState() => TrackRouteMapState();
 }
 
-/// Draws the route with three GeoJSON sources and five style layers: a
-/// handful of platform calls however long the route or many its stops, and
+/// Draws the route with a few GeoJSON sources and style layers: a handful of platform calls however long the route or many its stops, and
 /// one update of the sources when the route changes.
 class TrackRouteMapState extends State<TrackRouteMap> {
   maplibre.MapLibreMapController? _controller;
@@ -1554,6 +1696,7 @@ class TrackRouteMapState extends State<TrackRouteMap> {
 
   static const _routeSource = 'route';
   static const _uncertainSource = 'route-uncertain';
+  static const _connectorSource = 'route-connectors';
   static const _markerSource = 'route-markers';
 
   /// Stop labels in a source of their own: a label the style can't draw
@@ -1720,6 +1863,7 @@ class TrackRouteMapState extends State<TrackRouteMap> {
           ? route.uncertainSegments
           : const <List<maplibre.LatLng>>[],
     );
+    final connectors = routeFeatureCollection(route.connectors);
     final markers = markerFeatureCollection(
       route,
       showDiagnostics: widget.showDiagnostics,
@@ -1731,9 +1875,27 @@ class TrackRouteMapState extends State<TrackRouteMap> {
       if (stale()) return;
       await controller.addGeoJsonSource(_uncertainSource, uncertain);
       if (stale()) return;
+      await controller.addGeoJsonSource(_connectorSource, connectors);
+      if (stale()) return;
       await controller.addGeoJsonSource(_markerSource, markers);
       if (stale()) return;
       await controller.addGeoJsonSource(_labelSource, labels);
+      if (stale()) return;
+      // Where nothing was recorded: straight, thin and dashed, so nobody takes
+      // it for the way that was travelled.
+      await controller.addLineLayer(
+        _connectorSource,
+        'route-connector-line',
+        maplibre.LineLayerProperties(
+          lineColor: _RouteColors.hex(_RouteColors.connector),
+          lineWidth: 2.5,
+          lineDasharray: const <Object>[
+            'literal',
+            <double>[2, 2],
+          ],
+        ),
+        enableInteraction: false,
+      );
       if (stale()) return;
       // A white casing under the route keeps it legible on any basemap.
       await controller.addLineLayer(
@@ -1798,6 +1960,24 @@ class TrackRouteMapState extends State<TrackRouteMap> {
       await _addEndpoints(controller);
       if (stale()) return;
       try {
+        // The stop's number in the list, inside its marker.
+        await controller.addSymbolLayer(
+          _labelSource,
+          'route-stop-numbers',
+          const maplibre.SymbolLayerProperties(
+            textField: <Object>['get', 'number'],
+            textFont: <Object>[
+              'literal',
+              <String>[_labelFont],
+            ],
+            textSize: 11,
+            textColor: '#FFFFFF',
+            textAllowOverlap: true,
+            textIgnorePlacement: true,
+          ),
+          enableInteraction: false,
+        );
+        if (stale()) return;
         await controller.addSymbolLayer(
           _labelSource,
           'route-stop-labels',
@@ -1810,7 +1990,7 @@ class TrackRouteMapState extends State<TrackRouteMap> {
             textSize: 12,
             textOffset: <Object>[
               'literal',
-              <double>[0, 1.4],
+              <double>[0, 1.6],
             ],
             textColor: '#0D47A1',
             textHaloColor: '#FFFFFF',
@@ -1826,6 +2006,8 @@ class TrackRouteMapState extends State<TrackRouteMap> {
       await controller.setGeoJsonSource(_routeSource, lines);
       if (stale()) return;
       await controller.setGeoJsonSource(_uncertainSource, uncertain);
+      if (stale()) return;
+      await controller.setGeoJsonSource(_connectorSource, connectors);
       if (stale()) return;
       await controller.setGeoJsonSource(_markerSource, markers);
       if (stale()) return;
@@ -2025,7 +2207,7 @@ Map<String, dynamic> markerFeatureCollection(
           'stop',
           stop.coordinate,
           color: _RouteColors.stop,
-          radius: 7,
+          radius: 10,
           stroke: 2,
           label: stopDurationLabel(stop.duration),
         ),
@@ -2053,8 +2235,8 @@ Map<String, dynamic> markerFeatureCollection(
   };
 }
 
-/// [route]'s stop labels as GeoJSON points: each stop's duration, drawn
-/// below its marker.
+/// [route]'s stop labels as GeoJSON points: each stop's number, drawn in its
+/// marker, and its duration below it.
 Map<String, dynamic> stopLabelFeatureCollection(RouteGeometry route) =>
     <String, dynamic>{
       'type': 'FeatureCollection',
@@ -2064,6 +2246,7 @@ Map<String, dynamic> stopLabelFeatureCollection(RouteGeometry route) =>
             'type': 'Feature',
             'id': 'label-$index',
             'properties': <String, dynamic>{
+              'number': '${index + 1}',
               'label': stopDurationLabel(stop.duration),
             },
             'geometry': <String, dynamic>{
@@ -2132,9 +2315,15 @@ String describeStop(RouteStopMarker stop) {
 
 /// What the map's markers and lines mean.
 class _RouteLegend extends StatelessWidget {
-  const _RouteLegend({required this.showDiagnostics});
+  const _RouteLegend({
+    required this.showDiagnostics,
+    required this.showConnectors,
+  });
 
   final bool showDiagnostics;
+
+  /// Whether the map draws lines where nothing was recorded.
+  final bool showConnectors;
 
   @override
   Widget build(BuildContext context) => Wrap(
@@ -2142,8 +2331,14 @@ class _RouteLegend extends StatelessWidget {
     runSpacing: 6,
     children: <Widget>[
       const _LegendItem(color: _RouteColors.start, label: 'Start', letter: 'S'),
-      const _LegendItem(color: _RouteColors.stop, label: 'Stop'),
+      const _LegendItem(color: _RouteColors.stop, label: 'Stop', letter: '1'),
       const _LegendItem(color: _RouteColors.end, label: 'End', letter: 'E'),
+      if (showConnectors)
+        const _LegendItem(
+          color: _RouteColors.connector,
+          label: 'Not recorded',
+          dashed: true,
+        ),
       if (showDiagnostics) ...const <Widget>[
         _LegendItem(color: _RouteColors.gap, label: 'Gap'),
         _LegendItem(
@@ -2265,10 +2460,16 @@ class RouteGeometry {
     required this.inferredConnectorCount,
     this.stopMarkers = const <RouteStopMarker>[],
     this.uncertainSegments = const <List<maplibre.LatLng>>[],
+    this.connectors = const <List<maplibre.LatLng>>[],
     this.totals,
   });
 
+  /// The recorded route.
   final List<List<maplibre.LatLng>> segments;
+
+  /// Straight lines across stretches nothing was recorded on, as the page's
+  /// continuity asks for them. They never count as distance.
+  final List<List<maplibre.LatLng>> connectors;
   final List<maplibre.LatLng> points;
 
   /// Gaps the route database marks visible, and inferred connectors.
@@ -2330,6 +2531,13 @@ class RouteGeometry {
     final pointCoordinates = <String, maplibre.LatLng>{};
     final segments = <List<maplibre.LatLng>>[];
     final uncertain = <List<maplibre.LatLng>>[];
+    // A part of a connected route runs across its connectors; the map draws
+    // those apart from what was recorded.
+    final connectedAfter = <String>{
+      for (final connector in report.inferredConnectors)
+        connector.beforePointId,
+    };
+    final connectors = <List<maplibre.LatLng>>[];
     for (final part in report.parts) {
       final valid = part.points.where(_valid).toList();
       final coordinates = <maplibre.LatLng>[
@@ -2341,11 +2549,19 @@ class RouteGeometry {
         all.add(coordinates[index]);
         pointCoordinates[valid[index].id] = coordinates[index];
       }
-      if (coordinates.length >= 2) segments.add(coordinates);
+      var from = 0;
+      for (var index = 0; index + 1 < valid.length; index += 1) {
+        if (!connectedAfter.contains(valid[index].id)) continue;
+        segments.add(coordinates.sublist(from, index + 1));
+        connectors.add(coordinates.sublist(index, index + 2));
+        from = index + 1;
+      }
+      segments.add(from == 0 ? coordinates : coordinates.sublist(from));
       if (includeUncertainty) {
         uncertain.addAll(_uncertainStretches(valid, coordinates));
       }
     }
+    segments.removeWhere((segment) => segment.length < 2);
     final markers = <maplibre.LatLng>[];
     final representedBoundaries = <String>{};
     for (final gap in gaps ?? report.gaps) {
@@ -2377,6 +2593,7 @@ class RouteGeometry {
         for (final stop in stops) RouteStopMarker.fromStop(stop),
       ]..sort((a, b) => a.startedAt.compareTo(b.startedAt)),
       uncertainSegments: uncertain,
+      connectors: connectors,
       totals: totals,
     );
   }
@@ -2464,6 +2681,7 @@ class RouteGeometry {
     List<RouteStopMarker> stopMarkers = const <RouteStopMarker>[],
     List<List<maplibre.LatLng>> uncertainSegments =
         const <List<maplibre.LatLng>>[],
+    List<List<maplibre.LatLng>> connectors = const <List<maplibre.LatLng>>[],
     RouteTotals? totals,
   }) {
     final bounds = _bounds(points);
@@ -2482,6 +2700,7 @@ class RouteGeometry {
       inferredConnectorCount: inferredConnectorCount,
       stopMarkers: stopMarkers,
       uncertainSegments: uncertainSegments,
+      connectors: connectors,
       totals: totals,
     );
   }

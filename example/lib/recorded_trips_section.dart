@@ -111,7 +111,7 @@ class RecordedTripsSection extends StatelessWidget {
     final canView = trip.acceptedPointCount > 0 && onViewMap != null;
     final totals = summary.totals;
     return RouteHistoryCard(
-      title: trip.routeId ?? trip.id,
+      title: routeName(trip.routeId) ?? trip.id,
       statusLabel: _statusLabel(trip, dayEnded: dayEnded),
       statusColor: statusColor,
       when:

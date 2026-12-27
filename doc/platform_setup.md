@@ -133,6 +133,40 @@ their texts, declare strings with the same names in your app:
 <string name="flutter_background_location_battery_saver">Battery Saver stops recording while the screen is off.</string>
 ```
 
+### Phones that stop apps
+
+Xiaomi, Redmi, POCO, Huawei, Honor, OPPO, realme, OnePlus, vivo and some
+Samsung phones end background apps on their own, against Android's rules. The
+service then can't start again until the user opens the app, and no package can
+switch this off. The names differ by phone and version:
+
+| Phone | What the user switches on |
+|---|---|
+| Xiaomi, Redmi, POCO | Settings → Apps → your app: **Autostart** (also called **Background autostart**, under App permissions), and Battery saver → **No restrictions** |
+| Huawei, Honor | Search Settings for **Battery optimization** and set the app to **Don't allow**; allow it in **Startup manager**, also called **App launch** |
+| OPPO | App info → **Allow Auto Start-up**, and Battery usage → **Run in background** |
+| realme | Settings → Battery → Power saving settings → App battery management → your app: **Allow auto-launch** and **Allow background activity** |
+| OnePlus | Settings → Apps → Special access → **Battery optimization** → not optimized; turn off **App Auto-Launch** and **Deep optimization** for your app |
+| vivo | Settings → More settings → Applications → **Autostart**; Settings → Battery → **High background power consumption** → allow |
+| Samsung | Settings → Battery → Background usage limits → turn off **Put unused apps to sleep**, or keep your app out of the sleeping apps |
+
+The names are those on
+[dontkillmyapp.com](https://dontkillmyapp.com), which also has pictures. Some
+of them come from older versions, above all for OPPO, and newer phones can
+differ, so test a phone of each maker your users carry.
+
+Ask only users of these phones, after a first interruption or during setup.
+`tracking.diagnostics.createSupportReport()` names the maker, the model and why
+Android last ended the app.
+
+### Google's wake-lock limit
+
+Google Play warns about apps that keep the processor awake for long in the
+background, and may show them less. A recording holds a partial wake lock
+while it runs, so an app that records for hours a day can go over the limit.
+Check **Android vitals → Excessive partial wake locks** in Play Console after
+the release; [Store release](store_release.md#wake-locks) has the numbers.
+
 ### Permission sequence by Android version
 
 `prepareToRecord()` walks these steps from one tap and
@@ -141,7 +175,8 @@ their texts, declare strings with the same names in your app:
 underneath:
 
 1. Start the flow only after the user taps a visible Start/Enable Tracking
-   control. The plugin requests `ACCESS_COARSE_LOCATION` and
+   control. Your explanation comes first (`explainBackground`). Then the
+   plugin requests `ACCESS_COARSE_LOCATION` and
    `ACCESS_FINE_LOCATION` together. On Android 12 and later the user must select
    **Precise**, not Approximate. After Approximate, the next step asks for
    the precise location on its own.
@@ -152,7 +187,6 @@ underneath:
 4. On Android 11 and later, the runtime dialog cannot grant **Allow all the
    time**: the request opens the app's location settings, where the user
    chooses **Allow all the time** and keeps **Use precise location** enabled.
-   Explain that first (`explainBackground`).
 5. On Android 13 and later, the user must also allow notifications so the
    foreground-service notification remains visible.
 6. After a second refusal, Android shows no more dialogs for that permission.
@@ -180,6 +214,7 @@ Google Play applies additional policy requirements to background location and
 foreground services. The host application is responsible for its prominent
 disclosure, privacy policy, Data safety answers, permission flow, Play Console
 declaration, and demonstrating that background access is core functionality.
+[Store release](store_release.md) has every form with suggested wording.
 
 ## iOS
 
@@ -230,14 +265,14 @@ authorization before starting background tracking. `prepareToRecord()` walks
 these steps from one tap; see [Permissions](integration_guide.md#permissions).
 This is what happens underneath:
 
-1. When the status is not determined, iOS presents the When In Use prompt using
-   `NSLocationWhenInUseUsageDescription`.
+1. Explain why the app records the location, also with the screen locked or in
+   the background (`explainBackground`), with a single button that goes on.
+   When the status is not determined, iOS then presents the When In Use prompt
+   using `NSLocationWhenInUseUsageDescription`.
 2. The user must first choose **Allow While Using App**. **Allow Once** is not
    enough for elevation because iOS can ignore the immediate Always request
    after a temporary grant.
-3. Explain why the active route must continue with the screen locked or app in
-   the background (`explainBackground`). The plugin then calls
-   `requestAlwaysAuthorization()`.
+3. The plugin calls `requestAlwaysAuthorization()`.
 4. The user must choose **Change to Always Allow** when iOS presents the
    elevation prompt. The timing and wording of system prompts are controlled by
    iOS.
@@ -250,8 +285,8 @@ This is what happens underneath:
    changes nothing else.
 7. Start or resume from `session.allowedActions`.
 
-Do not loop permission requests or present an Always prompt without your own
-educational UI. Users can change authorization or Precise Location at any time,
+Do not loop permission requests or present a location prompt without your own
+explanation. Users can change authorization or Precise Location at any time,
 so recheck before every start/resume and handle later revocation.
 
 iOS does not let an app grant Always authorization itself. The plugin requests

@@ -6,6 +6,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/widgets.dart';
 import 'package:path/path.dart' as path_util;
+import 'package:path_provider/path_provider.dart' show getTemporaryDirectory;
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
@@ -44,6 +45,7 @@ import '../domain/tracking_quality.dart';
 import '../domain/tracking_session_snapshot.dart';
 import '../domain/tracking_settings.dart';
 import '../domain/tracking_start.dart';
+import '../export/share_folder.dart';
 import '../export/track_export_service.dart';
 import 'route_detail_service.dart';
 import 'route_map_service.dart';
@@ -293,8 +295,12 @@ abstract interface class TrackingQualityController {
 /// constructor remains available for custom test wiring and advanced
 /// integrations.
 class TrackingClient implements Tracking, StepCounterDiagnosticsController {
+  /// Opens the package for [owner] and returns its controller.
+  ///
+  /// Leave [owner] out only in an app without accounts. Where people sign in,
+  /// pass who did: without it they would all see the same routes.
   static Future<TrackingController> open({
-    required TrackingOwner owner,
+    TrackingOwner owner = TrackingOwner.local,
     TrackingConfiguration configuration = const TrackingConfiguration(),
     TrackerAdapter? trackerAdapter,
     TrackRepository? repository,
@@ -330,7 +336,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
   /// Opens the same owner-bound tracking client with the additive multi-day
   /// Trip API exposed in its static type.
   static Future<TrackingTripController> openWithTrips({
-    required TrackingOwner owner,
+    TrackingOwner owner = TrackingOwner.local,
     TrackingConfiguration configuration = const TrackingConfiguration(),
     TrackerAdapter? trackerAdapter,
     TrackRepository? repository,
@@ -1033,6 +1039,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
   /// way finishes, but no further one starts.
   void _bindOwner(TrackingOwner owner) {
     _uploadOwner = owner;
+    _tripRevision += 1;
     _latestPoint = null;
     _timeFixesOf(null);
     _lastAcceptedTrackId = null;
@@ -4736,6 +4743,10 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     if (rests && before != status.lifecycle) _reviewHealthIssues();
   }
 
+  /// The account each session snapshot was put together for: when it changes
+  /// meanwhile, the next one must not see the Trip or status of the last.
+  final Expando<TrackingOwner> _snapshotOwners = Expando<TrackingOwner>();
+
   /// The session snapshot the newest status is published with; never fails.
   Future<void> _sessionPublication = Future<void>.value();
 
@@ -4743,10 +4754,12 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
   /// host repository told about (possibly none); otherwise it is queried.
   Future<void> _publishSessionSnapshot({(Track?,)? knownTrack}) async {
     if (!_initialized || _disposed || _sessionController.isClosed) return;
+    final owner = _uploadOwner;
     try {
       final readiness = _latestReadiness ?? await _readinessOrUnknown();
       final currentTrack =
           await _currentTrackFrom(_knownCurrentTrack ?? knownTrack);
+      final currentTrip = await _currentTripOf(currentTrack);
       final lastAcceptedAt = await _lastAcceptedAtOf(currentTrack);
       // A route is stored as closed before the status says so. When another
       // account owns it, that is all this one may see of it.
@@ -4761,6 +4774,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
         observedAt: _clock(),
         status: status,
         currentTrack: currentTrack,
+        currentTrip: currentTrip,
         activity: _latestActivity.evaluatedAt(
           _clock(),
           currentTrack?.config.activityFreshnessThreshold ??
@@ -4775,11 +4789,13 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
         allowedActions: TrackingLifecycleActions.fromState(
           status: status,
           currentTrack: currentTrack,
+          currentTrip: currentTrip,
           readiness: readiness,
         ),
         health: _currentHealth,
         unsavedFixCount: currentTrack == null ? 0 : _unsavedFixCount,
       );
+      if (owner != null) _snapshotOwners[snapshot] = owner;
       _currentSession = snapshot;
       _sessionController.add(snapshot);
     } on Object {
@@ -4806,6 +4822,67 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
   /// The route the session is about: the one being recorded, whoever owns
   /// it, else the bound owner's newest paused or interrupted one. [known] is
   /// what the repository last emitted, which looks at every owner's routes.
+  /// The Trip of the newest session and what it was looked up for: snapshots
+  /// after a fix use it instead of asking the database again.
+  ((String?, TrackStatus?, int), CurrentTrip?)? _sessionTrip;
+
+  /// Goes up when a Trip changed without its current route.
+  int _tripRevision = 0;
+
+  /// The Trip to show with [track], the current route.
+  Future<CurrentTrip?> _currentTripOf(Track? track) async {
+    final store = _store;
+    final owner = _uploadOwner;
+    if (store is! TripRepository ||
+        owner == null ||
+        track != null && !owner.owns(track)) {
+      return null;
+    }
+    final asked = (track?.id, track?.status, _tripRevision);
+    if (_sessionTrip case (final key, final trip) when key == asked) {
+      return trip;
+    }
+    try {
+      final trips = store as TripRepository;
+      Future<Trip?> newest(TripStatus status) async =>
+          (await trips.listTripPage(
+            TripQuery(owner: owner, limit: 1, statuses: <TripStatus>{status}),
+          ))
+              .items
+              .firstOrNull;
+      final Trip? trip;
+      if (track == null) {
+        trip = await newest(TripStatus.suspended);
+      } else if (store is TripDayRepository) {
+        final id = await (store as TripDayRepository).tripOfDay(track.id);
+        trip = id == null ? null : await trips.getTripForOwner(owner, id);
+      } else {
+        trip = await newest(TripStatus.active);
+      }
+      final current =
+          trip == null || track != null && trip.currentLegTrackId != track.id
+              ? null
+              : CurrentTrip(
+                  id: trip.id,
+                  routeId: trip.routeId,
+                  startedAt: trip.startedAt,
+                  dayNumber: trip.legCount,
+                  isBetweenDays: track == null,
+                );
+      if (asked.$3 == _tripRevision) _sessionTrip = (asked, current);
+      return current;
+    } on Object {
+      // What the phone does must show even when its Trip cannot be read.
+      return null;
+    }
+  }
+
+  /// Shows a Trip that ended, or is gone, while no route was open.
+  Future<void> _showTrips() {
+    _tripRevision += 1;
+    return _publishSessionSnapshot();
+  }
+
   Future<Track?> _currentTrackFrom((Track?,)? known) async {
     final owner = _uploadOwner;
     final reopened = _reopened;
@@ -5642,10 +5719,14 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     required TrackExportOptions options,
     String? fileName,
     TrackBundle? bundle,
+    ExportFileWriter? writer,
   }) async {
     await initialize();
     await _pointTail;
-    return _exports.exportTrack(
+    final exports = writer == null
+        ? _exports
+        : TrackExportService(repository: _store, fileWriter: writer);
+    return exports.exportTrack(
       trackId: trackId,
       format: format,
       options: _exportOptions(options),
@@ -6212,6 +6293,7 @@ final class _OwnerBoundTrackingController
         TrackingMapController,
         TrackingExportController,
         TrackingManagedExportController,
+        TrackingExportFilesController,
         TrackingPrivacyController {
   _OwnerBoundTrackingController(this._client, this._owner) {
     _sessionSubscription = _client.sessionStream.listen(
@@ -6302,14 +6384,18 @@ final class _OwnerBoundTrackingController
 
   TrackingSessionSnapshot _sanitize(TrackingSessionSnapshot source) {
     final track = source.currentTrack;
-    if (track == null || _owner.owns(track)) {
+    final madeFor = _client._snapshotOwners[source];
+    if (track == null
+        ? madeFor == null || _sameOwner(madeFor, _owner)
+        : _owner.owns(track)) {
       _foreignConflictTrackId = null;
       _foreignConflictToken = null;
       return _snapshot = source;
     }
-    final liveForeign = track.status == TrackStatus.active ||
-        track.status == TrackStatus.starting ||
-        track.status == TrackStatus.stopping;
+    final liveForeign = track != null &&
+        (track.status == TrackStatus.active ||
+            track.status == TrackStatus.starting ||
+            track.status == TrackStatus.stopping);
     final status = const TrackerStatus(lifecycle: TrackerLifecycle.idle);
     if (liveForeign && _foreignConflictTrackId != track.id) {
       _foreignConflictTrackId = track.id;
@@ -6444,6 +6530,7 @@ final class _OwnerBoundTrackingController
         );
       }
       _owner = next;
+      _snapshot = null;
       unawaited(_upkeep.stop());
       _upkeep = _upkeepFor(next)..catchUp();
       _client._bindOwner(next);
@@ -6921,6 +7008,7 @@ final class _OwnerBoundTrackingController
     });
     _prepareEnded(trackId);
     _changed(trackId);
+    await _client._showTrips();
     return _finishedTrip(trip.id, trackId);
   }
 
@@ -7004,6 +7092,24 @@ final class _OwnerBoundTrackingController
     TrackExportOptions options = const TrackExportOptions(),
     String? fileName,
     MultiDayRoutePresentation? routePresentationOverride,
+  }) =>
+      _exportTripWith(
+        null,
+        tripId: tripId,
+        format: format,
+        options: options,
+        fileName: fileName,
+        routePresentationOverride: routePresentationOverride,
+      );
+
+  /// Exports [tripId] with [writer], or into the export folder.
+  Future<TripExportResult> _exportTripWith(
+    ExportFileWriter? writer, {
+    required String tripId,
+    required TrackExportFormat format,
+    required TrackExportOptions options,
+    required String? fileName,
+    required MultiDayRoutePresentation? routePresentationOverride,
   }) async {
     await _client.initialize();
     final bundle = await _tripStore.loadTripBundleForOwner(_owner, tripId);
@@ -7014,7 +7120,7 @@ final class _OwnerBoundTrackingController
     }
     return TripExportService(
       repository: _client._store,
-      fileWriter: _client._exportFileWriter!,
+      fileWriter: writer ?? _client._exportFileWriter!,
     ).exportTrip(
       owner: _owner,
       tripId: tripId,
@@ -7053,6 +7159,7 @@ final class _OwnerBoundTrackingController
     }
     await _tripStore.deleteTripForOwner(_owner, tripId);
     _changed(null, TrackHistoryChangeKind.deleted);
+    await _client._showTrips();
     await _client._clearNativeTrackData(
       bundle.legs.map((leg) => leg.trackId),
     );
@@ -7156,6 +7263,7 @@ final class _OwnerBoundTrackingController
           .abortCurrentTrack(request),
     );
     _changed(track?.id);
+    await _client._showTrips();
     return report;
   }
 
@@ -7169,6 +7277,7 @@ final class _OwnerBoundTrackingController
       (_) => _privacy.deleteRecordedTrack(request),
     );
     _changed(request.trackId, TrackHistoryChangeKind.deleted);
+    await _client._showTrips();
     return report;
   }
 
@@ -7182,6 +7291,7 @@ final class _OwnerBoundTrackingController
       (stopped) => _privacyFor(stopped: stopped).eraseTrackEverywhere(request),
     );
     _changed(request.trackId, TrackHistoryChangeKind.deleted);
+    await _client._showTrips();
     return report;
   }
 
@@ -7305,6 +7415,105 @@ final class _OwnerBoundTrackingController
     required TrackExportFormat format,
     TrackExportOptions options = const TrackExportOptions(),
     String? fileName,
+  }) =>
+      _exportTrackWith(
+        null,
+        trackId: trackId,
+        format: format,
+        options: options,
+        fileName: fileName,
+      );
+
+  @override
+  Future<PreparedTrackShareFile> prepareTrackForSharing({
+    required String trackId,
+    required TrackExportFormat format,
+    TrackExportOptions options = const TrackExportOptions(),
+    String? fileName,
+  }) =>
+      _shareCopy((writer) async {
+        final result = await _exportTrackWith(
+          writer,
+          trackId: trackId,
+          format: format,
+          options: options,
+          fileName: fileName,
+        );
+        return (result.path, result.mimeType);
+      });
+
+  @override
+  Future<PreparedTrackShareFile> prepareTripForSharing({
+    required String tripId,
+    required TrackExportFormat format,
+    TrackExportOptions options = const TrackExportOptions(),
+    String? fileName,
+    MultiDayRoutePresentation? routePresentationOverride,
+  }) =>
+      _shareCopy((writer) async {
+        final result = await _exportTripWith(
+          writer,
+          tripId: tripId,
+          format: format,
+          options: options,
+          fileName: fileName,
+          routePresentationOverride: routePresentationOverride,
+        );
+        return (result.path, result.mimeType);
+      });
+
+  /// The file [export] writes into the cache, for the owner who asked.
+  Future<PreparedTrackShareFile> _shareCopy(
+    Future<(String path, String mimeType)> Function(ExportFileWriter writer)
+        export,
+  ) async {
+    final owner = _owner;
+    final folder = await const ShareFolder(getTemporaryDirectory).open();
+    final (path, mimeType) = await export(FileSystemExportWriter(folder.path));
+    final copy = ShareFile(
+      file: File(path),
+      allowedRoot: folder.path,
+      mimeType: mimeType,
+      displayName: path_util.basename(path),
+    );
+    if (_disposed || !_sameOwner(owner, _owner)) {
+      await copy.delete();
+      throw const TrackingOwnershipException(
+        code: 'owner_scope_changed',
+        message: 'The owner scope changed during share preparation.',
+      );
+    }
+    return copy;
+  }
+
+  @override
+  Future<void> deleteExport(TrackExportResult result) async {
+    await _requireNotForeign(result.trackId);
+    await _client.deleteExport(result);
+  }
+
+  @override
+  Future<void> deleteTripExport(TripExportResult result) async {
+    // The first day of a Trip has the Trip's id.
+    await _requireNotForeign(result.tripId);
+    await _client._exportFileWriter!.delete(result.path);
+  }
+
+  /// Refuses a route of another account. One that is gone is fine: its files
+  /// can still be cleared away.
+  Future<void> _requireNotForeign(String trackId) async {
+    await _client.initialize();
+    final track = await _client._store.getTrack(trackId);
+    if (track != null && !_owner.owns(track)) await _requireOwnedTrack(trackId);
+  }
+
+  /// Exports [trackId] with [writer], or into the export folder.
+  Future<TrackExportResult> _exportTrackWith(
+    ExportFileWriter? writer, {
+    required String trackId,
+    required TrackExportFormat format,
+    required TrackExportOptions options,
+    required String? fileName,
   }) async {
     await _requireOwnedTrack(trackId);
     await _client.initialize();
@@ -7320,6 +7529,7 @@ final class _OwnerBoundTrackingController
       options: options,
       fileName: fileName,
       bundle: derived,
+      writer: writer,
     );
   }
 
@@ -7328,6 +7538,7 @@ final class _OwnerBoundTrackingController
     await _requireOwnedTrack(trackId);
     await _client.deleteTrack(trackId);
     _changed(trackId, TrackHistoryChangeKind.deleted);
+    await _client._showTrips();
   }
 
   @override

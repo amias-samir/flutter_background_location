@@ -70,6 +70,9 @@ class RouteTotals {
   final int segmentCount;
   final Duration moving;
   final Duration stopped;
+
+  /// How long the phone recorded, stops included.
+  Duration get recording => moving + stopped;
   final int stopCount;
 
   /// Null when the phone did not count steps.
@@ -90,6 +93,25 @@ class RouteTotals {
     null => null,
   };
 }
+
+/// The name the user gave a route: "Morning walk" of the stored
+/// "Morning_walk_20261226_021500_123456". The time in it is UTC and only
+/// keeps two names apart; the pages show the local time beside the name.
+String? routeName(String? routeId) {
+  final name = routeId
+      ?.replaceFirst(RegExp(r'_\d{8}_\d{6}(_\d{6})?$'), '')
+      .replaceAll('_', ' ')
+      .trim();
+  return name == null || name.isEmpty ? null : name;
+}
+
+/// The name of a route started at [start] when the user gives it none.
+String suggestedRouteName(DateTime start) => switch (start.hour) {
+  >= 5 && < 12 => 'Morning route',
+  >= 12 && < 17 => 'Afternoon route',
+  >= 17 && < 22 => 'Evening route',
+  _ => 'Night route',
+};
 
 /// "1 stop", "3 stops".
 String countOf(int count, String noun) =>

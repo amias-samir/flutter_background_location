@@ -52,11 +52,23 @@ Future<void> initializeTripTracking() async {
   );
 
   tracking.sessionStream.listen((session) {
-    // Drive Pause/Resume and native capture state from allowedActions.
-    print(session.status.lifecycle);
+    // Every button follows from the session; see the table below.
+    showButtons(session.currentTrip, session.allowedActions);
   });
 }
 ```
+
+The session also knows the Trip, after a restart too:
+
+| Session | Meaning |
+|---|---|
+| `currentTrip` | The Trip of the open day, or the newest one waiting for its next day. Null when no Trip is open and for a route started on its own |
+| `currentTrip.dayNumber`, `currentTrip.isBetweenDays` | The open day, or the one that ended last while the Trip waits |
+| `allowedActions.canStartNew` | Offer **Start** (`startTrip`) |
+| `allowedActions.canPause`, `canResume` | Offer **Pause**, **Resume** |
+| `allowedActions.canEndDay` | Offer **End day** (`endCurrentDay`) |
+| `allowedActions.canContinueTrip` | Offer **Start day n** (`continueTrip(currentTrip.id)`) |
+| `allowedActions.canCompleteTrip` | Offer **Complete Trip** (`completeTrip(currentTrip.id)`) |
 
 `keepAll` is recommended for multi-day history. Trip-aware retention preserves
 every leg belonging to the retained Trip; it does not delete yesterday's leg
@@ -166,10 +178,11 @@ Lifecycle summary:
 
 `openWithTrips()` settles what the phone and the database say about the
 current route before it returns. Fixes the phone recorded meanwhile are then
-stored in the background (`session.unsavedFixCount`). Rebuild Trip history from
-owner-scoped pages instead of keeping the Trip only in widget memory or shared
-preferences.
+stored in the background (`session.unsavedFixCount`). `session.currentTrip` is
+the Trip to go on with, so there is nothing to keep in widget memory or shared
+preferences. Read the history in pages:
 
+<!-- sample: continues const trackingOwner -->
 ```dart
 Future<List<Trip>> loadRecentTrips() async {
   final page = await tracking.listTripPage(
@@ -178,15 +191,15 @@ Future<List<Trip>> loadRecentTrips() async {
   return page.items;
 }
 
-Future<Trip?> loadTripToContinue() async {
+Future<List<Trip>> loadOpenTrips() async {
+  // Also those older than session.currentTrip.
   final page = await tracking.listTripPage(
     const TripQuery(
       owner: trackingOwner,
-      limit: 1,
-      statuses: <TripStatus>{TripStatus.suspended},
+      statuses: <TripStatus>{TripStatus.active, TripStatus.suspended},
     ),
   );
-  return page.items.isEmpty ? null : page.items.first;
+  return page.items;
 }
 ```
 

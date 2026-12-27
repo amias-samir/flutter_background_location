@@ -1940,6 +1940,66 @@ work_packages:
       - example/lib/field_test.dart
       - example/test/history_paging_test.dart
       - example/test/setup_and_trip_flow_test.dart
+  - id: AUD-23
+    phase: AUD
+    title: Every feature of the opened controller without a cast
+    release_gate: a getter exists for each capability the guides use, on the real controller and on both public fakes; a route or Trip export can be shared from the cache and deleted again; the Trip of the day and what the user may do with it are in the session; an app without accounts leaves the owner out
+    required_before: next release
+    evidence:
+      - lib/src/application/tracking_features.dart
+      - lib/src/domain/tracking_session_snapshot.dart
+      - lib/src/domain/tracking_start.dart
+      - lib/src/export/share_folder.dart
+      - lib/flutter_background_location_tracker_testing.dart
+      - test/tracking_features_test.dart
+      - test/export_error_test.dart
+      - test/export_files_test.dart
+      - test/trip_fake_contract_test.dart
+  - id: AUD-24
+    phase: AUD
+    title: Documentation that cannot go stale
+    release_gate: an app made from the README alone is analyzed, tested and built for Android and iOS; every sample compiles, every link leads somewhere, and every option and error code is documented; the published 1.0.0 example compiles unchanged and its tests pass
+    required_before: next release
+    evidence:
+      - tool/quality/check_docs.dart
+      - tool/quality/doc_samples_prelude.dart
+      - tool/quality/generate_error_codes.dart
+      - tool/quality/build_readme_app.dart
+      - test/documentation_tools_test.dart
+      - doc/error_codes.md
+      - doc/store_release.md
+      - .github/workflows/ci.yml
+  - id: AUD-25
+    phase: AUD
+    title: The explanation before the first location question
+    release_gate: the text of the app comes once and before any question about the location; a refusal asks nothing; the example shows one button on iPhone
+    required_before: next release
+    evidence:
+      - lib/src/application/tracking_setup.dart
+      - test/tracking_setup_test.dart
+      - example/lib/tracking_dialogs.dart
+      - example/test/setup_and_trip_flow_test.dart
+  - id: AUD-26
+    phase: AUD
+    title: Recording screen and map of the example app
+    release_gate: the open route shows its distance, time, stops and day, and whether it records; at most two buttons are offered; no text is cut at 360 dp up to 200 % text; a Trip is shown day by day, stops carry their number, and lines where nothing was recorded are dashed
+    required_before: next release
+    evidence:
+      - example/lib/recording_card.dart
+      - example/lib/tracking_controls.dart
+      - example/lib/route_map_page.dart
+      - example/test/home_layout_test.dart
+      - example/test/route_map_page_test.dart
+      - example/test/widget_test.dart
+  - id: AUD-27
+    phase: AUD
+    title: Oldest Flutter version and pinned build tools
+    release_gate: analysis and tests pass with Flutter 3.44 and the lowest allowed dependencies; every GitHub action is pinned to a commit, and updates of actions and dependencies are proposed monthly
+    required_before: next release
+    evidence:
+      - pubspec.yaml
+      - .github/workflows/ci.yml
+      - .github/dependabot.yml
   - id: AUD-FT1
     phase: AUD
     title: Physical field test of the audit fixes

@@ -1,3 +1,5 @@
+import 'tracking_error.dart';
+
 /// Normalized foreground/background location authorization level.
 enum LocationPermissionLevel {
   /// Authorization has not been determined or could not be read.
@@ -150,10 +152,16 @@ final class TrackingPermissionState {
   }
 }
 
-/// Error raised when a tracking command lacks required authorization.
-final class TrackingPermissionException implements Exception {
+/// Error raised when a tracking command lacks required authorization. Its
+/// [code] is `not_ready`, like that of [TrackingNotReadyException].
+final class TrackingPermissionException extends TrackingException {
   /// Creates an exception containing the state that blocked tracking.
-  const TrackingPermissionException(this.state);
+  const TrackingPermissionException(this.state)
+      : super(
+          code: 'not_ready',
+          message: 'A permission or phone setting for recording is missing.',
+          recoveryAction: TrackingRecoveryActions.refresh,
+        );
 
   /// Permission snapshot observed when the command was rejected.
   final TrackingPermissionState state;

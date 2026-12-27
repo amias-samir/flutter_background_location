@@ -6,11 +6,10 @@ and remove routes. Back to the [README](../README.md).
 ## Exporting a completed route
 
 For long or densely sampled routes, prefer the bounded V2 exporter. The opened
-controller has it as `TrackingExportController`:
+controller has it as `tracking.exports`:
 
 ```dart
-final exporter = tracking as TrackingExportController;
-final operation = await exporter.exportTrackV2(
+final operation = await tracking.exports.exportTrackV2(
   TrackExportRequest(
     trackId: completedTrackId,
     format: TrackExportFormat.gpx,
@@ -25,7 +24,8 @@ try {
   print(exported.destination.contentUri ??
       exported.destination.localFilePath);
 
-  final shareFile = await exporter.prepareExportForSharing(exported);
+  final shareFile =
+      await tracking.exports.prepareExportForSharing(exported);
   try {
     // Pass shareFile.path to the host application's sharing package.
   } finally {
@@ -50,30 +50,16 @@ set. The package adds no sharing dependency.
 
 The compatibility exporter below materializes a complete route and returns its
 legacy required `path`. Keep it for existing integrations and bounded routes.
+`exportTrip` does the same for a whole Trip.
 
 Without a filename, track and trip exports use their route identifier. An
 explicit `fileName` overrides it; the correct extension is added or repaired
 automatically, and destinations may add a suffix to avoid collisions.
 
 ```dart
-Future<TrackExportResult> exportCompletedTrip({
-  required String trackId,
-  required String userEnteredName,
-  required TrackExportFormat format,
-}) {
-  return tracking.exportTrack(
-    trackId: trackId,
-    format: format,
-    fileName: userEnteredName,
-  );
-}
-
-final completedTrackId = await completeTrip();
-if (completedTrackId == null) return;
-
-final result = await exportCompletedTrip(
+final result = await tracking.exportTrack(
   trackId: completedTrackId,
-  userEnteredName: 'warehouse-inspection-route',
+  fileName: 'warehouse-inspection-route',
   format: TrackExportFormat.geoJson,
 );
 
@@ -100,7 +86,7 @@ keep private files of your own out of it:
 iPhone backups leave the exports out unless
 [`includeRoutesInBackup`](configuration.md#phone-backups) is set. An app update
 can change the path of the app's folder, so don't store the path of an export.
-`TrackingManagedExportController.listManagedExports(trackId)` returns the
+`tracking.managedExports.listManagedExports(trackId)` returns the
 current path of the files `exportTrackV2` wrote. Of a file from `exportTrack` or
 `exportTrip`, store the name: the folder is the one above.
 
@@ -113,12 +99,37 @@ Export action. If you do not want to request legacy storage permission, inject a
 custom `ExportFileWriter` for those releases.
 
 If a file already exists, the package adds `_1`, `_2`, and so on. Export files
-are plaintext and may reveal sensitive routes. Delete temporary exports after
-sharing:
+are plaintext and may reveal sensitive routes. Delete one that is no longer
+needed; `deleteTripExport` does it for the file of a Trip:
+
+<!-- sample: continues warehouse-inspection-route -->
+```dart
+await tracking.exportFiles.deleteExport(result);
+```
+
+## Sharing a route
+
+For a share sheet, let the package write the file into the app's cache. It
+needs no storage permission, leaves nothing in the phone's downloads, and
+works for a route and for a whole Trip:
 
 ```dart
-await tracking.deleteExport(result);
+final copy = await tracking.exportFiles.prepareTripForSharing(
+  tripId: tripId, // or prepareTrackForSharing(trackId: ...)
+  format: TrackExportFormat.gpx,
+  fileName: 'field visit',
+);
+try {
+  // Pass copy.path and copy.mimeType to your sharing package and wait for it.
+} finally {
+  await copy.delete();
+}
 ```
+
+A copy your app forgot is removed when the next one is made and it is older
+than a day.
+
+## Unfinished routes and point details
 
 Completed tracks export by default. An explicit point-in-time snapshot of an
 active or paused track requires opt-in:
@@ -187,6 +198,7 @@ final geoJson = converter.kmlToGeoJson(kmlContents);
 
 For a format chosen at runtime, use `convert`:
 
+<!-- sample: continues const converter -->
 ```dart
 final converted = converter.convert(
   contents: sourceContents,
@@ -219,9 +231,8 @@ points or more on a background isolate.
 
 ## Abort, delete, and erase are different operations
 
-`Complete` retains a successful route. The opened controller also implements
-`TrackingPrivacyController`, whose three actions are explicit and
-owner-scoped:
+`Complete` retains a successful route. `tracking.privacy` has three more
+actions, which are explicit and owner-scoped:
 
 | Action | Route record | Native journal | Upload outbox | Managed exports |
 |---|---|---|---|---|
@@ -230,13 +241,11 @@ owner-scoped:
 | Erase | Selected route removed | Selected track cleared | Removed | Removed when managed |
 
 ```dart
-final privacy = tracking as TrackingPrivacyController;
-
-await privacy.abortCurrentTrack(
+await tracking.privacy.abortCurrentTrack(
   const AbortTrackRequest(reason: 'operator_cancelled'),
 );
 
-await privacy.deleteRecordedTrack(
+await tracking.privacy.deleteRecordedTrack(
   DeleteTrackRequest(
     trackId: selectedTrack.id,
     deleteManagedExports: true,
@@ -251,7 +260,7 @@ await privacy.deleteRecordedTrack(
 - **Delete** and **Erase** work on a finished route. One day of a longer Trip
   is refused with `track_is_trip_leg`; use `deleteTrip(tripId)` instead.
 - Managed exports are the files `exportTrackV2` wrote. They are listed by
-  `(tracking as TrackingManagedExportController).listManagedExports(trackId)`
+  `tracking.managedExports.listManagedExports(trackId)`
   and removed one by one with `deleteManagedExport(exportId)`.
 - The package keeps no list of files from `exportTrack` and `exportTrip`, and
   Delete and Erase leave them. Keep the `TrackExportResult` and call

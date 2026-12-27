@@ -14,6 +14,7 @@ covered in [Multi-day Trips](multi_day_trips.md).
 - [Optional upload integration](#optional-upload-integration)
 - [Runtime configuration updates](#runtime-configuration-updates)
 - [Host application tests](#host-application-tests)
+- [Trying it on an emulator](#trying-it-on-an-emulator)
 - [Disposing the client](#disposing-the-client)
 - [Common issues](#common-issues)
 
@@ -21,6 +22,11 @@ covered in [Multi-day Trips](multi_day_trips.md).
 
 Prefer one awaited, owner-bound `TrackingController` for the application
 lifetime. The legacy constructor remains available for existing integrations.
+
+Routes belong to the owner the package was opened for, and no other owner sees
+them. An app without accounts leaves `owner` out everywhere; the package then
+uses `TrackingOwner.local`. In an app with accounts always pass the signed-in
+user, or everybody on the phone sees the same routes.
 
 ```dart
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
@@ -75,8 +81,8 @@ record. Call it from a tap, such as the Start button:
 Future<bool> preparePermissions(BuildContext context) async {
   final readiness = await tracking.prepareToRecord(
     explainBackground: () async {
-      // Say why the app needs the location in the background. Google Play and
-      // the App Store require this before the permission is requested.
+      // Say why the app needs the location in the background. Google Play
+      // requires this before the first question about the location.
       final agreed = await showBackgroundLocationDialog(context);
       return agreed ?? false;
     },
@@ -91,6 +97,8 @@ Future<bool> preparePermissions(BuildContext context) async {
 }
 ```
 
+- Your explanation comes once, before the first question about the location
+  ([what it must say](store_release.md#the-text-before-the-first-question)).
 - It asks for location, precise location when the user allowed only the
   approximate one, background location, notifications (Android 13 and later,
   and iOS) and activity, one system dialog at a time and in the order the
@@ -100,7 +108,7 @@ Future<bool> preparePermissions(BuildContext context) async {
   Start.
 - Each permission is asked at most once per call. After a refusal it returns,
   and `readiness.nextAction` names what is missing.
-- When the user does not agree in `explainBackground`, nothing more is asked.
+- When the user does not agree in `explainBackground`, nothing is asked.
 - The activity permission is optional: a refusal never blocks recording. Pass
   `askForActivity: false` to leave it out.
 - `readiness.needsSettings` is true once the platform shows no more dialogs,
@@ -117,31 +125,41 @@ or Resume.
 
 For a screen with one row per permission, use the single steps.
 `checkReadiness()` never prompts, `requestNextPermission()` shows the next
-system dialog, and `openSetupSettings()` opens the right Settings page:
+system dialog, and `openSetupSettings()` opens the right Settings page. Show
+your explanation before the first location question here too:
 
 ```dart
-final readiness = await tracking.checkReadiness();
-if (readiness.canStart) return; // readiness.issues may still hold hints.
-switch (readiness.nextAction) {
-  case TrackingReadinessAction.explainBackgroundLocation:
-    // Show your explanation. When the user agrees:
-    await tracking.acknowledgeReadinessEducation(
-      'background_location_explanation_required',
-    );
-  case TrackingReadinessAction.requestForegroundLocation:
-  case TrackingReadinessAction.requestBackgroundLocation:
-  case TrackingReadinessAction.requestNotification:
-  case TrackingReadinessAction.requestActivityRecognition:
-    await tracking.requestNextPermission();
-  case TrackingReadinessAction.openAppSettings:
-  case TrackingReadinessAction.enableLocationServices:
-  case TrackingReadinessAction.enablePreciseLocation:
-    await tracking.openSetupSettings();
-  case TrackingReadinessAction.none:
-  case TrackingReadinessAction.unsupported:
-  case TrackingReadinessAction.unknown:
-    // This device cannot record in the background.
-    break;
+bool explained = false; // Keep it in the screen's state.
+
+Future<void> nextSetupStep(BuildContext context) async {
+  final readiness = await tracking.checkReadiness();
+  if (readiness.canStart) return; // readiness.issues may still hold hints.
+  switch (readiness.nextAction) {
+    case TrackingReadinessAction.requestForegroundLocation:
+      explained = explained || await showBackgroundLocationDialog(context);
+      if (explained) await tracking.requestNextPermission();
+    case TrackingReadinessAction.explainBackgroundLocation:
+      // The user has allowed the location while using the app.
+      explained = explained || await showBackgroundLocationDialog(context);
+      if (explained) {
+        await tracking.acknowledgeReadinessEducation(
+          'background_location_explanation_required',
+        );
+      }
+    case TrackingReadinessAction.requestBackgroundLocation:
+    case TrackingReadinessAction.requestNotification:
+    case TrackingReadinessAction.requestActivityRecognition:
+      await tracking.requestNextPermission();
+    case TrackingReadinessAction.openAppSettings:
+    case TrackingReadinessAction.enableLocationServices:
+    case TrackingReadinessAction.enablePreciseLocation:
+      await tracking.openSetupSettings();
+    case TrackingReadinessAction.none:
+    case TrackingReadinessAction.unsupported:
+    case TrackingReadinessAction.unknown:
+      // This device cannot record in the background.
+      break;
+  }
 }
 ```
 
@@ -156,17 +174,16 @@ existing apps.
 For device setup screens and diagnostics:
 
 ```dart
-final diagnostics = tracking as TrackingDiagnosticsController;
-final battery = await diagnostics.batteryOptimizationState();
+final battery = await tracking.diagnostics.batteryOptimizationState();
 if (battery.supported && !battery.isIgnoringBatteryOptimizations) {
   await tracking.openSettings(
     TrackingSettingsDestination.batteryOptimization,
   );
 }
 
-final health = diagnostics.currentHealth; // no coordinates included
-final doctor = await diagnostics.runSetupDoctor();
-final supportReport = await diagnostics.createSupportReport();
+final health = tracking.diagnostics.currentHealth; // no coordinates included
+final doctor = await tracking.diagnostics.runSetupDoctor();
+final supportReport = await tracking.diagnostics.createSupportReport();
 // supportReport.toRedactedMap() excludes coordinates, route/owner IDs,
 // filenames, command tokens, and raw native exception payloads.
 ```
@@ -242,6 +259,7 @@ by the host for that confirmation attempt.
 
 Start, pause, resume, and complete a track:
 
+<!-- sample: continues Future<bool> preparePermissions -->
 ```dart
 String? activeTrackId;
 
@@ -389,6 +407,7 @@ driven by `allowedActions` stay right.
 `watchCurrentTrack()` emits the stored active, paused, or interrupted track and
 is useful for restoring UI state after an app restart:
 
+<!-- sample: continues String? activeTrackId -->
 ```dart
 final currentTrackSubscription = tracking.watchCurrentTrack().listen((track) {
   activeTrackId = track?.id;
@@ -397,14 +416,13 @@ final currentTrackSubscription = tracking.watchCurrentTrack().listen((track) {
 
 ## Show a route on a map
 
-The owner-bound controller implements `TrackingMapController`.
-`loadTrackMap(trackId)` and `loadTripMap(tripId)` return the route ready to
-draw. They never write to the route database, they read long routes in
+`tracking.maps` has `loadTrackMap(trackId)` and `loadTripMap(tripId)`, which
+return the route ready to draw. They never write to the route database, they read long routes in
 bounded pages, and they can be cancelled when the screen closes:
 
 ```dart
 var closed = false; // set to true in dispose()
-final map = await (tracking as TrackingMapController).loadTripMap(
+final map = await tracking.maps.loadTripMap(
   tripId,
   isCancelled: () => closed,
 );
@@ -421,11 +439,6 @@ The plugin does not choose an HTTP client or backend protocol. Supply a
 `TrackUploader` when you want durable ordered batches:
 
 ```dart
-final tracking = await TrackingClient.open(
-  owner: TrackingOwner(userId: userId, organizationId: organizationId),
-  uploader: MyTrackUploader(),
-);
-
 class MyTrackUploader implements IdempotentTrackCompletionUploader {
   @override
   Future<TrackUploadAcknowledgement> uploadPoints(
@@ -456,6 +469,20 @@ class MyTrackUploader implements IdempotentTrackCompletionUploader {
 }
 ```
 
+Pass it when you open the controller:
+
+<!-- sample: continues class MyTrackUploader -->
+```dart
+Future<TrackingController> openWithUploads() => TrackingClient.open(
+      owner: TrackingOwner(userId: userId, organizationId: organizationId),
+      uploader: MyTrackUploader(),
+    );
+```
+
+Uploads run while your app does, also when it is hidden. After the phone ended
+the app, recording goes on without Flutter, and points and uploads wait until
+the app opens again.
+
 Accepted points remain in a SQLite outbox until acknowledged. Retries use
 persisted leases, bounded batches, exponential backoff, jitter, and stable
 idempotency keys. Discovery and draining stay inside the bound owner scope.
@@ -463,15 +490,14 @@ Your server must still enforce idempotency and sequence semantics.
 
 ## Runtime configuration updates
 
-An active owner-bound controller also implements
-`TrackingConfigurationController`. The route goes on recording meanwhile, also
+`tracking.liveConfig` changes the settings of the route that is being
+recorded. The route goes on recording meanwhile, also
 when the app is in the background. Fixes recorded before the change are decided
 with the old settings, and a new immutable epoch says from which fix on the new
 ones apply:
 
 ```dart
-final configurable = tracking as TrackingConfigurationController;
-final result = await configurable.updateTrackingConfig(
+final result = await tracking.liveConfig.updateTrackingConfig(
   const TrackingConfig(accuracy: TrackingAccuracy.medium),
 );
 print('active configuration epoch: ${result.epoch.epochNumber}');
@@ -514,6 +540,7 @@ from a fresh install to recording.
 Keep the controller application-scoped regardless of state framework. The
 package adds no dependency on any of them:
 
+<!-- sample: not compiled, needs provider, flutter_riverpod and bloc -->
 ```dart
 // Provider: create once above MaterialApp; do not auto-dispose while active.
 Provider<TrackingController>.value(value: tracking, child: const App());
@@ -530,6 +557,24 @@ subscription = tracking.sessionStream.listen(
 Widgets should render `session.allowedActions`; framework state must not invent
 a second lifecycle machine. Cancel UI subscriptions when widgets/blocs are
 disposed, but dispose the application controller only after Pause or Complete.
+
+## Trying it on an emulator
+
+An emulator is enough to try your screens, but it must report a speed. When
+only the position changes, an Android emulator says "speed 0, standing still",
+and the package rightly records a stop: the distance stays 0. Run this first,
+then press Start in your app; a jump from the emulator's old position would
+count as part of the route:
+
+```shell
+# A ride of 100 seconds at 13 knots (24 km/h). The values are longitude,
+# latitude, altitude, satellites and speed in knots.
+for i in $(seq 100 199); do adb emu geo fix 4.9$i 52.3780 2 9 13; sleep 1; done
+```
+
+On the iPhone simulator, choose a moving location such as **Features >
+Location > City Run**. Neither shows how a real phone behaves in the background
+or how much battery recording uses; test both on phones.
 
 ## Disposing the client
 
@@ -550,8 +595,7 @@ does not silently detach from a live session.
 
 ### Location permissions
 
-A `TrackingPermissionException` or `TrackingNotReadyException` means something
-recording needs is missing: Location Services, precise location, location
+The error code `not_ready` means something recording needs is missing: Location Services, precise location, location
 **Allow all the time** (**Always** on iOS), or notifications on Android 13 and
 later. Call `prepareToRecord()` from a tap. When `needsSettings` is true, the
 user has to change it in Settings; `openSetupSettings()` opens the page.
@@ -565,7 +609,9 @@ Some Android phones stop background apps to save power, even with a
 foreground service. If routes are interrupted while the phone is locked, let
 the user open the setting with
 `openSettings(TrackingSettingsDestination.batteryOptimization)`. Recording does
-not require the exemption, so ask only when it helps.
+not require the exemption, so ask only when it helps. Some makers have
+switches of their own: [phones that stop
+apps](platform_setup.md#phones-that-stop-apps).
 
 The setting **Restricted** is different: Android then stops every recording
 soon after it starts, so Start is refused. `openSetupSettings()` opens the page

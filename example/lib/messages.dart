@@ -7,11 +7,9 @@ import 'package:flutter_background_location_tracker/flutter_background_location_
 String friendlyMessage(Object error, {bool showCode = false}) {
   final code = switch (error) {
     TrackingException(:final code) => code,
-    TrackingPermissionException() => 'permission_missing',
     _ => null,
   };
   final text = switch (code) {
-    'permission_missing' ||
     'not_ready' ||
     'location_permission_denied' ||
     'background_permission_required' ||

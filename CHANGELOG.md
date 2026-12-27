@@ -1,21 +1,45 @@
 ## 2.0.0
 
-- **Upgrading from 1.x:** see "From 1.x to 2.0" in `MIGRATION.md`. Flutter 3.47
-  (Dart 3.13) or later is required.
+- **Upgrading from 1.x:** see "From 1.x to 2.0" in `MIGRATION.md`. Flutter 3.44
+  (Dart 3.12) or later is required.
 - **From a fresh install to recording in one call.** `prepareToRecord()` asks
   for every permission in the order the platform needs, from one tap, and
   `openSetupSettings()` opens the page that fixes what is missing.
   - `TrackingLifecycleActions.needsSetup` and `TrackingReadiness.needsSettings`
     tell the UI what to show. Readiness refreshes when the user returns to the
     app.
+  - The app's explanation comes once, before the first question about the
+    location, as Google Play requires.
   - Android notices when it will show no more dialogs for a permission and
     sends the user to Settings instead. New issue codes:
     `notification_permission_requires_settings` and
     `activity_recognition_requires_settings`.
-- **More on the opened controller.** It implements `TrackingExportController`,
-  `TrackingManagedExportController` and `TrackingPrivacyController`, so a host
-  exports, aborts and erases without building the services itself.
-  `currentSession` is up to date when a command returns.
+- **More on the opened controller.** It exports, aborts and erases, so a host
+  no longer builds the services itself.
+  - Getters replace the casts: `tracking.summaries`, `maps`, `stops`,
+    `exports`, `exportFiles`, `managedExports`, `privacy`, `diagnostics`,
+    `quality`, `geometry` and `liveConfig`.
+  - `exportFiles` writes a route or a whole Trip into the app's cache for a
+    share sheet, and deletes the exports of both.
+  - `session.currentTrip` is the Trip of the day, or the one waiting for its
+    next day. `allowedActions` gained `canEndDay`, `canContinueTrip` and
+    `canCompleteTrip`.
+  - An app without accounts leaves `owner` out (`TrackingOwner.local`).
+  - `currentSession` is up to date when a command returns.
+- **Guides that cannot go stale.** The README holds a complete app that CI
+  builds for both systems. CI also compiles every sample, and fails when a link
+  leads nowhere or an option or error code is undocumented. New:
+  `doc/error_codes.md`, with what to do for every code, and
+  `doc/store_release.md`, with the forms of both stores.
+- **Test fakes** cover every feature of the real controller, with the same
+  error codes. They refuse to export or share an unfinished route or Trip, as
+  the real one does.
+- **Changed: one kind of error.** `exportTrack` and `deleteExport` throw a
+  `TrackingException` with a code; Android's `PlatformException` and the
+  `StateError` for an unfinished route are gone. `TrackingPermissionException`
+  is a `TrackingException` with the code `not_ready`.
+- Fixed: on iOS, two files exported at the same time under one name could
+  replace each other.
 - **Changed: the Android notification's Stop ends the day of a multi-day
   Trip** and leaves the Trip open. It still completes a route started on its
   own. `androidNotificationPauseLabel` and `androidNotificationStopLabel` name
@@ -248,11 +272,16 @@
   `doc/`: platform setup, integration, multi-day Trips, route details, export
   and configuration. The Android manifest listing now shows `WAKE_LOCK`.
 - Redesigned example app:
-  - a single home screen with preference pickers and a bottom bar of the
-    allowed actions;
+  - while recording, one card with a large distance, time, stops and steps, and
+    at most two buttons: **Pause** or **Resume**, and **Finish**, which asks
+    whether the day or the whole Trip is over;
+  - settings for the next route, shown only while no route is open;
   - recorded Trips on their own History screen;
-  - a full-screen map with a draggable sheet of figures and stops, using the
-    OpenFreeMap Positron style.
+  - a full-screen map with a filter by day, numbered stops, dashed lines where
+    nothing was recorded, and a draggable sheet of figures and stops, using the
+    OpenFreeMap Positron style;
+  - large text and screen readers are supported, and the notification button
+    says "End day" during a Trip.
 
 - Release and profile builds now record a clean, lightweight route; debug
   builds keep everything (route database schema 19).
