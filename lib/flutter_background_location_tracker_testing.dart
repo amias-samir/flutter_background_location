@@ -1706,14 +1706,17 @@ final class FakeTrackingController
     String? routeId,
     String? requestedTrackId,
     TrackingConfig? config,
-  }) async =>
-      (await startOrRecoverTrack(TrackStartRequest(
-        owner: TrackingOwner(userId: userId, organizationId: organizationId),
-        routeId: routeId,
-        requestedTrackId: requestedTrackId,
-        config: config,
-      )))
-          .trackId;
+  }) async {
+    final owner = TrackingOwner(userId: userId, organizationId: organizationId);
+    _requireOwner(owner, orNone: false);
+    return (await startOrRecoverTrack(TrackStartRequest(
+      owner: owner,
+      routeId: routeId,
+      requestedTrackId: requestedTrackId,
+      config: config,
+    )))
+        .trackId;
+  }
 
   @override
   Future<void> pauseTrack(
@@ -1964,14 +1967,17 @@ final class FakeTrackingController
     _requireCurrent();
   }
 
-  void _requireOwner(TrackingOwner owner) {
-    if (owner.userId != _owner.userId ||
-        owner.organizationId != _owner.organizationId) {
-      throw const TrackingOwnershipException(
-        code: 'owner_scope_conflict',
-        message: 'The fake request owner does not match the bound owner.',
-      );
-    }
+  /// As the real controller: a request without an owner ([orNone]) carries
+  /// [TrackingOwner.local] and means its own.
+  void _requireOwner(TrackingOwner owner, {bool orNone = true}) {
+    bool same(TrackingOwner other) =>
+        owner.userId == other.userId &&
+        owner.organizationId == other.organizationId;
+    if (same(_owner) || orNone && same(TrackingOwner.local)) return;
+    throw const TrackingOwnershipException(
+      code: 'owner_scope_conflict',
+      message: 'The fake request owner does not match the bound owner.',
+    );
   }
 
   TrackingSessionSnapshot _buildSnapshot() {

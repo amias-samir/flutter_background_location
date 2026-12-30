@@ -45,7 +45,11 @@ internal data class TrackingConfiguration(
     val notificationTitle: String = "Location tracking active",
     val notificationText: String = "Recording location in the background",
     val notificationPauseLabel: String = "Pause",
-    val notificationStopLabel: String = "Stop",
+    // Null when the host named none: the button then says what it does.
+    val notificationStopLabel: String? = null,
+    // Whether the notification's Stop ends a day of a Trip instead of the
+    // route. Dart knows and says so with the settings.
+    val notificationStopEndsDay: Boolean = false,
 ) {
     fun toJson(): String = JSONObject().apply {
         put(KEY_MOVING_INTERVAL, movingIntervalMs)
@@ -79,7 +83,8 @@ internal data class TrackingConfiguration(
         put(KEY_NOTIFICATION_TITLE, notificationTitle)
         put(KEY_NOTIFICATION_TEXT, notificationText)
         put(KEY_NOTIFICATION_PAUSE_LABEL, notificationPauseLabel)
-        put(KEY_NOTIFICATION_STOP_LABEL, notificationStopLabel)
+        notificationStopLabel?.let { put(KEY_NOTIFICATION_STOP_LABEL, it) }
+        put(KEY_NOTIFICATION_STOP_ENDS_DAY, notificationStopEndsDay)
     }.toString()
 
     /** Whether the moving profile records a fix at sharp turns. */
@@ -158,6 +163,7 @@ internal data class TrackingConfiguration(
         private const val KEY_NOTIFICATION_TEXT = "notificationText"
         private const val KEY_NOTIFICATION_PAUSE_LABEL = "notificationPauseLabel"
         private const val KEY_NOTIFICATION_STOP_LABEL = "notificationStopLabel"
+        private const val KEY_NOTIFICATION_STOP_ENDS_DAY = "notificationStopEndsDay"
 
         fun fromMap(values: Map<*, *>?): TrackingConfiguration {
             if (values == null) return TrackingConfiguration()
@@ -270,8 +276,8 @@ internal data class TrackingConfiguration(
                     values.string(KEY_NOTIFICATION_PAUSE_LABEL, defaults.notificationPauseLabel)
                         .ifBlank { defaults.notificationPauseLabel },
                 notificationStopLabel =
-                    values.string(KEY_NOTIFICATION_STOP_LABEL, defaults.notificationStopLabel)
-                        .ifBlank { defaults.notificationStopLabel },
+                    values.string(KEY_NOTIFICATION_STOP_LABEL, "").ifBlank { null },
+                notificationStopEndsDay = values[KEY_NOTIFICATION_STOP_ENDS_DAY] == true,
             )
         }
 

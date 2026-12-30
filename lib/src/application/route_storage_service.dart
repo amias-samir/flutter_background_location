@@ -92,6 +92,11 @@ final class RouteStorageService {
     if (!exportsEnded) failed += 1;
     try {
       await clearNativeData(trackIds);
+      // The days of the support report say when this person recorded.
+      final adapter = tracker as Object;
+      if (adapter is RecordingDaysAdapter) {
+        await askPhone(adapter.clearRecordingDays);
+      }
     } on Object {
       throw const TrackingNativeException(
         code: 'native_clear_failed',

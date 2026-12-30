@@ -111,9 +111,24 @@ class FlutterBackgroundLocationPlugin :
         statusChannel = EventChannel(binding.binaryMessenger, STATUS_EVENT_CHANNEL).also {
             it.setStreamHandler(statusStreamHandler)
         }
+        RouteDatabaseGuard.of(applicationContext).addListener(routeDatabaseDeleted)
+    }
+
+    // An error on the status stream makes Dart look at the phone and at its
+    // storage again; there it finds the file gone and opens a new one.
+    private val routeDatabaseDeleted: () -> Unit = {
+        mainHandler.post {
+            statusStreamHandler?.fail("route_database_deleted", "Android deleted the route database.")
+        }
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        RouteDatabaseGuard.of(applicationContext).also { guard ->
+            guard.removeListener(routeDatabaseDeleted)
+            // No Dart code is left that could read it. Off the main thread:
+            // the guard may be writing a large file out.
+            Thread({ guard.closed(this) }, "fbl-route-database").start()
+        }
         NativeCommandCoordinator.shared.release(engineInstanceId, null)
         uploads.values.forEach(LocationTrackingService::endUpload)
         uploads.clear()
@@ -201,17 +216,44 @@ class FlutterBackgroundLocationPlugin :
                 RouteDatabaseCheck.of(applicationContext).findsDamage(it, System.currentTimeMillis())
             }
             "setAsideRouteDatabase" -> withRouteDatabase(call, result, "fbl-route-database") {
-                RouteDatabaseLocation.setAside(it)
+                RouteDatabaseLocation.setAside(it, RouteDatabaseGuard.of(applicationContext))
             }
             "getStorageReport" -> storageReport(call, result)
             "holdProcessor" -> result.success(holdProcessor())
+            "clearRecordingDays" -> if (LocationTrackingService.forgetRecordingDays(applicationContext)) {
+                result.success(null)
+            } else {
+                result.error(
+                    "native_clear_failed",
+                    "The days of the support report could not be cleared.",
+                    null,
+                )
+            }
             "releaseProcessor" -> {
                 call.argument<Int>("hold")?.let(uploads::remove)
                     ?.let(LocationTrackingService::endUpload)
                 result.success(null)
             }
             // The folder decides on Android; only iOS marks the open files.
-            "applyRouteDatabaseBackup" -> result.success(true)
+            // Dart has the database open now and heard what happened to the
+            // one before.
+            "applyRouteDatabaseBackup" -> {
+                call.argument<String>("path")?.takeIf { it.isNotBlank() }?.let { path ->
+                    Thread({
+                        RouteDatabaseGuard.of(applicationContext).hold(File(path), user = this)
+                    }, "fbl-route-database").start()
+                }
+                result.success(true)
+            }
+            // Dart closes its database: a file that goes from now on, the
+            // app deleted itself. Answered when the guard knows.
+            "routeDatabaseClosing" -> {
+                val path = call.argument<String>("path")?.takeIf { it.isNotBlank() }
+                Thread({
+                    RouteDatabaseGuard.of(applicationContext).closed(this, path?.let(::File))
+                    mainHandler.post { result.success(null) }
+                }, "fbl-route-database").start()
+            }
             "acknowledgePendingUserAction" -> acknowledgePendingUserAction(call, result)
             "getProtocolInfo" -> result.success(protocolInfo())
             "getCapabilities" -> result.success(capabilities())
@@ -245,7 +287,9 @@ class FlutterBackgroundLocationPlugin :
         val includeInBackup = call.argument<Boolean>("includeInBackup") ?: false
         val detailed = call.argument<Boolean>("detailed") ?: false
         val check = RouteDatabaseCheck.of(applicationContext)
-        // Folding the log of a large database into it takes a while.
+        val guard = RouteDatabaseGuard.of(applicationContext)
+        // Folding the log of a large database into it takes a while, and so
+        // does checking one.
         Thread({
             val placement = RouteDatabaseLocation.resolve(
                 usual = File(path),
@@ -255,9 +299,18 @@ class FlutterBackgroundLocationPlugin :
                     RouteDatabaseLocation.isUnreadable(it) ||
                         check.findsDamageBeforeOpening(it, System.currentTimeMillis())
                 },
+                guard = guard,
             )
+            // Kept from here on: the opening itself reads pages, and Android
+            // deletes the file at the first damaged one.
+            guard.hold(placement.file, user = this, opened = false)
+            // Android deleted the database at a damaged page and nothing of
+            // it could be kept: the app says so instead of showing no routes.
+            val lost = RouteDatabaseGuard.lost(applicationContext, placement.file)
             mainHandler.post {
-                result.success(if (detailed) placement.toMap() else placement.file.absolutePath)
+                result.success(
+                    if (detailed) placement.toMap() + ("routesLost" to lost) else placement.file.absolutePath,
+                )
             }
         }, "fbl-route-database").start()
     }
@@ -490,7 +543,46 @@ class FlutterBackgroundLocationPlugin :
             resolver.delete(uri, null, null)
             throw error
         }
-        return "/storage/emulated/0/$relativePath/$displayName"
+        return publishedExport(uri, relativePath, displayName).fileIn(sharedStorage()).absolutePath
+    }
+
+    /** The shared storage of the user who runs the app, not always the first. */
+    @Suppress("DEPRECATION")
+    private fun sharedStorage(): File = Environment.getExternalStorageDirectory()
+
+    /**
+     * Whether a file lies at [place] although nothing could be deleted there.
+     * Then it is not this app's: one from before the app was installed anew,
+     * whose routes came back out of a backup. Android 10 shows an app no file
+     * of another, so there the answer is always no.
+     */
+    private fun isStillThere(place: ExportPlace?): Boolean = try {
+        place?.fileIn(sharedStorage())?.exists() == true
+    } catch (_: Throwable) {
+        false
+    }
+
+    /**
+     * Where the system put an export, read back once it is published. A name
+     * that a file of another app has, or one of this app from before it was
+     * installed anew, gets a number from the system that nothing else tells.
+     */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun publishedExport(uri: Uri, relativePath: String, displayName: String): ExportPlace {
+        val asked = ExportPlace(relativePath, displayName)
+        return try {
+            applicationContext.contentResolver.query(
+                uri,
+                arrayOf(MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.DISPLAY_NAME),
+                null,
+                null,
+                null,
+            )?.use { row ->
+                if (row.moveToFirst()) ExportPlace.of(row.getString(0), row.getString(1)) else null
+            } ?: asked
+        } catch (_: Throwable) {
+            asked
+        }
     }
 
     private fun beginExportToDownloadsV2(call: MethodCall, result: MethodChannel.Result) {
@@ -543,6 +635,7 @@ class FlutterBackgroundLocationPlugin :
                             mimeType = mimeType,
                             displayPath = "$relativePath/$displayName",
                             userVisible = true,
+                            place = ExportPlace(relativePath, displayName),
                         )
                     } catch (error: Throwable) {
                         resolver.delete(uri, null, null)
@@ -637,6 +730,9 @@ class FlutterBackgroundLocationPlugin :
                         null,
                     )
                     if (updated < 1) throw IllegalStateException("Could not publish the export.")
+                    active.place?.let { asked ->
+                        active.place = publishedExport(contentUri, asked.relativePath, asked.displayName)
+                    }
                 } else if (destinationFile != null) {
                     val temporary = active.temporaryFile
                         ?: throw IllegalStateException("The temporary export is missing.")
@@ -738,7 +834,16 @@ class FlutterBackgroundLocationPlugin :
                     if (!isManagedDownloadUri(contentUri)) {
                         throw SecurityException("Export URI is outside MediaStore Downloads.")
                     }
-                    applicationContext.contentResolver.delete(contentUri, null, null) > 0
+                    val deleted =
+                        applicationContext.contentResolver.delete(contentUri, null, null) > 0
+                    val place = ExportPlace.below(
+                        Environment.DIRECTORY_DOWNLOADS,
+                        arguments?.get("displayPath") as? String,
+                    )
+                    if (!deleted && isStillThere(place)) {
+                        throw IllegalStateException("The export is no longer this app's.")
+                    }
+                    deleted
                 } else {
                     val candidate = File(localFilePath!!).canonicalFile
                     val existed = candidate.exists()
@@ -903,7 +1008,8 @@ class FlutterBackgroundLocationPlugin :
                     "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} = ?",
                     arrayOf(fileName, relativePath),
                 )
-                result.success(deleted > 0)
+                // False says that the file is still there, as on Android 9.
+                result.success(deleted > 0 || !isStillThere(ExportPlace.of(relativePath, fileName)))
             } else {
                 if (!hasLegacyPublicExportPermission()) {
                     result.error(
@@ -1114,6 +1220,7 @@ class FlutterBackgroundLocationPlugin :
             stateStore.pause()
             CaptureWatchdog.cancel(applicationContext, stateStore)
             RecordingAlert.clearStopped(applicationContext)
+            RecordingAlert.clearWaiting(applicationContext)
             stateStore.emitCurrentStatus()
             result.success(stateStore.statusMap())
             return
@@ -1739,6 +1846,8 @@ class FlutterBackgroundLocationPlugin :
             "route_database_status",
             // `checkRouteDatabase` and `setAsideRouteDatabase`; preparing it checks too.
             "route_database_check",
+            // `routeDatabaseClosing`: a database deleted while Dart uses it is kept.
+            "route_database_closing",
             // `getStorageReport`: what is free, and the size of the exports.
             "storage_report",
             // `captureBlocker` in status, `captureBlockedBy` on fixes: the
@@ -1750,6 +1859,8 @@ class FlutterBackgroundLocationPlugin :
             "device_report",
             // `holdProcessor` and `releaseProcessor` around an upload.
             "processor_hold",
+            // `clearRecordingDays`: the support report's days go with a person.
+            "recording_days_clear",
             "unfinished_export_deletion",
         )
 
@@ -1886,13 +1997,15 @@ class FlutterBackgroundLocationPlugin :
         val displayPath: String?,
         val userVisible: Boolean,
         var committed: Boolean = false,
+        /** Where the system keeps the file; the name it was asked for until then. */
+        var place: ExportPlace? = null,
     ) {
         fun destinationMap(): Map<String, Any?> = linkedMapOf(
-            "displayName" to displayName,
+            "displayName" to (place?.displayName ?: displayName),
             "mimeType" to mimeType,
             "contentUri" to contentUri?.toString(),
             "localFilePath" to destinationFile?.absolutePath,
-            "displayPath" to displayPath,
+            "displayPath" to (place?.displayPath ?: displayPath),
             "userVisible" to userVisible,
         )
     }
@@ -2019,6 +2132,11 @@ private class TrackingStreamHandler(
 
     override fun onCancel(arguments: Any?) {
         dispose()
+    }
+
+    /** Sends an error instead of an event. Main thread only. */
+    fun fail(code: String, message: String) {
+        eventSink?.error(code, message, null)
     }
 
     fun dispose() {

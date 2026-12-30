@@ -602,10 +602,15 @@ final class TrackingConfig {
   /// Text of the Android notification's Pause button; null shows "Pause".
   final String? androidNotificationPauseLabel;
 
-  /// Text of the Android notification's Stop button; null shows "Stop".
+  /// Text of the Android notification's Stop button. Null names it by what
+  /// it does: "Finish" for a route started on its own, which it completes,
+  /// and "End day" during a multi-day Trip, where it ends the day and leaves
+  /// the Trip open. A text of your own is shown for both.
   ///
-  /// The button completes a route started on its own. During a multi-day Trip
-  /// it ends the day and leaves the Trip open, so "End day" may fit better.
+  /// To translate the two names, declare the Android strings
+  /// `flutter_background_location_finish` and
+  /// `flutter_background_location_end_day` in your app. On a locked phone
+  /// the button asks for the unlock first (Android 12 and later).
   final String? androidNotificationStopLabel;
 
   /// What an iPhone does after iOS ended the app. A configuration this

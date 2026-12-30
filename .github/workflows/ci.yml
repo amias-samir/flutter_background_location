@@ -160,11 +160,17 @@ jobs:
       - name: Build Android example release APK
         working-directory: example
         run: flutter build apk --release
+      # Its numbers mean something only on a phone, where
+      # tool/quality/benchmark_result.dart fails a run over a limit. Here it
+      # is built so that it keeps working.
+      - name: Build the benchmark app
+        working-directory: example
+        run: flutter build apk --profile -t integration_test/benchmark_app.dart
 
   android_emulator:
     name: Android API ${{ matrix.api }} emulator checks
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 80
     strategy:
       fail-fast: false
       matrix:
@@ -214,16 +220,22 @@ jobs:
             > emulator.log 2>&1 &
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           timeout 180 "$ANDROID_HOME/platform-tools/adb" -s emulator-5554 wait-for-device
+      # 19 to 27 minutes before the checks of the waiting notice, a pause at a
+      # stop, the notification's Pause and a taken export name were added.
       - name: Take location away, kill the app and restart the phone
-        timeout-minutes: 35
+        timeout-minutes: 50
         run: dart run tool/emulator/android_checks.dart emulator-5554
       # Both need an app that was never opened.
+      # Each takes a minute. On Android 7 an installation once never came
+      # back and held the job until its own limit.
       - name: Repair a damaged journal
+        timeout-minutes: 10
         working-directory: example
         run: |
           adb -s emulator-5554 uninstall com.samir.flutter_background_location_example
           flutter test integration_test/native_journal_repair_test.dart -d emulator-5554
       - name: Move the route database out of the backed-up folder
+        timeout-minutes: 10
         working-directory: example
         run: flutter test integration_test/route_database_move_test.dart -d emulator-5554
       - name: Show the emulator's log

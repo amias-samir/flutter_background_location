@@ -123,6 +123,21 @@ final class RecordingNotifier {
   /// iOS shows no notice while the app is on screen, and an app that is being
   /// closed still is.
   static let immediateDelay: TimeInterval = 2
+  /// A renewal this long after its time came late: timers are a few seconds
+  /// late in a running app, minutes only in one that did not run.
+  static let lateAfter: TimeInterval = 60
+
+  /// What a renewal says about the time before it.
+  enum Lateness {
+    /// The notice's time had come, so it appeared, if the user allows
+    /// notices, although the recording goes on. Pushing it back erased it.
+    case noticeDue
+    /// The renewal came after its time, before the notice's.
+    case renewalLate
+  }
+
+  /// Told about every renewal that was not on time, for the support report.
+  var onLate: ((Lateness) -> Void)?
 
   private let client: NotificationClient
   private let clock: () -> Date
@@ -137,11 +152,19 @@ final class RecordingNotifier {
 
   /// The recording runs. Cheap to call for every fix.
   func recordingRuns(atStop: Bool) {
+    pushBack(atStop: atStop, isDue: false)
+  }
+
+  /// `isDue`: the renewal's own time has come, whatever the clock says.
+  private func pushBack(atStop: Bool, isDue: Bool) {
     let now = clock()
-    if let renewedAt, self.atStop == atStop, renewedAt <= now,
+    if !isDue, let renewedAt, self.atStop == atStop, renewedAt <= now,
       now.timeIntervalSince(renewedAt) < Self.renewalInterval
     {
       return
+    }
+    if let renewedAt, let lateness = lateness(after: now.timeIntervalSince(renewedAt)) {
+      onLate?(lateness)
     }
     self.atStop = atStop
     renewedAt = now
@@ -165,14 +188,21 @@ final class RecordingNotifier {
     client.removeDelivered()
   }
 
+  /// What `age`, the time since the notice was last pushed back, says. Called
+  /// before `atStop` changes: the notice's time is the one it was given then.
+  private func lateness(after age: TimeInterval) -> Lateness? {
+    if age >= (atStop ? Self.stopDelay : Self.movingDelay) { return .noticeDue }
+    if age >= Self.renewalInterval + Self.lateAfter { return .renewalLate }
+    return nil
+  }
+
   /// The wall clock goes on while the app is suspended, so a suspension that
   /// ends pushes the notice back at once.
   private func scheduleRenewal() {
     renewal?.cancel()
     let item = DispatchWorkItem { [weak self] in
       guard let self, self.renewedAt != nil else { return }
-      self.renewedAt = nil
-      self.recordingRuns(atStop: self.atStop)
+      self.pushBack(atStop: self.atStop, isDue: true)
     }
     renewal = item
     DispatchQueue.main.asyncAfter(wallDeadline: .now() + Self.renewalInterval, execute: item)

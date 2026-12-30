@@ -10,6 +10,10 @@ void main() {
     runFaultMatrix(
       FaultScenario(
         'Opening after ${action.name} in the notification',
+        reaches: const <String>{
+          'pendingUserAction',
+          'acknowledgePendingUserAction',
+        },
         before: (lab) async {
           await lab.open();
           await lab.tracking.startTrip(const TripStartRequest(routeId: 'trip'));

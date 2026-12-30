@@ -23,6 +23,10 @@ abstract interface class RouteStorageRepository {
 
   Future<List<String>> exportFiles(TrackingOwner owner);
 
+  /// Of [days], counted from 1970 in UTC, those on which [owner] has a route
+  /// and nobody else has one. A route that has not ended counts until now.
+  Future<Set<int>> daysOnlyOf(TrackingOwner owner, Iterable<int> days);
+
   /// How often the upload in [owner]'s outbox that failed most in a row was
   /// tried; 0 when none is failing.
   Future<int> failedUploadAttempts(TrackingOwner owner);

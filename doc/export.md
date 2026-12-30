@@ -98,14 +98,23 @@ unless the host has already requested that permission from the user's explicit
 Export action. If you do not want to request legacy storage permission, inject a
 custom `ExportFileWriter` for those releases.
 
-If a file already exists, the package adds `_1`, `_2`, and so on. Export files
-are plaintext and may reveal sensitive routes. Delete one that is no longer
-needed; `deleteTripExport` does it for the file of a Trip:
+If a file already exists, the package adds `_1`, `_2`, and so on. Android adds
+a number of its own (`walk (1).gpx`) when the name belongs to a file the app
+may not see, such as one it wrote before it was installed anew; the result
+always has the name the file really got. Export files are plaintext and may
+reveal sensitive routes. Delete one that is no longer needed;
+`deleteTripExport` does it for the file of a Trip:
 
 <!-- sample: continues warehouse-inspection-route -->
 ```dart
 await tracking.exportFiles.deleteExport(result);
 ```
+
+Android lets an app delete only files it wrote since it was installed. For an
+older one that is still there, the delete throws `delete_export_failed`, and
+`eraseEverything` answers `partial`: the user has to delete that file in the
+Files app. Android 10 does not show the app such a file at all, so there it
+counts as gone.
 
 ## Sharing a route
 
@@ -293,8 +302,18 @@ the signed-in person, uploads still waiting, their export files, the files made 
 sharing and what is left of a damaged database. Other accounts on the phone
 keep their routes. When the app is closed in the middle, call it again.
 
+A damaged database that has not been read to the end is kept, because routes
+of other accounts may be only in it. The answer is then `partial`, nothing of
+the erased person comes back out of it, and a later call removes it once it
+has been read.
+
 Two things are out of its reach: files somebody moved or shared elsewhere, and
 files that `exportTrack` or `exportTrip` wrote before version 2.0.0.
+
+Remove routes with these calls, never by deleting the database file. On
+Android the package keeps a route database that disappears while it is in
+use, because Android itself deletes one at a damaged page, so a file the app
+deletes before `dispose()` comes back with its routes.
 
 ## Deleting a selected recorded route
 

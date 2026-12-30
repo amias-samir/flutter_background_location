@@ -156,7 +156,8 @@
           "notificationText": "Recording your route",
           "iosTerminationRecoveryMode": "significantChange",
           "motionPolicyVersion": 2,
-          "samplingPolicyVersion": 3
+          "samplingPolicyVersion": 3,
+          "notificationStopEndsDay": false
         }
       }
     },
@@ -210,7 +211,8 @@
           "notificationText": "Recording your route",
           "iosTerminationRecoveryMode": "significantChange",
           "motionPolicyVersion": 2,
-          "samplingPolicyVersion": 3
+          "samplingPolicyVersion": 3,
+          "notificationStopEndsDay": false
         }
       }
     },
@@ -265,7 +267,8 @@
           "notificationText": "Recording your route",
           "iosTerminationRecoveryMode": "significantChange",
           "motionPolicyVersion": 2,
-          "samplingPolicyVersion": 3
+          "samplingPolicyVersion": 3,
+          "notificationStopEndsDay": false
         }
       }
     },

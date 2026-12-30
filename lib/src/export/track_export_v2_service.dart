@@ -267,8 +267,12 @@ final class TrackExportServiceV2
             _methodChannel,
             'deleteExportDestinationV2',
             <String, Object?>{
-              if (destination.contentUri case final uri?)
+              if (destination.contentUri case final uri?) ...<String, Object?>{
                 'contentUri': uri.toString(),
+                // Where the phone looks when it could delete nothing: a file
+                // that is still there is then no longer this app's.
+                'displayPath': destination.displayPath,
+              },
               if (destination.localFilePath case final filePath?)
                 'localFilePath': filePath,
             },

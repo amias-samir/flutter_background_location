@@ -210,6 +210,42 @@ void main() {
         expect(controller.currentSession.currentTrip, isNull);
       });
 
+      test('a request that names no account is the account\'s own', () async {
+        // As the README writes them, in an app that was opened for an account.
+        final started = await controller.startNewTrack(
+          const TrackStartRequest(routeId: 'Walk'),
+        );
+        expect(
+          _owner.owns((await controller.getTrack(started.trackId))!),
+          isTrue,
+        );
+        expect(
+          (await controller.listTripPage(const TripQuery())).items,
+          hasLength(1),
+        );
+        await controller.pauseCurrentTrack();
+        expect(
+          (await controller.startOrRecoverTrack(const TrackStartRequest()))
+              .trackId,
+          started.trackId,
+        );
+        // Another account is still refused.
+        const other = TrackingOwner(userId: 'other', organizationId: 'org');
+        await expectLater(
+          controller.startOrRecoverTrack(const TrackStartRequest(owner: other)),
+          refused<TrackingOwnershipException>('owner_scope_conflict'),
+        );
+        await expectLater(
+          controller.listTripPage(const TripQuery(owner: other)),
+          refused<TrackingOwnershipException>('owner_scope_conflict'),
+        );
+        // The call of 1.x names its account, and must name this one.
+        await expectLater(
+          controller.startTrack(userId: 'local', organizationId: 'local'),
+          refused<TrackingOwnershipException>('owner_scope_conflict'),
+        );
+      });
+
       test('keeps the Trips of another account to itself', () async {
         await app.start('Private');
         await controller.endCurrentDay();

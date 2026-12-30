@@ -22,6 +22,11 @@ void main() {
   runFaultMatrix(
     FaultScenario(
       'Opening while the phone records',
+      reaches: const <String>{
+        'initialize',
+        'runtimeState',
+        'pendingLocationPage'
+      },
       before: (lab) async {
         await _record(lab);
         lab.kill();

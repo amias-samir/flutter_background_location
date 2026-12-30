@@ -10,7 +10,8 @@ final class TripQuery {
     this.statuses = const <TripStatus>{},
   }) : assert(limit > 0 && limit <= 100);
 
-  /// Must be the owner the package was opened for.
+  /// Leave it out: it then means the owner the package was opened for.
+  /// Another owner is refused (`owner_scope_conflict`).
   final TrackingOwner owner;
   final int limit;
   final String? cursor;

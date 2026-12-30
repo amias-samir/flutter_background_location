@@ -9,8 +9,17 @@
     <string name="flutter_background_location_stopped_text">Recording stopped at %1$s. Tap to continue.</string>
     <string name="flutter_background_location_unsaved_title">Open the app to save your route</string>
     <string name="flutter_background_location_unsaved_text">Many points of your route are not saved yet. Recording stops when there is no room for more. Tap to save them.</string>
+    <!-- After Pause in the recording notification, which is gone with the pause. -->
+    <string name="flutter_background_location_paused_title">Recording paused</string>
+    <string name="flutter_background_location_paused_text">Open the app to resume.</string>
 
-    <!-- The recording notification while the phone withholds location. -->
+    <!-- The second button of the recording notification, unless the app names it
+         (androidNotificationStopLabel): during a multi-day Trip, and for any other route. -->
+    <string name="flutter_background_location_end_day">End day</string>
+    <string name="flutter_background_location_finish">Finish</string>
+
+    <!-- The recording notification while the phone withholds location. When that
+         begins while the app is not on screen, a notification with a sound says the same. -->
     <string name="flutter_background_location_waiting_title">Not recording</string>
     <string name="flutter_background_location_waiting_location_off">Location is off. Tap to turn it on. Recording then continues by itself.</string>
     <string name="flutter_background_location_waiting_permission">The app may not use your location. Tap to allow it. Recording then continues by itself.</string>

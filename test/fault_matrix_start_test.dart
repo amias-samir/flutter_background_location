@@ -12,6 +12,7 @@ void main() {
   runFaultMatrix(
     FaultScenario(
       'Start',
+      reaches: const <String>{'start'},
       before: (lab) => lab.open(),
       command: (lab, arm) {
         arm(lab.app);
@@ -23,6 +24,7 @@ void main() {
   runFaultMatrix(
     FaultScenario(
       'Resume after Pause',
+      reaches: const <String>{'start'},
       before: (lab) async {
         await lab.open();
         await lab.tracking.startNewTrack(_request);
@@ -39,6 +41,7 @@ void main() {
   runFaultMatrix(
     FaultScenario(
       'Resume after an interruption',
+      reaches: const <String>{'start'},
       before: (lab) async {
         await lab.open();
         await lab.tracking.startNewTrack(_request);

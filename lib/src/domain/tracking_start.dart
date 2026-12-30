@@ -36,7 +36,9 @@ final class TrackStartRequest {
     this.config,
   });
 
-  /// Owner metadata for the route operation.
+  /// Whose route it is. Leave it out with a controller: it then means the
+  /// account the package was opened for, and another account is refused
+  /// (`owner_scope_conflict`).
   final TrackingOwner owner;
 
   /// Optional readable route identifier. Whitespace is normalized on creation.

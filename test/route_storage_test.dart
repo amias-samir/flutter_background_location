@@ -59,6 +59,7 @@ void main() {
   late FakeNativeDevice device;
   late DateTime now;
   late String database;
+  late SqliteTrackRepository repository;
   TrackingTripController? open;
 
   setUp(() async {
@@ -87,7 +88,7 @@ void main() {
       owner: owner,
       configuration: configuration,
       uploader: uploader,
-      repository: SqliteTrackRepository(
+      repository: repository = SqliteTrackRepository(
         path: database,
         databaseFactoryOverride: databaseFactoryFfi,
         clock: () => now,
@@ -191,6 +192,79 @@ void main() {
     }
   }
 
+  test('the days of a support report are of the account that asks', () async {
+    int day() => now.millisecondsSinceEpoch ~/ Duration.millisecondsPerDay;
+    Future<List<int?>> days() async => <int?>[
+          for (final counted
+              in (await open!.diagnostics.createSupportReport()).recordingDays)
+            counted['epochDay'],
+        ];
+
+    await start();
+    await route();
+    final annas = day();
+    now = now.add(const Duration(days: 1));
+    await start(owner: _ben);
+    await route();
+    final bens = day();
+    // A day on which both recorded says something about either.
+    now = now.add(const Duration(days: 1));
+    await route();
+    await start();
+    await route();
+    expect(device.recordingDays, hasLength(3));
+
+    expect(await days(), <int>[annas]);
+    await start(owner: _ben);
+    expect(await days(), <int>[bens]);
+
+    // The phone counts for everybody together, so the days go with whoever
+    // erases everything.
+    await open!.storage.eraseEverything(confirmed: true);
+    expect(device.recordingDays, isEmpty);
+    await start();
+    expect(await days(), isEmpty);
+  });
+
+  test('a route that was left open counts for the days it recorded on',
+      () async {
+    await start(owner: _ben);
+    await open!.startNewTrack(const TrackStartRequest(owner: _ben));
+    await walk(5);
+    await open!.pauseCurrentTrack();
+
+    // Ben never ends it. Anna records the day after.
+    now = now.add(const Duration(days: 1));
+    await start();
+    await route();
+    final annas = now.millisecondsSinceEpoch ~/ Duration.millisecondsPerDay;
+    expect(device.recordingDays, hasLength(2));
+    expect(
+      <Object?>[
+        for (final counted
+            in (await open!.diagnostics.createSupportReport()).recordingDays)
+          counted['epochDay'],
+      ],
+      <int>[annas],
+    );
+  });
+
+  test('a support report without the routes lists no day', () async {
+    await start();
+    await route();
+    expect(
+      (await open!.diagnostics.createSupportReport()).recordingDays,
+      hasLength(1),
+    );
+
+    // As while a damaged database is being replaced.
+    await repository.close();
+    final report = await open!.diagnostics.createSupportReport();
+    expect(report.recordingDays, isEmpty);
+    expect(device.recordingDays, hasLength(1));
+    open = null;
+  });
+
   test('erasing a person leaves no trace in any file', () async {
     positions.clear();
     await start(owner: _ben);
@@ -245,6 +319,10 @@ void main() {
         ]}');
     expect(tracesOf(_anna, ids), isEmpty);
     expect(device.journal, isEmpty);
+    // Nor does the phone itself name one of the routes, or say when it
+    // recorded.
+    expect(device.namedRoutes.intersection(ids.toSet()), isEmpty);
+    expect(device.recordingDays, isEmpty);
     expect(File('$database.damaged').existsSync(), isFalse);
     expect(anna.currentSession.currentTrack, isNull);
     expect(anna.currentSession.lastAcceptedAt, isNull);

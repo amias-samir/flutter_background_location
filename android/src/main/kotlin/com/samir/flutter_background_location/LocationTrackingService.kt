@@ -154,6 +154,9 @@ class LocationTrackingService : Service() {
     private val recentFixDeduplicator = RecentFixDeduplicator()
     private val stationaryExitProbeCoordinator = StationaryExitProbeCoordinator()
     private var stationaryExitProbe: LocationCallback? = null
+
+    // The request for the last fix of a route paused or ended at a stop.
+    private var finalFix: LocationCallback? = null
     private var stationaryExitProbeTimeout: Runnable? = null
     private var stationaryExitFlushWait: Runnable? = null
     private var batteryLow = false
@@ -196,6 +199,12 @@ class LocationTrackingService : Service() {
 
     // Every minute while the processor is awake; catchUp and the watchdog's
     // check run it when it is overdue.
+    // Whether RecordingAlert says that this route waits.
+    private var alertedWaiting = false
+
+    // When the route began to wait, on the clock that goes on while the phone sleeps.
+    private var waitingSinceMs = 0L
+
     private val heartbeat = Runnable {
         if (captureStarted || waitingForAccess) awake(ProcessorWork.UPKEEP) { keepUp() }
     }
@@ -248,7 +257,10 @@ class LocationTrackingService : Service() {
                 capturedMs,
                 isBatch = activePlan?.isBatched == true,
             )
-            if (losesPositions) mainHandler.post { awake(ProcessorWork.READING) { reviewRequest() } }
+            if (losesPositions) {
+                meter.batchesGivenUp(System.currentTimeMillis())
+                mainHandler.post { awake(ProcessorWork.READING) { reviewRequest() } }
+            }
             fixes.sortedBy { it.elapsedRealtimeNanos }.forEach { location ->
                 noteStepWatchdogFix(location)
                 if (sampler == null || sampler.accept(location.toTurnFix())) {
@@ -592,9 +604,14 @@ class LocationTrackingService : Service() {
         recordNotificationActionIfNeeded(intent, action = "pause", fallbackReason = "notification_paused")
         stateStore.markState(TrackingStateStore.STATE_STOPPING, currentProfile)
         stateStore.emitCurrentStatus()
+        val fromNotification =
+            intent.getStringExtra(EXTRA_COMMAND_SOURCE) == COMMAND_SOURCE_NOTIFICATION
         stopAfterFinalReadings(STOP_KIND_PAUSE) {
             stopCapture()
             endService { stateStore.pause() }
+            RecordingAlert.clearWaiting(this)
+            // The notification with the button is gone now.
+            if (fromNotification) RecordingAlert.paused(this)
         }
     }
 
@@ -644,8 +661,84 @@ class LocationTrackingService : Service() {
         if (kind == STOP_KIND_FAILURE) {
             stopAfterFinalSteps(token)
         } else {
-            deliverHeldBackFixes(HELD_BACK_FIXES_WAIT_MS) { stopAfterFinalSteps(token) }
+            // One limit for both waits: the app gives up on a stop after 5 s.
+            val untilMs = SystemClock.elapsedRealtime() + HELD_BACK_FIXES_WAIT_MS
+            deliverHeldBackFixes(HELD_BACK_FIXES_WAIT_MS) {
+                awaitFinalFix(kind, token, untilMs) { stopAfterFinalSteps(token) }
+            }
         }
+    }
+
+    /**
+     * Before a pause or stop at a stop ends the capture, asks for one fix and
+     * journals it like any other ([FinalFix]), after the fixes the provider
+     * held back, which are older. Runs [then] on the main thread once the
+     * journal has it, or at [untilMs].
+     */
+    private fun awaitFinalFix(kind: Int, token: Int, untilMs: Long, then: () -> Unit) {
+        val now = SystemClock.elapsedRealtime()
+        val leftMs = untilMs - now
+        val calledFor = (kind == STOP_KIND_PAUSE || kind == STOP_KIND_STOP) &&
+            token == pendingStopToken && captureStarted && access.hasForegroundLocation &&
+            FinalFix.isCalledFor(
+                atStop = currentProfile == TrackingStateStore.PROFILE_STATIONARY,
+                newestAgeMs = heldBackFixes.newestAgeMs(now),
+                leftMs = leftMs,
+            )
+        if (!calledFor) {
+            then()
+            return
+        }
+        val finish = object : Runnable {
+            private var finished = false
+
+            override fun run() {
+                if (finished) return
+                finished = true
+                mainHandler.removeCallbacks(this)
+                removeFinalFix()
+                then()
+            }
+        }
+        mainHandler.postDelayed(finish, leftMs)
+        val answer = object : LocationCallback() {
+            override fun onLocationResult(result: LocationResult) {
+                // One that was already on its way when the wait ended.
+                if (finalFix !== this) return
+                removeFinalFix()
+                val location = result.lastLocation
+                if (location == null || !location.hasPlace() || !captureStarted ||
+                    token != pendingStopToken
+                ) {
+                    finish.run()
+                    return
+                }
+                awake(ProcessorWork.READING) {
+                    handleLocation(location, CAPTURE_ORIGIN_FINAL_FIX) { finish.run() }
+                }
+            }
+        }
+        finalFix = answer
+        val request = LocationRequest.Builder(
+            Priority.PRIORITY_HIGH_ACCURACY,
+            TurnCaptureSampler.PROVIDER_INTERVAL_MS,
+        )
+            .setMaxUpdates(1)
+            .setMaxUpdateAgeMillis(0)
+            .setGranularity(Granularity.GRANULARITY_FINE)
+            .setDurationMillis(leftMs)
+            .build()
+        try {
+            fusedLocationClient.requestLocationUpdates(request, answer, Looper.getMainLooper())
+                .addOnFailureListener { finish.run() }
+        } catch (_: SecurityException) {
+            finish.run()
+        }
+    }
+
+    private fun removeFinalFix() {
+        finalFix?.let { runCatching { fusedLocationClient.removeLocationUpdates(it) } }
+        finalFix = null
     }
 
     /** Whether a stop of [kind], or a higher one, waits for the last readings. */
@@ -938,7 +1031,8 @@ class LocationTrackingService : Service() {
         scheduleHeartbeat()
         scheduleAccessReview()
         armWatchdog()
-        RecordingAlert.clearStopped(this)
+        alertedWaiting = false
+        RecordingAlert.recording(this)
         stateStore.markState(TrackingStateStore.STATE_TRACKING, currentProfile)
         stateStore.emitCurrentStatus()
         updateNotification(force = true)
@@ -996,7 +1090,21 @@ class LocationTrackingService : Service() {
             stateStore.beginCaptureBlock(blocker)
             stateStore.emitCurrentStatus()
             updateNotification(force = true)
+            // The same notice with its new text; it sounds only once.
+            if (alertedWaiting) alertWaiting()
         }
+    }
+
+    /** Says with a sound what the recording notification says while it waits. */
+    private fun alertWaiting() {
+        val blocker = stateStore.captureBlocker ?: return
+        alertedWaiting = true
+        RecordingAlert.waiting(
+            this,
+            getString(R.string.flutter_background_location_waiting_title),
+            notificationText(blocker, null),
+            notificationTarget(blocker),
+        )
     }
 
     private fun enterWaiting(blocker: String, since: Long) {
@@ -1011,11 +1119,33 @@ class LocationTrackingService : Service() {
         scheduleAccessReview()
         CaptureWatchdog.arm(this)
         RecordingAlert.clearStopped(this)
+        // A route that was resumed and waits is not paused any more.
+        RecordingAlert.clearPaused(this)
         stateStore.emitCurrentStatus()
         updateNotification(force = true)
-        // Access can be back already.
-        mainHandler.post { reviewAccess() }
+        waitingSinceMs = SystemClock.elapsedRealtime()
+        mainHandler.post {
+            // Access can be back already; the capture then starts in a moment.
+            reviewAccess()
+            // In a pocket nobody sees the silent notification change its text.
+            if (alertsWaiting(AppVisibility.isShown())) alertWaiting()
+        }
     }
+
+    /**
+     * The last screen of the app was left. A screen that goes dark is often
+     * what made the route wait, and nobody read in those seconds that it does.
+     */
+    private fun onHidden() = awake(ProcessorWork.READING) {
+        val unread = SystemClock.elapsedRealtime() - waitingSinceMs < UNREAD_WAIT_MS
+        if (alertsWaiting(appShown = false) && !alertedWaiting && unread) alertWaiting()
+    }
+
+    private fun alertsWaiting(appShown: Boolean) = TrackingServiceLifecycle.alertsWaiting(
+        waiting = waitingForAccess,
+        starting = journalPrepareInProgress,
+        appShown = appShown,
+    )
 
     /**
      * Whether missing access explains a failed location request; the route
@@ -1035,6 +1165,7 @@ class LocationTrackingService : Service() {
             pendingStop = null
             pendingStopToken += 1
         }
+        removeFinalFix()
         if (wasCapturing) {
             processor.needs()
             persistUnflushedStepFinal()
@@ -1125,6 +1256,8 @@ class LocationTrackingService : Service() {
         stateStore.markServiceHeartbeat(captureActive = captureStarted)
         noteCost()
         meter.save(SystemClock.elapsedRealtime(), System.currentTimeMillis())
+        // Before the check is set: its interval depends on the lock.
+        processor.upkeep()
         armWatchdog()
         if (captureStarted) {
             requestSilentProviderAgain()
@@ -1761,6 +1894,7 @@ class LocationTrackingService : Service() {
         if (timestamp < (latestActivityTimestamps[source] ?: 0L)) return
         latestActivityTimestamps[source] = timestamp
         val now = System.currentTimeMillis()
+        meter.reading(now)
         val age = (now - timestamp).coerceAtLeast(0L)
         val fresh = age <= configuration.activityFreshnessThresholdMs
         val event = LinkedHashMap(ActivityMapper.event(activityType, confidence, timestamp)).apply {
@@ -2466,8 +2600,28 @@ class LocationTrackingService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        // Stop ends a route for good, so a locked phone asks for the unlock
+        // first (Android 12 and later). A pause is taken back with one tap.
+        val stop = NotificationCompat.Action.Builder(
+            R.drawable.ic_location_tracking,
+            configuration.notificationStopLabel ?: getString(
+                if (configuration.notificationStopEndsDay) {
+                    R.string.flutter_background_location_end_day
+                } else {
+                    R.string.flutter_background_location_finish
+                },
+            ),
+            stopIntent,
+        ).setAuthenticationRequired(true).build()
+
         return NotificationCompat.Builder(this, configuration.notificationChannelId)
-            .setSmallIcon(R.drawable.ic_location_tracking)
+            .setSmallIcon(
+                if (waitsFor == null) {
+                    R.drawable.ic_location_tracking
+                } else {
+                    R.drawable.ic_location_tracking_off
+                },
+            )
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
@@ -2481,11 +2635,7 @@ class LocationTrackingService : Service() {
                 configuration.notificationPauseLabel,
                 pauseIntent,
             )
-            .addAction(
-                R.drawable.ic_location_tracking,
-                configuration.notificationStopLabel,
-                stopIntent,
-            )
+            .addAction(stop)
             .setContentIntent(notificationTarget(waitsFor))
             .build()
     }
@@ -2759,6 +2909,9 @@ class LocationTrackingService : Service() {
         // With the final steps, below the 5 s the app waits for a stop.
         private const val HELD_BACK_FIXES_WAIT_MS = 3_000L
 
+        // Shorter than it takes to read on the screen that the route waits.
+        private const val UNREAD_WAIT_MS = 5_000L
+
         // Flushed fixes come within milliseconds of the flush's answer. Where
         // there is no GPS every pause takes this much longer.
         private const val DELIVERY_WAIT_MS = 500L
@@ -2780,6 +2933,7 @@ class LocationTrackingService : Service() {
         private const val ACTION_QUICKBOOT_POWEROFF = "android.intent.action.QUICKBOOT_POWEROFF"
         private const val CAPTURE_ORIGIN_PROVIDER_STREAM = "providerStream"
         private const val CAPTURE_ORIGIN_EXIT_PROBE = "exitProbe"
+        private const val CAPTURE_ORIGIN_FINAL_FIX = "finalFix"
 
         // Profile changes outside motion policy 2, reported in status.
         private const val PROFILE_REASON_LEGACY_POLICY = "legacy_policy"
@@ -2821,6 +2975,11 @@ class LocationTrackingService : Service() {
             liveService?.takeIf { it.captureStarted }?.onShown()
         }
 
+        /** The user left the app's last screen. */
+        internal fun onAppHidden() {
+            liveService?.takeIf { it.waitingForAccess }?.onHidden()
+        }
+
         /** The [CaptureWatchdog]'s check, [lateMs] after its time, for the running service. */
         internal fun onCheck(lateMs: Long?) {
             liveService?.onCheck(lateMs)
@@ -2836,6 +2995,21 @@ class LocationTrackingService : Service() {
 
         internal fun endUpload(work: CaptureProcessor.Token) {
             liveService?.processor?.end(work)
+        }
+
+        /**
+         * Forgets the days the meter counted, in a service that runs and in
+         * what is stored; false when the phone could not write that down.
+         */
+        internal fun forgetRecordingDays(context: Context): Boolean {
+            val service = liveService
+            if (service != null && service::meter.isInitialized) return service.meter.clear()
+            return CaptureMeter.forget(
+                context.applicationContext.getSharedPreferences(
+                    CaptureMeter.PREFERENCES_NAME,
+                    Context.MODE_PRIVATE,
+                ),
+            )
         }
 
         /** What the phone allows may have changed, as after a permission dialog. */

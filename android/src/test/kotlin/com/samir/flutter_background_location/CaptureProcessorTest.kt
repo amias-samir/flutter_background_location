@@ -138,6 +138,46 @@ class CaptureProcessorTest {
         assertFalse(lock.held)
     }
 
+    /** The minute's upkeep, as the service runs it. */
+    private fun keepUpFor(ms: Long) {
+        repeat((ms / 60_000L).toInt()) {
+            pass(60_000L)
+            val work = processor.begin(ProcessorWork.UPKEEP)
+            processor.needs()
+            processor.upkeep()
+            processor.end(work)
+        }
+    }
+
+    @Test
+    fun atAQuietStopTheProofEndsWithoutAFixOrACheck() {
+        // On a table no fix arrives, and the check is put off every minute
+        // for as long as the lock keeps the phone awake.
+        processor.beginCapture(null, VERSION)
+        keepUpFor(CaptureProcessor.PROOF_MS * 3L - 60_000L)
+        assertTrue(lock.held)
+        keepUpFor(60_000L)
+        assertNull(processor.coversRecording)
+        assertFalse(lock.held)
+        assertEquals(0, uncovered)
+    }
+
+    @Test
+    fun newSettingsDoNotStartTheProofAgain() {
+        processor.beginCapture(null, VERSION)
+        deliverFor(CaptureProcessor.PROOF_MS - 30_000L)
+        processor.beginCapture(null, VERSION)
+        assertEquals(CaptureProcessor.BECAUSE_PROVING, processor.coversRecording)
+        deliverFor(30_000L)
+        assertNull(processor.coversRecording)
+
+        // A capture that began again proves itself from its start.
+        processor.endCapture()
+        processor.beginCapture(null, VERSION + 1)
+        deliverFor(CaptureProcessor.PROOF_MS - 30_000L)
+        assertEquals(CaptureProcessor.BECAUSE_PROVING, processor.coversRecording)
+    }
+
     @Test
     fun workNobodyCoveredKeepsTheLock() {
         processor.beginCapture(null, VERSION)

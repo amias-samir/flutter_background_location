@@ -7,6 +7,26 @@ import org.junit.Test
 class CaptureMeterTest {
     private val preferences = FakeSharedPreferences()
     private val meter = CaptureMeter(preferences)
+
+    @Test
+    fun erasingForgetsTheDaysOfARunningMeterAndOfAStoredOne() {
+        note(recording = true)
+        pass(30)
+        assertEquals(1, days().size)
+
+        assertTrue(meter.clear())
+        assertTrue(CaptureMeter.stored(preferences).isEmpty())
+        // What is counted from then on belongs to whoever records next.
+        pass(10)
+        assertEquals(10L * 60_000L, days().single().recordingMs)
+
+        assertTrue(CaptureMeter.forget(preferences))
+        assertTrue(CaptureMeter.stored(preferences).isEmpty())
+        // The outcome of the wake-lock proof is about the phone, and stays.
+        preferences.edit().putString("other", "kept").apply()
+        CaptureMeter.forget(preferences)
+        assertEquals("kept", preferences.getString("other", null))
+    }
     private var now = 1_000_000L
     private var wall = 20_000L * DAY + 60_000L
 
@@ -59,6 +79,46 @@ class CaptureMeterTest {
         assertEquals(600_000L, day.asleepMs)
         assertEquals(1L, day.uncoveredWork)
         assertEquals(1L, day.toMap()["uncoveredWork"])
+    }
+
+    @Test
+    fun sleepAtStopsReadingsAndGivenUpBatchesAreCounted() {
+        meter.processor(heldMs = 0L, sleptSinceBootMs = 0L, wall)
+        // Before the recording nothing counts.
+        meter.reading(wall)
+        note(recording = true)
+        meter.processor(heldMs = 0L, sleptSinceBootMs = 100_000L, wall)
+        repeat(3) { meter.reading(wall) }
+        note(recording = true, stop = true)
+        meter.processor(heldMs = 0L, sleptSinceBootMs = 400_000L, wall)
+        meter.reading(wall)
+        meter.batchesGivenUp(wall)
+
+        val day = days().single()
+        assertEquals(400_000L, day.asleepMs)
+        assertEquals(300_000L, day.asleepAtStopMs)
+        assertEquals(4L, day.readings)
+        assertEquals(1L, day.batchesGivenUp)
+        assertEquals(
+            mapOf("asleepAtStopMs" to 300_000L, "readings" to 4L, "batchesGivenUp" to 1L),
+            day.toMap().filterKeys { it in setOf("asleepAtStopMs", "readings", "batchesGivenUp") },
+        )
+    }
+
+    @Test
+    fun aDayStoredByAnEarlierVersionKeepsItsNumbers() {
+        // Sixteen values, as stored before the three counters above.
+        val earlier = (listOf(20_000L) + (1L..15L)).joinToString(",")
+        preferences.edit().putString("days", "$earlier;1,2,3").apply()
+
+        val day = CaptureMeter.stored(preferences).single()
+        assertEquals(20_000L, day.epochDay)
+        assertEquals(1L, day.recordingMs)
+        assertEquals(14L, day.asleepMs)
+        assertEquals(15L, day.uncoveredWork)
+        assertEquals(0L, day.asleepAtStopMs)
+        assertEquals(0L, day.readings)
+        assertEquals(0L, day.batchesGivenUp)
     }
 
     @Test

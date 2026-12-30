@@ -152,6 +152,10 @@ abstract final class NativeTrackingCapabilities {
   /// set the file aside (`checkRouteDatabase`, `setAsideRouteDatabase`).
   static const routeDatabaseCheck = 'route_database_check';
 
+  /// Native code hears when Dart closes the route database
+  /// (`routeDatabaseClosing`); until then it keeps one that is deleted.
+  static const routeDatabaseClosing = 'route_database_closing';
+
   /// Native code can say how much space is left, and how much the exports
   /// take up (`getStorageReport`).
   static const storageReport = 'storage_report';
@@ -180,4 +184,8 @@ abstract final class NativeTrackingCapabilities {
   /// `getDeviceReport` describes the device and why the system last ended the
   /// app.
   static const deviceReport = 'device_report';
+
+  /// `clearRecordingDays` forgets the days the device report lists. They say
+  /// when somebody recorded, so they go when that person erases everything.
+  static const recordingDaysClear = 'recording_days_clear';
 }

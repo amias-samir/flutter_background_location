@@ -233,6 +233,29 @@ final class RouteDatabaseFileTests: XCTestCase {
 
     prepare()
     XCTAssertTrue(exists(wanted, ".damaged"))
+    let note = URL(fileURLWithPath: wanted.path + ".damaged.set-aside")
+    let longAgo = Date().timeIntervalSince1970 - DamagedDatabaseCopy.lifetime - 60
+    // Nobody has read it yet: it stays, however long that takes, and its
+    // thirty days begin anew.
+    XCTAssertTrue(exists(wanted, ".damaged.unread"))
+    try Data(String(longAgo).utf8).write(to: note)
+    prepare()
+    XCTAssertTrue(exists(wanted, ".damaged"))
+    XCTAssertGreaterThan(
+      try XCTUnwrap(TimeInterval(String(contentsOf: note, encoding: .utf8))), longAgo + 60)
+
+    // Dart has read it to the end.
+    try FileManager.default.removeItem(atPath: wanted.path + ".damaged.unread")
+    prepare()
+    XCTAssertTrue(exists(wanted, ".damaged"))
+    try Data(String(longAgo).utf8).write(to: note)
+    prepare()
+    XCTAssertEqual(try files(in: folder), [])
+  }
+
+  func testACopyFromAnEarlierVersionCountsAsRead() throws {
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try Data([9]).write(to: URL(fileURLWithPath: wanted.path + ".damaged"))
     let longAgo = Date().timeIntervalSince1970 - DamagedDatabaseCopy.lifetime - 60
     try Data(String(longAgo).utf8)
       .write(to: URL(fileURLWithPath: wanted.path + ".damaged.set-aside"))
@@ -304,6 +327,67 @@ final class RouteDatabaseFileTests: XCTestCase {
     XCTAssertEqual(try routes(wanted), "a")
   }
 
+  func testADatabaseThatIsGoneLeavesTheCopiesAsTheyAre() throws {
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    for copy in [".damaged", ".damaged-older"] {
+      try Data([9]).write(to: URL(fileURLWithPath: wanted.path + copy))
+      try Data().write(to: URL(fileURLWithPath: wanted.path + copy + ".unread"))
+    }
+    let before = try files(in: folder)
+
+    // Dart asks for it when the file has disappeared: nothing is damaged.
+    XCTAssertTrue(RouteDatabaseFile.setAside(path: wanted.path))
+    XCTAssertEqual(try files(in: folder), before)
+  }
+
+  func testATakeoverThatIsCutOffKeepsTheMarkWithTheCopy() throws {
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try Data([9]).write(to: URL(fileURLWithPath: usual.path + ".damaged"))
+    try Data().write(to: URL(fileURLWithPath: usual.path + ".damaged.unread"))
+
+    // Everything moves but the copy itself.
+    let stuck = StuckFiles()
+    stuck.stuck = usual.lastPathComponent + ".damaged"
+    DamagedDatabaseCopy(database: wanted, fileManager: stuck)
+      .adopt(DamagedDatabaseCopy(database: usual, fileManager: stuck))
+    XCTAssertTrue(exists(usual, ".damaged"))
+    XCTAssertTrue(exists(usual, ".damaged.unread"), "a copy nobody has read without its mark")
+
+    DamagedDatabaseCopy(database: wanted).adopt(DamagedDatabaseCopy(database: usual))
+    XCTAssertEqual(try files(in: documents), [])
+    XCTAssertTrue(exists(wanted, ".damaged"))
+    XCTAssertTrue(exists(wanted, ".damaged.unread"))
+
+    // Cut off after the copy had moved: the old mark is all that is left.
+    try Data().write(to: URL(fileURLWithPath: usual.path + ".damaged.unread"))
+    DamagedDatabaseCopy(database: wanted).adopt(DamagedDatabaseCopy(database: usual))
+    XCTAssertEqual(try files(in: documents), [])
+    XCTAssertTrue(exists(wanted, ".damaged.unread"))
+  }
+
+  func testACopyThatWasReadStaysReadWhereItMovesTo() throws {
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try Data([9]).write(to: URL(fileURLWithPath: usual.path + ".damaged"))
+    // Left there by a copy that is gone.
+    try Data().write(to: URL(fileURLWithPath: wanted.path + ".damaged.unread"))
+
+    DamagedDatabaseCopy(database: wanted).adopt(DamagedDatabaseCopy(database: usual))
+    XCTAssertTrue(exists(wanted, ".damaged"))
+    XCTAssertFalse(exists(wanted, ".damaged.unread"))
+  }
+
+  func testADatabaseThatCannotBeSetAsideLeavesNoMark() throws {
+    try create(wanted, routes: ["a"]).close()
+    let stuck = StuckFiles()
+    stuck.stuck = wanted.lastPathComponent
+
+    let copy = DamagedDatabaseCopy(database: wanted, fileManager: stuck)
+    XCTAssertThrowsError(try copy.setAside(unread: true))
+    XCTAssertTrue(exists(wanted))
+    XCTAssertFalse(exists(wanted, ".damaged.unread"))
+    XCTAssertFalse(exists(wanted, ".damaged.set-aside"))
+  }
+
   func testASecondDamagedDatabaseDoesNotReplaceTheFirst() throws {
     func damaged(_ byte: UInt8) -> Data { Data(repeating: byte, count: 8_192) }
     func content(_ suffix: String) throws -> Data {
@@ -326,7 +410,16 @@ final class RouteDatabaseFileTests: XCTestCase {
 
     let longAgo = Data(
       String(Date().timeIntervalSince1970 - DamagedDatabaseCopy.lifetime - 60).utf8)
+    // Both wait to be read, and the mark went along with the older one.
     for copy in [".damaged", ".damaged-older"] {
+      try longAgo.write(to: URL(fileURLWithPath: wanted.path + copy + ".set-aside"))
+    }
+    prepare()
+    XCTAssertEqual(try content(".damaged"), damaged(8))
+    XCTAssertEqual(try content(".damaged-older"), damaged(7))
+
+    for copy in [".damaged", ".damaged-older"] {
+      try FileManager.default.removeItem(atPath: wanted.path + copy + ".unread")
       try longAgo.write(to: URL(fileURLWithPath: wanted.path + copy + ".set-aside"))
     }
     prepare()
@@ -382,5 +475,15 @@ final class RouteDatabaseFileTests: XCTestCase {
     XCTAssertEqual(status.map["keptReason"] as? String, "open_elsewhere")
     XCTAssertTrue(
       RouteDatabaseStatus(path: "/a", backupProtected: true).map["reason"] is NSNull)
+  }
+}
+
+/// A file system in which one file cannot be moved.
+private final class StuckFiles: FileManager {
+  var stuck = ""
+
+  override func moveItem(at source: URL, to destination: URL) throws {
+    if source.lastPathComponent == stuck { throw CocoaError(.fileWriteNoPermission) }
+    try super.moveItem(at: source, to: destination)
   }
 }

@@ -186,6 +186,12 @@ enum RouteDatabaseFile {
   /// free.
   static func setAside(path: String) -> Bool {
     let database = URL(fileURLWithPath: path)
+    guard exists(database) else {
+      // Nothing is left to set aside, and the copies that are there stay
+      // what they are: Dart may still have routes to read from them.
+      for suffix in logSuffixes { try? FileManager.default.removeItem(at: database + suffix) }
+      return true
+    }
     setAside(database, as: DamagedDatabaseCopy(database: database))
     return !exists(database)
   }
@@ -198,7 +204,7 @@ enum RouteDatabaseFile {
       copy.older.delete()
       copy.older.adopt(previous)
     }
-    try? copy.setAside(from: database)
+    try? copy.setAside(from: database, unread: true)
     // Dart opens the copy without a log.
     if exists(copy.url) { _ = leaveLogMode(copy.url) }
   }

@@ -61,11 +61,13 @@ proof of concept.
 - The database is left out of phone backups unless the app sets
   `TrackingConfiguration.includeRoutesInBackup`. The fixes still waiting to be
   stored are never part of a backup.
-- A route database or native journal that is found damaged when it opens is
-  set aside in the same private storage for 30 days, so its routes can be
-  recovered, and then deleted. Deleting a route also deletes a set-aside
-  journal. The routes in a set-aside database are no longer listed, so
-  deleting routes in the app does not reach them; clearing the app's data does.
+- A route database or native journal that is found damaged is set aside in
+  the same private storage. A journal's copy is deleted after 30 days, or
+  with the route it belongs to. A database's copy is read back into the new
+  database and deleted 30 days after the last route is out of it; until then
+  it is kept, however long that takes. `eraseEverything` deletes the copies
+  that have been read, and remembers the erased person so that nothing of
+  them returns from one that has not.
 - Exported files are plaintext and readable by whoever can open the folder.
 
 ## Security and privacy expectations

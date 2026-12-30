@@ -406,6 +406,9 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     stepCounter.onSteps = { [weak self] generationId, steps in
       self?.handleSteps(steps, generationId: generationId)
     }
+    notifier.onLate = { [weak self] lateness in
+      self?.count(lateness)
+    }
     observeApp()
     if persistedStateReadable() {
       restorePersistedState()
@@ -2444,6 +2447,19 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
       return false
     }
     return modes.contains("location")
+  }
+
+  /// Forgets the days the support report lists (`clearRecordingDays`).
+  func forgetRecordingDays() {
+    meter.clear()
+  }
+
+  /// A notice that was pushed back late. The app may be suspended again
+  /// before anything else is saved.
+  private func count(_ lateness: RecordingNotifier.Lateness) {
+    guard persistedStateRestored else { return }
+    meter.noticePushedBack(due: lateness == .noticeDue)
+    meter.save()
   }
 
   private func persistState() {

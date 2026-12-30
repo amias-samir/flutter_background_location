@@ -10,6 +10,7 @@ import 'package:sqflite_common/src/mixin/factory.dart'; // ignore: implementatio
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'native_session_fake.dart';
+import 'watched_files.dart';
 
 /// What a write to the route database does instead of working.
 enum DatabaseFault {
@@ -43,9 +44,24 @@ final class PhoneLab {
   /// Every fix the phone recorded, with the route it was recorded for.
   final Map<String, String> recorded = <String, String>{};
 
+  /// The routes a command of the test may delete with their fixes.
+  final Set<String> deletable = <String>{};
+
+  /// The host's server. Every start of the app that names no other uploads
+  /// to it.
+  LabUploader? uploader;
+
+  /// Whether the app leaves the route database to the package, as nearly
+  /// every host does: the phone says where it lies, checks it for damage and
+  /// keeps it out of backups.
+  bool packageKeepsDatabase = false;
+
   LabApp? _app;
   Completer<void> _killed = Completer<void>();
   final List<_LabTimer> _timers = <_LabTimer>[];
+
+  /// What the app and the phone ask the system about files.
+  final WatchedFiles _files = WatchedFiles();
   var _ids = 0;
   var _processes = 0;
 
@@ -62,7 +78,7 @@ final class PhoneLab {
     nativeCallLimit = _callLimit;
     try {
       await runZoned(
-        () => body(lab),
+        () => lab._files.run(() => body(lab)),
         zoneSpecification: ZoneSpecification(
           print: (self, parent, zone, line) {
             lab._printed.add(line);
@@ -88,6 +104,7 @@ final class PhoneLab {
       lab.kill();
       await lab._reader?.close();
       nativeCallLimit = null;
+      ownRouteRepository = null;
       await lab._folder.delete(recursive: true);
     }
   }
@@ -133,14 +150,26 @@ final class PhoneLab {
     if (_app != null) kill();
     final app = _app = LabApp._(this);
     device.onKilled = _onKilled;
+    device.beforeRouteDatabaseMoves = () async {
+      final reader = _reader;
+      _reader = null;
+      await reader?.close();
+    };
+    device.whenAndroidClosesRouteDatabase = app.database._closeForDamage;
     app.database._killProcess = kill;
     prepare?.call(app);
+    if (packageKeepsDatabase) {
+      // Only its folder is asked for; the phone names the file.
+      databaseFactoryOrNull ??= databaseFactoryFfiNoIsolate;
+      app.tracker.routeDatabase = app.repository.path;
+      ownRouteRepository = (_) => app.repository;
+    }
     app.controller = await TrackingClient.openWithTrips(
       owner: owner,
       configuration: configuration,
-      uploader: uploader,
+      uploader: uploader ?? this.uploader,
       trackerAdapter: app.tracker,
-      repository: app.repository,
+      repository: packageKeepsDatabase ? null : app.repository,
       exportFileWriter: _MemoryWriter(),
       clock: () => now,
     );
@@ -184,10 +213,14 @@ final class PhoneLab {
     return fix;
   }
 
+  /// How long the phone takes at most over a pause or stop it accepted.
+  static const _stopTime = Duration(seconds: 4);
+
   /// Moves the clock on by [duration], running every timer on its way.
   Future<void> elapse(Duration duration) async {
     final end = now.add(duration);
     await settle();
+    if (duration >= _stopTime) device.finishStopping();
     while (true) {
       _LabTimer? next;
       for (final timer in _timers) {
@@ -207,6 +240,7 @@ final class PhoneLab {
   /// not.
   Future<void> sleep(Duration duration) async {
     await settle();
+    if (duration >= _stopTime) device.finishStopping();
     now = now.add(duration);
     for (final timer in _timers) {
       timer._at = timer._at.add(duration);
@@ -224,13 +258,16 @@ final class PhoneLab {
       final unanswered = _app?.tracker.unansweredFor;
       final waiting = unanswered != null && unanswered < _callLimit * 1.2;
       await _pause(waiting ? _callLimit * 1.2 - unanswered : Duration.zero);
-      // Nothing tells when the app looks at a file. This look is answered
-      // after the app's, however busy the computer is.
-      await File(databasePath).exists();
+      // A look of the test's own, for what nothing counts: a folder, or a
+      // file that somebody else reads.
+      await WatchedFiles.unwatched(databasePath).exists();
       final app = _app;
       if (app == null) return;
-      final activity = app.database._calls + app.tracker.calls.length;
-      final busy = app.database._running > 0;
+      final activity =
+          app.database._calls + app.tracker.calls.length + _files.asked;
+      // A file is read on a thread of its own, however many turns that takes
+      // on a busy computer.
+      final busy = app.database._running > 0 || _files.running > 0;
       quiet = busy || waiting || activity != before ? 0 : quiet + 1;
       before = activity;
     }
@@ -257,6 +294,10 @@ final class PhoneLab {
     String sql, [
     List<Object?>? arguments,
   ]) async {
+    // The phone moved a damaged database away and the app made no new one.
+    if (_reader == null && !File(databasePath).existsSync()) {
+      return const <Map<String, Object?>>[];
+    }
     final reader = _reader ??= await databaseFactoryFfiNoIsolate.openDatabase(
       databasePath,
       options: OpenDatabaseOptions(singleInstance: false, readOnly: true),
@@ -304,20 +345,87 @@ final class PhoneLab {
 
   static List<String>? _tables;
 
-  /// The recorded fixes that are neither stored in their own route, set
-  /// aside, nor still in the phone's journal.
-  Future<List<String>> lostFixes() async {
-    final kept = <(Object?, Object?)>{
-      for (final row in await query(
-        'SELECT native_event_id AS id, track_id FROM track_points '
-        'UNION ALL SELECT event_id, track_id FROM quarantined_native_events',
+  /// Whether the route database has its tables. It has none between a
+  /// damaged one that was moved away and the next opening that works.
+  Future<bool> get hasRouteTables async => (await query(
+        "SELECT name FROM sqlite_master WHERE name = 'quarantined_native_events'",
       ))
-        (row['id'], row['track_id']),
+          .isNotEmpty;
+
+  /// The fixes in the damaged databases the phone moved away, as long as the
+  /// app still has to read them into the new one. A copy that was read to the
+  /// end (its mark is gone) keeps nothing: what is not in the new database
+  /// by then is lost.
+  Future<Set<(Object?, Object?)>> _fixesSetAside() async {
+    final fixes = <(Object?, Object?)>{};
+    for (final copy in <String>[
+      '$databasePath.damaged',
+      '$databasePath.damaged-older',
+    ]) {
+      if (!File(copy).existsSync() || !File('$copy.unread').existsSync()) {
+        continue;
+      }
+      final reader = await databaseFactoryFfiNoIsolate.openDatabase(
+        copy,
+        options: OpenDatabaseOptions(singleInstance: false, readOnly: true),
+      );
+      try {
+        for (final row in await reader.rawQuery(
+          'SELECT native_event_id AS id, track_id FROM track_points',
+        )) {
+          fixes.add((row['id'], row['track_id']));
+        }
+      } finally {
+        await reader.close();
+      }
+    }
+    return fixes;
+  }
+
+  /// The recorded fixes that are neither stored in their own route, set
+  /// aside, still in a damaged database that is being read, nor still in the
+  /// phone's journal. Those of a route that was deleted as the test wanted
+  /// are not lost.
+  Future<List<String>> lostFixes() async {
+    final tables = await hasRouteTables;
+    final routes = <Object?>{
+      if (tables)
+        for (final row in await query('SELECT id FROM tracks')) row['id'],
+    };
+    final aside = await _fixesSetAside();
+    recorded.removeWhere(
+      (fix, route) =>
+          deletable.contains(route) &&
+          !routes.contains(route) &&
+          !aside.contains((fix, route)),
+    );
+    final kept = <(Object?, Object?)>{
+      ...aside,
+      if (tables)
+        for (final row in await query(
+          'SELECT native_event_id AS id, track_id FROM track_points '
+          'UNION ALL SELECT event_id, track_id FROM quarantined_native_events',
+        ))
+          (row['id'], row['track_id']),
       for (final fix in device.journal) (fix.eventId, fix.trackId),
     };
     return <String>[
       for (final MapEntry(:key, :value) in recorded.entries)
         if (!kept.contains((key, value))) key,
+    ];
+  }
+
+  /// The points stored as uploaded that the host's server never took.
+  Future<List<String>> uploadedUnasked() async {
+    final server = uploader;
+    if (server == null) return const <String>[];
+    return <String>[
+      for (final row in await query(
+        "SELECT track_id, sequence FROM track_points WHERE sync_state = "
+        "'synced' ORDER BY track_id, sequence",
+      ))
+        if (!server.taken.contains((row['track_id'], row['sequence'])))
+          '${row['track_id']}/${row['sequence']}',
     ];
   }
 
@@ -369,6 +477,10 @@ final class LabDatabase {
   int? failure;
 
   final Set<int> _open = <int>{};
+  final Map<int, String> _paths = <int, String>{};
+
+  /// The connections Android's handler closed when it deleted their file.
+  final Set<int> _closedForDamage = <int>{};
   bool _dead = false;
   var _calls = 0;
   var _running = 0;
@@ -399,9 +511,28 @@ final class LabDatabase {
     }
   }
 
+  /// Android's handler closes the app's connection to the database at
+  /// [path] before it deletes the file: every statement fails until the app
+  /// opens a database again. The real connection stays as it is, on the file
+  /// without a name.
+  void _closeForDamage(String path) {
+    _closedForDamage.addAll(<int>[
+      for (final id in _open)
+        if (_paths[id] == path) id,
+    ]);
+    _inTransaction = false;
+  }
+
   Future<Object?> _step(String method, Object? arguments) async {
     final values = arguments is Map ? arguments : const <Object?, Object?>{};
     final sql = values['sql'] as String? ?? '';
+    if (_closedForDamage.contains(values['id']) && method != 'closeDatabase') {
+      // As sqflite passes on what Android says, with the file's place in it.
+      throw SqfliteDatabaseException(
+        '$privateErrorText attempt to re-open an already-closed object',
+        null,
+      );
+    }
     if (sql.startsWith('BEGIN')) {
       _inTransaction = true;
       _transactionWrites = false;
@@ -444,9 +575,13 @@ final class LabDatabase {
     }
     final answer = await _real(method, arguments);
     if (method == 'openDatabase') {
-      _open.add(answer is Map ? answer['id'] as int : answer! as int);
+      final id = answer is Map ? answer['id'] as int : answer! as int;
+      _open.add(id);
+      _paths[id] = values['path'] as String? ?? '';
     } else if (method == 'closeDatabase') {
       _open.remove(values['id']);
+      _paths.remove(values['id']);
+      _closedForDamage.remove(values['id']);
     }
     return answer;
   }
@@ -511,8 +646,14 @@ final class LabUploader implements TrackUploader {
 
   /// The server never answers.
   var hangs = false;
+
+  /// The host's code throws, with a text that must not be kept.
+  var fails = false;
   final List<TrackUploadBatch> batches = <TrackUploadBatch>[];
   final List<String> completed = <String>[];
+
+  /// Every point the server took, as route and sequence.
+  final Set<(Object?, Object?)> taken = <(Object?, Object?)>{};
 
   @override
   Future<TrackUploadAcknowledgement> uploadPoints(
@@ -520,14 +661,25 @@ final class LabUploader implements TrackUploader {
   ) async {
     onUpload?.call();
     batches.add(batch);
-    if (hangs) await Completer<void>().future;
+    await _answer();
+    taken.addAll(<(Object?, Object?)>[
+      for (final point in batch.points) (batch.trackId, point.sequence),
+    ]);
     return TrackUploadAcknowledgement(
       acceptedThroughSequence: batch.lastSequence,
     );
   }
 
   @override
-  Future<void> completeTrack(Track track) async => completed.add(track.id);
+  Future<void> completeTrack(Track track) async {
+    await _answer();
+    completed.add(track.id);
+  }
+
+  Future<void> _answer() async {
+    if (hangs) await Completer<void>().future;
+    if (fails) throw StateError(privateErrorText);
+  }
 }
 
 final class _MemoryWriter implements ExportFileWriter {

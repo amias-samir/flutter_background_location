@@ -63,8 +63,10 @@ internal enum class ProcessorWork(
  * Not every phone wakes in time, so nothing is taken for granted:
  *
  * - After an update of the app the lock covers the recording as before for
- *   [PROOF_MS]. It is let go only if everything done meanwhile was covered by
- *   a piece of work ([needs]).
+ *   [PROOF_MS], at a stop that delivers hardly anything for three times as
+ *   long. It is let go only if everything done meanwhile was covered by a
+ *   piece of work ([needs]). Fixes, the check and the minute's upkeep say
+ *   that the time is over ([upkeep]): at a quiet stop only the last one runs.
  * - When fixes or alarms arrive late although nothing holds the lock, it
  *   covers the recording again, for this one and those of the next
  *   [RETURN_MS].
@@ -122,14 +124,19 @@ internal class CaptureProcessor(
      */
     @Synchronized
     fun beginCapture(because: String?, appVersion: Long) {
+        // New settings for a capture that goes on leave its proof as it is.
+        val proofGoesOn = capturing && coversRecording == BECAUSE_PROVING &&
+            this.appVersion == appVersion
         capturing = true
         this.appVersion = appVersion
         arrivals.clear()
         lateAlarms = 0
         wokenAnswers = 0
         silence = null
-        provingSinceMs = clock()
-        provingDeliveries = 0
+        if (!proofGoesOn) {
+            provingSinceMs = clock()
+            provingDeliveries = 0
+        }
         coversRecording = because ?: when (preferences.getLong(KEY_VERSION, Long.MIN_VALUE)) {
             appVersion -> returnedBecause()
             else -> BECAUSE_PROVING
@@ -230,6 +237,16 @@ internal class CaptureProcessor(
         if (coversRecording != null || lateMs <= CaptureMeter.LATE_ALARM_MS) return
         lateAlarms += 1
         if (lateAlarms >= LATE_ALARMS_ALLOWED) coverAgain(BECAUSE_LATE_ALARMS)
+    }
+
+    /**
+     * The minute's upkeep ran. At a quiet stop nothing else says that time
+     * passed: no fix arrives, and the check is put off for as long as the
+     * lock keeps the phone awake.
+     */
+    @Synchronized
+    fun upkeep() {
+        if (capturing && coversRecording == BECAUSE_PROVING) prove(clock())
     }
 
     /**

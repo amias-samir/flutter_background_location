@@ -33,7 +33,10 @@ final class RouteReview {
   /// errors that agree no longer split a stop, routes recorded without the
   /// activity permission keep slow walks and find their stops, and a stop
   /// ends with the first fix that can't be at its place.
-  static const int version = 3;
+  ///
+  /// Version 4: a fix too coarse to tell places apart, as one from cell
+  /// towers, no longer keeps a stop once the readings stopped saying still.
+  static const int version = 4;
 
   /// Derived-geometry algorithm of a review's run.
   static const algorithm = DerivedGeometryAlgorithm.routeQualityReview;

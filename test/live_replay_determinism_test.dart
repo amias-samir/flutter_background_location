@@ -3,6 +3,7 @@ import 'package:flutter_background_location_tracker/flutter_background_location_
 import 'package:flutter_test/flutter_test.dart';
 
 import 'stop_replay_support.dart';
+import 'test_support.dart';
 
 /// D39/D53: quality policy 5 decides only from the evidence stored with each
 /// fix, so a route received live and the same route drained from the native
@@ -166,6 +167,13 @@ void main() {
         1e-6,
       ),
     );
+    for (final run in <StopReplay>[live, drained]) {
+      expect(
+        await totalsThatDiffer(run.harness.repository, <String>[run.trackId]),
+        isEmpty,
+        reason: 'the totals each write kept are those of a recalculation',
+      );
+    }
   });
 
   test('a reading is as old as it was at the fix, however late both came',

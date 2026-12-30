@@ -56,6 +56,59 @@ final class RecordingNotifierTests: XCTestCase {
     XCTAssertEqual(client.deliveredRemovals, removals + 1)
   }
 
+  func testARenewalThatCameLateIsCounted() {
+    var seen: [RecordingNotifier.Lateness] = []
+    notifier.onLate = { seen.append($0) }
+    notifier.recordingRuns(atStop: false)
+    // On time, give or take what a timer is late by.
+    pass(minutes: 5.5)
+    notifier.recordingRuns(atStop: false)
+    XCTAssertEqual(seen, [])
+
+    // The app did not run for nine minutes. The notice was not due yet.
+    pass(minutes: 9)
+    notifier.recordingRuns(atStop: false)
+    XCTAssertEqual(seen, [.renewalLate])
+
+    // Nor for twenty: the notice appeared, and going on erases it.
+    pass(minutes: 20)
+    notifier.recordingRuns(atStop: false)
+    XCTAssertEqual(seen, [.renewalLate, .noticeDue])
+  }
+
+  func testAtAStopTheNoticeIsDueLaterAlsoWhenTheStopEnds() {
+    var seen: [RecordingNotifier.Lateness] = []
+    notifier.onLate = { seen.append($0) }
+    notifier.recordingRuns(atStop: true)
+    // Leaving after 40 minutes asleep: the notice had the stop's hour.
+    pass(minutes: 40)
+    notifier.recordingRuns(atStop: false)
+    XCTAssertEqual(seen, [.renewalLate])
+
+    notifier.recordingRuns(atStop: true)
+    pass(minutes: 61)
+    notifier.recordingRuns(atStop: false)
+    XCTAssertEqual(seen, [.renewalLate, .noticeDue])
+  }
+
+  func testANoticeShownOnPurposeOrAClockSetBackCountsAsNeither() {
+    var seen: [RecordingNotifier.Lateness] = []
+    notifier.onLate = { seen.append($0) }
+    notifier.recordingRuns(atStop: false)
+    notifier.show(.waiting(CaptureBlocker.locationServicesDisabled))
+    pass(minutes: 30)
+    notifier.recordingRuns(atStop: false)
+
+    pass(minutes: -120)
+    notifier.recordingRuns(atStop: false)
+
+    pass(minutes: 30)
+    notifier.clear()
+    pass(minutes: 30)
+    notifier.recordingRuns(atStop: false)
+    XCTAssertEqual(seen, [])
+  }
+
   func testPauseAndStopTakeTheNoticeBack() {
     notifier.recordingRuns(atStop: false)
     notifier.clear()

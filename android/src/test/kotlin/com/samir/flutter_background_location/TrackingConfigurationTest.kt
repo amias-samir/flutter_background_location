@@ -1,6 +1,9 @@
 package com.samir.flutter_background_location
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TrackingConfigurationTest {
@@ -48,7 +51,23 @@ class TrackingConfigurationTest {
         val restored = TrackingConfiguration.fromJson(configuration.toJson())
         assertEquals("End day", restored.notificationStopLabel)
         assertEquals("Pause", restored.notificationPauseLabel)
-        assertEquals("Stop", TrackingConfiguration.fromMap(null).notificationStopLabel)
+        // Without a label the button is named by what it does.
+        assertNull(TrackingConfiguration.fromMap(null).notificationStopLabel)
+        assertNull(
+            TrackingConfiguration.fromJson(TrackingConfiguration().toJson()).notificationStopLabel,
+        )
+    }
+
+    @Test
+    fun `what Stop in the notification does is parsed and persisted`() {
+        assertFalse(TrackingConfiguration.fromMap(null).notificationStopEndsDay)
+        val day = TrackingConfiguration.fromMap(mapOf("notificationStopEndsDay" to true))
+        assertTrue(day.notificationStopEndsDay)
+        assertTrue(TrackingConfiguration.fromJson(day.toJson()).notificationStopEndsDay)
+        assertFalse(
+            TrackingConfiguration.fromMap(mapOf("notificationStopEndsDay" to "yes"))
+                .notificationStopEndsDay,
+        )
     }
 
     @Test

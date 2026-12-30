@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
 
+import 'messages.dart';
 import 'recording_line.dart';
 import 'route_totals.dart';
 import 'tracking_controls.dart';
@@ -266,6 +267,71 @@ class BetweenDaysCard extends StatelessWidget {
       child: const Text('Start a new Trip instead'),
     ),
   );
+}
+
+/// What the user should hear about although nothing on this page asks for
+/// it: a phone that is full, routes that were lost, a setting that may end a
+/// recording. [notice] comes from [healthNotice].
+class HealthNoticeCard extends StatelessWidget {
+  const HealthNoticeCard({
+    super.key,
+    required this.notice,
+    this.onOpenSettings,
+  });
+
+  final HealthNotice notice;
+
+  /// Opens the app's settings; null while a command runs.
+  final VoidCallback? onOpenSettings;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final urgent = notice.urgent;
+    return Card(
+      margin: EdgeInsets.zero,
+      color: urgent ? colors.errorContainer : null,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(16, 12, 16, notice.opensSettings ? 4 : 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Icon(
+                  urgent
+                      ? Icons.warning_amber_rounded
+                      : Icons.info_outline_rounded,
+                  color: urgent ? colors.onErrorContainer : colors.primary,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    notice.text,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: urgent
+                          ? colors.onErrorContainer
+                          : colors.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            if (notice.opensSettings)
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: onOpenSettings,
+                  child: const Text('Open settings'),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _NoticeCard extends StatelessWidget {

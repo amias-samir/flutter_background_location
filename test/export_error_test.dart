@@ -41,6 +41,45 @@ void main() {
     );
   });
 
+  test('a file that Android could not delete does not count as deleted',
+      () async {
+    final asked = <Object?>[];
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var stillThere = true;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      asked.add(<Object?>[call.method, call.arguments]);
+      return !stillThere;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    Future<void> delete() => deleteDownloadExport(
+          channel,
+          directoryName: 'routes',
+          fileName: 'walk (1).gpx',
+        );
+
+    // One from before the app was installed anew is no longer the app's.
+    await expectLater(
+      delete(),
+      throwsA(
+        isA<TrackingExportException>()
+            .having((error) => error.code, 'code', 'delete_export_failed')
+            .having(
+              (error) => error.recoveryAction,
+              'recovery',
+              TrackingRecoveryActions.retry,
+            ),
+      ),
+    );
+    stillThere = false;
+    await delete();
+    expect(asked, hasLength(2));
+    expect(asked.first, <Object?>[
+      'deleteDownloadExport',
+      <String, Object?>{'directoryName': 'routes', 'fileName': 'walk (1).gpx'},
+    ]);
+  });
+
   test('a missing permission is caught like every other error', () {
     const state = TrackingPermissionState(
       location: LocationPermissionLevel.whileInUse,

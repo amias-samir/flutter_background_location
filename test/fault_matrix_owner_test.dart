@@ -25,6 +25,7 @@ void main() {
   runFaultMatrix(
     FaultScenario(
       'Switch accounts while recording',
+      reaches: const <String>{'pause'},
       before: _record,
       command: (lab, arm) {
         arm(lab.app);
@@ -37,6 +38,7 @@ void main() {
   runFaultMatrix(
     FaultScenario(
       'Start while another account has a paused route',
+      reaches: const <String>{'stop', 'start'},
       before: (lab) async {
         await _record(lab);
         await _switchOwner(lab);
@@ -54,6 +56,7 @@ void main() {
   runFaultMatrix(
     FaultScenario(
       'Abort',
+      reaches: const <String>{'stop', 'clear'},
       before: _record,
       command: (lab, arm) {
         arm(lab.app);

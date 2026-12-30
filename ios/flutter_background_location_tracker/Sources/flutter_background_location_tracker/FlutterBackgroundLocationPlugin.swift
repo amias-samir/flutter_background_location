@@ -317,6 +317,9 @@ public final class FlutterBackgroundLocationPlugin: NSObject, FlutterPlugin {
         openAppSettings(result: result)
       case "getDeviceReport":
         result(DeviceReport.map())
+      case "clearRecordingDays":
+        service.forgetRecordingDays()
+        result(nil)
       default:
         result(FlutterMethodNotImplemented)
       }
@@ -533,6 +536,8 @@ public final class FlutterBackgroundLocationPlugin: NSObject, FlutterPlugin {
         "notification_permission_request",
         "location_settings",
         "device_report",
+        // `clearRecordingDays`: the support report's days go with a person.
+        "recording_days_clear",
         // `prepareExportFolder`.
         "export_folder",
       ] + (StepCounter.isAvailable ? ["step_count", "step_count_coverage"] : []),

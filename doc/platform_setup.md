@@ -102,7 +102,7 @@ after the app leaves the screen.
 
 | What happens | What the package does |
 |---|---|
-| Location is switched off, precise location is turned off, or the permission is withdrawn | The route stays active and waits. The notification says why and opens the right settings. Recording goes on by itself |
+| Location is switched off, precise location is turned off, or the permission is withdrawn | The route stays active and waits. The notification says why, with a crossed-out pin, and opens the right settings. When it happens while the app is not on screen, a second notification with a sound says the same, and goes away when recording goes on. Recording goes on by itself |
 | Battery Saver stops the location while the screen is off (Android 9 to 11) | The notification names Battery Saver. The route records while the screen is on |
 | Android ends the app for memory, or the app crashes | The service starts again by itself. A check after 15 minutes catches the cases where Android did not start it |
 | The app is updated while a route records | The route goes on by itself within seconds, in a new segment |
@@ -126,6 +126,10 @@ their texts, declare strings with the same names in your app:
 <string name="flutter_background_location_stopped_text">Recording stopped at %1$s. Tap to continue.</string>
 <string name="flutter_background_location_unsaved_title">Open the app to save your route</string>
 <string name="flutter_background_location_unsaved_text">Many points of your route are not saved yet. Recording stops when there is no room for more. Tap to save them.</string>
+<string name="flutter_background_location_paused_title">Recording paused</string>
+<string name="flutter_background_location_paused_text">Open the app to resume.</string>
+<string name="flutter_background_location_end_day">End day</string>
+<string name="flutter_background_location_finish">Finish</string>
 <string name="flutter_background_location_waiting_title">Not recording</string>
 <string name="flutter_background_location_waiting_location_off">Location is off. Tap to turn it on. Recording then continues by itself.</string>
 <string name="flutter_background_location_waiting_permission">The app may not use your location. Tap to allow it. Recording then continues by itself.</string>
@@ -168,16 +172,18 @@ batch of fixes, and lets the phone sleep in between.
 
 Some phones wake up too late for that. The package finds out by itself:
 
-- For the first ten minutes after each update of your app it keeps the
-  processor awake as older versions did, and checks that nothing it does would
-  have been put off.
+- For the first ten minutes of recording after each update of your app (thirty
+  at a stop, where hardly a fix arrives) it keeps the processor awake as older
+  versions did, and checks that nothing it does would have been put off.
 - When fixes or its own checks arrive late, it keeps the processor awake again
   for that recording and those of the next seven days.
 
 The support report shows how long the processor was kept awake
-(`processorHeldMs` in `recordingDays`), how long the phone slept (`asleepMs`)
-and, in `device`, why it may not sleep (`processorHeldBecause`). Routes with
-sensor fusion, and those started before version 2, keep the lock throughout.
+(`processorHeldMs` in `recordingDays`), how long the phone slept (`asleepMs`,
+and `asleepAtStopMs` for the stops alone), how many activity readings woke it
+(`readings`) and, in `device`, why it may not sleep (`processorHeldBecause`).
+Routes with sensor fusion, and those started before version 2, keep the lock
+throughout.
 Check **Android vitals → Excessive partial wake locks** in Play Console after
 the release; [Store release](store_release.md#wake-locks) has the numbers.
 

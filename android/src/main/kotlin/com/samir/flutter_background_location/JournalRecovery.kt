@@ -9,7 +9,8 @@ import java.io.File
  * ([PendingLocationStore.salvageFrom]), and recording continues.
  *
  * One damaged copy is kept, beside the journal, until a route's native data is
- * deleted or [KEEP_MS] has passed.
+ * deleted or [KEEP_MS] has passed. A copy of the route database is kept until
+ * Dart has read it to the end ([unreadMark]), and for [KEEP_MS] after that.
  */
 internal object JournalRecovery {
     // [RouteDatabaseLocation] sets a damaged route database aside the same way.
@@ -24,12 +25,23 @@ internal object JournalRecovery {
     fun olderFile(database: File): File = File("${database.absolutePath}.damaged-older")
 
     /**
-     * Moves [database] and its log aside, as the damaged copy of
-     * [replacement]; true when the path is free again.
+     * Lies beside a copy of the route database from the moment it is set aside
+     * until Dart has read every route out of it, and Dart deletes it then.
+     * While it is there the copy does not get older: its routes are nowhere
+     * else.
      */
-    fun setAside(database: File, replacement: File = database): Boolean {
+    fun unreadMark(copy: File): File = File("${copy.absolutePath}.unread")
+
+    /**
+     * Moves [database] and its log aside, as the damaged copy of
+     * [replacement]; true when the path is free again. [unread] is for a
+     * database somebody still has to read.
+     */
+    fun setAside(database: File, replacement: File = database, unread: Boolean = false): Boolean {
         val damaged = damagedFile(replacement)
         deleteDamaged(replacement)
+        // Before the copy: it is never there without its mark.
+        if (unread && database.exists()) runCatching { unreadMark(damaged).createNewFile() }
         // Shared memory only indexes the log and is rebuilt from it.
         File("${database.absolutePath}-shm").delete()
         for (suffix in sidecars) {
@@ -39,7 +51,10 @@ internal object JournalRecovery {
             }
         }
         if (!database.exists()) return true
-        if (!database.renameTo(damaged)) return false
+        if (!database.renameTo(damaged)) {
+            unreadMark(damaged).delete()
+            return false
+        }
         // The copy's age counts from now, not from the last write to it.
         damaged.setLastModified(System.currentTimeMillis())
         return true
@@ -56,20 +71,31 @@ internal object JournalRecovery {
     fun moveCopy(copy: File, place: File) {
         if (!copy.exists()) return
         deleteCopy(place)
+        // The mark first, the copy last: wherever this ends, a copy nobody
+        // has read has its mark.
+        if (unreadMark(copy).exists()) runCatching { unreadMark(place).createNewFile() }
         for (suffix in sidecars + "") {
             File("${copy.absolutePath}$suffix").renameTo(File("${place.absolutePath}$suffix"))
         }
+        if (!copy.exists()) unreadMark(copy).delete()
     }
 
     fun deleteDamaged(database: File) = deleteCopy(damagedFile(database))
 
     private fun deleteCopy(copy: File) {
         for (suffix in listOf("", "-shm") + sidecars) File("${copy.absolutePath}$suffix").delete()
+        unreadMark(copy).delete()
     }
 
     fun deleteExpired(database: File, nowMs: Long) {
         for (copy in listOf(damagedFile(database), olderFile(database))) {
-            if (copy.exists() && nowMs - copy.lastModified() > KEEP_MS) deleteCopy(copy)
+            if (!copy.exists()) continue
+            if (unreadMark(copy).exists()) {
+                // Its time begins when it has been read.
+                copy.setLastModified(nowMs)
+            } else if (nowMs - copy.lastModified() > KEEP_MS) {
+                deleteCopy(copy)
+            }
         }
     }
 }

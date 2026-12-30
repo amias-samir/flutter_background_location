@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker_testing.dart';
@@ -17,6 +18,18 @@ import 'test_support.dart';
 
 final _t0 = DateTime.utc(2026, 11, 18, 6);
 
+// Measured on 2026-12-28. Like the ceilings per fix, these only go down.
+//
+// Every opening checks table by table and column by column that the database
+// has what this version needs; one stored mark for all of it would do.
+const _openingStatements = 149;
+const _openingRoundTrips = 149;
+const _historyPageStatements = 1;
+const _historyCardStatements = 4.0;
+const _waitingRoundTrips = 29;
+// Two for every fix, although nothing can be drawn in between.
+const _waitingSnapshots = 206;
+
 final class _Pipeline {
   _Pipeline(this.log, this.harness, this.adapter, this.client, this.trackId);
 
@@ -27,6 +40,28 @@ final class _Pipeline {
   final String trackId;
 
   static Future<_Pipeline> open(RouteRecordingDetail detail) async {
+    final (log, harness, adapter, client) = await _client(detail);
+    final started = await client.startTrip(
+      const TripStartRequest(
+        requestedTripId: 'budget',
+        routeId: 'budget',
+        config: TrackingConfig(),
+      ),
+    );
+    addTearDown(
+      () => client.completeTrip(started.trip.id, reason: 'budget_cleanup'),
+    );
+    return _Pipeline(log, harness, adapter, client, started.leg.trackId);
+  }
+
+  /// A client whose statements are counted, without a route.
+  static Future<
+      (
+        StatementLog,
+        RepositoryHarness,
+        FakeTrackerAdapter,
+        TrackingTripController
+      )> _client(RouteRecordingDetail detail) async {
     final log = StatementLog();
     final harness = RepositoryHarness(databaseFactory: log.factory())
       ..now = _t0;
@@ -40,19 +75,35 @@ final class _Pipeline {
       configuration: TrackingConfiguration(recordingDetail: detail),
       clock: () => _t0.add(const Duration(hours: 6)),
     );
-    final started = await client.startTrip(
-      const TripStartRequest(
-        requestedTripId: 'budget',
-        routeId: 'budget',
-        config: TrackingConfig(),
-      ),
-    );
     addTearDown(() async {
-      await client.completeTrip(started.trip.id, reason: 'budget_cleanup');
       await client.dispose();
       await harness.repository.close();
     });
-    return _Pipeline(log, harness, adapter, client, started.leg.trackId);
+    return (log, harness, adapter, client);
+  }
+
+  /// A client with [routes] short routes that have ended.
+  static Future<_Pipeline> withHistory(int routes) async {
+    final (log, harness, adapter, client) =
+        await _client(RouteRecordingDetail.clean);
+    final pipeline = _Pipeline(log, harness, adapter, client, '');
+    for (var route = 0; route < routes; route += 1) {
+      final started = await client.startNewTrack(
+        const TrackStartRequest(owner: syntheticOwner),
+      );
+      await pipeline.run(
+        syntheticWalk(
+          trackId: started.track.id,
+          from: 0,
+          to: 60,
+          startedAt: _t0.add(Duration(minutes: route * 10)),
+          eventPrefix: 'route-$route',
+        ),
+      );
+      await client.completeCurrentTrack();
+    }
+    await pipeline._settle();
+    return pipeline;
   }
 
   /// Emits [route] and waits, without touching the database, until the
@@ -163,6 +214,110 @@ SyntheticTrackingRoute _withSteps(SyntheticTrackingRoute route, int first) =>
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   tearDown(() => pointBatchLimit = null);
+
+  // What the route database runs at every start of the app before a route
+  // can be shown, however many it holds. The client's own questions to the
+  // phone and to the database come on top and have no ceiling here. On a
+  // phone each round trip is a platform channel call.
+  test('opening a database that is up to date stays within its budget',
+      () async {
+    final folder = await Directory.systemTemp.createTemp('fbl-budget-');
+    addTearDown(() => folder.delete(recursive: true));
+    Future<StatementLog> opening(String name, int routes) async {
+      final path = '${folder.path}/$name.sqlite';
+      final first = RepositoryHarness(path: path)..now = _t0;
+      await first.initialize();
+      for (var route = 1; route < routes; route += 1) {
+        final finished = await first.createActiveTrack(trackId: 'route-$route');
+        await first.repository.completeTrack(finished, reason: 'done');
+      }
+      await first.createActiveTrack();
+      await first.repository.close();
+
+      final log = StatementLog();
+      final again =
+          RepositoryHarness(path: path, databaseFactory: log.factory())
+            ..now = _t0;
+      await again.initialize();
+      addTearDown(() => again.repository.close());
+      return log;
+    }
+
+    final log = await opening('one', 1);
+    // ignore: avoid_print
+    print('FLT-15 opening: ${log.totalStatements} statements, '
+        '${log.roundTrips} round trips');
+    expect(log.totalStatements, lessThanOrEqualTo(_openingStatements));
+    expect(log.roundTrips, lessThanOrEqualTo(_openingRoundTrips));
+
+    // No statement per route.
+    final many = await opening('many', 30);
+    expect(many.totalStatements, log.totalStatements);
+    expect(many.roundTrips, log.roundTrips);
+  });
+
+  // A page costs the same however many routes it shows; a card of it reads
+  // what is stored.
+  test('a page of the history stays within its budget', () async {
+    final pipeline = await _Pipeline.withHistory(12);
+    final client = pipeline.client as TrackingController;
+    Future<(int, double)> cost(int routes) async {
+      pipeline.log.clear();
+      final page = await client.listTrackPage(TrackQuery(limit: routes));
+      expect(page.items, hasLength(routes));
+      final forPage = pipeline.log.totalStatements;
+      pipeline.log.clear();
+      for (final track in page.items) {
+        await client.summaries.routeSummary(track.id);
+      }
+      return (forPage, pipeline.log.totalStatements / routes);
+    }
+
+    final (few, _) = await cost(5);
+    final (page, perCard) = await cost(10);
+    // ignore: avoid_print
+    print('FLT-15 history: $page statements for a page, '
+        '${perCard.toStringAsFixed(1)} for each card');
+    expect(page, few);
+    expect(page, lessThanOrEqualTo(_historyPageStatements));
+    expect(perCard, lessThanOrEqualTo(_historyCardStatements));
+    expect(pipeline.log.writes, isEmpty);
+  });
+
+  // On a phone every round trip is a turn of the event loop, and every
+  // snapshot of the session is work for the screen.
+  test('100 waiting fixes stay within their budget of turns', () async {
+    final pipeline = await _Pipeline.open(RouteRecordingDetail.clean);
+    await pipeline.run(
+      syntheticWalk(
+        trackId: pipeline.trackId,
+        from: 0,
+        to: 60,
+        startedAt: _t0,
+        eventPrefix: 'warm',
+      ),
+    );
+    var snapshots = 0;
+    final shown = (pipeline.client as TrackingController)
+        .sessionStream
+        .listen((_) => snapshots += 1);
+    addTearDown(shown.cancel);
+    pipeline.log.clear();
+    final waiting = syntheticWalk(
+      trackId: pipeline.trackId,
+      from: 66,
+      to: 660,
+      startedAt: _t0.add(const Duration(seconds: 55)),
+      eventPrefix: 'waiting',
+    );
+    expect(waiting.locations, hasLength(100));
+    await pipeline.run(waiting);
+    // ignore: avoid_print
+    print('FLT-15 100 waiting fixes: ${pipeline.log.roundTrips} round trips, '
+        '$snapshots snapshots of the session');
+    expect(pipeline.log.roundTrips, lessThanOrEqualTo(_waitingRoundTrips));
+    expect(snapshots, lessThanOrEqualTo(_waitingSnapshots));
+  });
 
   // The most statements and round trips per fix, and the same with a step
   // count on every fix.

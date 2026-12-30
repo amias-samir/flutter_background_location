@@ -5,6 +5,7 @@ import 'fault_matrix.dart';
 import 'phone_lab.dart';
 
 Future<void> _record(PhoneLab lab) async {
+  lab.packageKeepsDatabase = true;
   await lab.open();
   await lab.tracking.startNewTrack(
     const TrackStartRequest(owner: PhoneLab.firstOwner, routeId: 'one'),
@@ -23,7 +24,10 @@ void main() {
     FaultScenario(
       'First opening',
       newInstall: true,
-      before: (lab) async {},
+      // The package keeps the database, as for nearly every host: the phone
+      // says where it lies and checks it.
+      before: (lab) async => lab.packageKeepsDatabase = true,
+      reaches: const <String>{'prepareRouteDatabase', 'checkRouteDatabase'},
       command: _open,
     ),
   );
@@ -31,6 +35,11 @@ void main() {
   runFaultMatrix(
     FaultScenario(
       'Opening after a crash',
+      reaches: const <String>{
+        'initialize',
+        'pendingLocationPage',
+        'acknowledgeLocations'
+      },
       before: (lab) async {
         await _record(lab);
         lab.recordFix();

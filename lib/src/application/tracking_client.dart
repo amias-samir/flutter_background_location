@@ -548,6 +548,11 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
   /// Commands and Trip operations the user was told had failed, by ID, that
   /// the database could not forget yet. They never run later.
   final Set<String> _failedCommands = <String>{};
+
+  /// Commands, by ID, for which this app has waited once for the phone to
+  /// stop. An app that was started again while the phone still stopped has
+  /// not, whatever the one before it did.
+  final Set<String> _waitedForStop = <String>{};
   Timer? _retryTimer;
   Duration _retryDelay = _firstRetryDelay;
   bool _recoveryQueued = false;
@@ -707,6 +712,9 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     try {
       await _initialize();
       _opened = true;
+    } on DatabaseException catch (error, stack) {
+      _initializing = null;
+      Error.throwWithStackTrace(_storageError(error), stack);
     } on Object {
       // The next call tries again.
       _initializing = null;
@@ -719,7 +727,9 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     WidgetsFlutterBinding.ensureInitialized();
     if (_repository == null) {
       _ownsRepository = true;
-      _repository = SqliteTrackRepository(path: await _routeDatabasePath());
+      final path = await _routeDatabasePath();
+      _repository =
+          ownRouteRepository?.call(path) ?? SqliteTrackRepository(path: path);
     }
     final store = _store;
     if (store is RecordingDetailRepository) {
@@ -734,6 +744,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
       };
     }
     await _store.initialize();
+    await _noteRoutesLost();
     await _applyRouteBackup(store);
     _currentTrackSubscription ??= _store.currentTrackStream.listen((track) {
       unawaited(_publishSessionSnapshot(knownTrack: (track,)));
@@ -854,10 +865,10 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
   /// Longest check of a large route database. Nothing waits for it.
   static const _databaseCheckLimit = Duration(minutes: 5);
 
-  /// Looks for damage in a route database too large to be checked before it
-  /// opens. On Android the first read of a damaged page would delete the
-  /// whole file, so what is readable moves to a new one right away; fixes
-  /// wait in the phone's journal meanwhile.
+  /// Looks for damage in a route database whose check before opening took
+  /// longer than the app waits. On Android the first read of a damaged page
+  /// would delete the whole file, so what is readable moves to a new one
+  /// right away; fixes wait in the phone's journal meanwhile.
   Future<void> _replaceDamagedDatabase() async {
     final tracker = _tracker as Object;
     final store = _store;
@@ -869,21 +880,109 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
             .timeout(_databaseCheckLimit)) {
       return;
     }
-    await _serialize(() async {
-      final replaced = _pointTail.then((_) async {
-        _decisionEngine = null;
-        _policyEpoch = null;
-        await store.replaceDamagedDatabase(
-          () => tellPhone(() => tracker.setAsideRouteDatabase(store.path)),
-        );
+    // What the database itself said: only that tells a full phone.
+    Object? cause;
+    try {
+      await _serialize(() async {
+        try {
+          await _openAgain(
+            store,
+            () => tellPhone(() => tracker.setAsideRouteDatabase(store.path)),
+          );
+        } on Object catch (error) {
+          cause = error;
+          rethrow;
+        }
       });
-      _pointTail = replaced.catchError((Object _) {});
-      await replaced;
-    });
+    } on Object catch (error) {
+      // The phone was full, or did not move the file. Without a database
+      // nothing is stored; recovery opens it again.
+      if (!store.isOpen) _reportStorageFailure(cause ?? error);
+      rethrow;
+    }
     await _applyRouteBackup(store);
     _followPhoneSoon();
     await _publishSessionSnapshot();
     await _announceRestored();
+  }
+
+  /// Closes the route database once no fix is being stored, lets
+  /// [inBetween] move its file away and opens it again, which reads what a
+  /// damaged file still holds.
+  Future<void> _openAgain(
+    SqliteTrackRepository store,
+    Future<void> Function() inBetween,
+  ) async {
+    final opened = _pointTail.then((_) async {
+      _decisionEngine = null;
+      _policyEpoch = null;
+      await store.replaceDamagedDatabase(inBetween);
+    });
+    _pointTail = opened.catchError((Object _) {});
+    await opened;
+  }
+
+  /// Repairs what a damaged route database left undone while the app runs:
+  /// an opening that failed, as when the phone was full, and a damaged file
+  /// that could not be read when the phone records a route nobody knows. That
+  /// route is most likely in the file, and without it the recording would be
+  /// ended as nobody's.
+  Future<void> _reopenStorage() async {
+    final store = _store;
+    if (!_ownsRepository || store is! SqliteTrackRepository) return;
+    var deleted = false;
+    if (store.isOpen) {
+      deleted = await _databaseFileIsGone(store);
+      if (!deleted) {
+        if (!store.routesWaitForOpening) return;
+        final recorded = (await askPhone(_tracker.runtimeState)).trackId;
+        if (recorded == null || await store.getTrack(recorded) != null) return;
+      }
+    }
+    if (deleted) {
+      await _replaceDeletedDatabase(store);
+    } else {
+      await _openAgain(store, () async {});
+    }
+    await _applyRouteBackup(store);
+    await _publishSessionSnapshot();
+    unawaited(_quietly(_announceRestored));
+  }
+
+  /// Whether the file of the open route database has no name any more.
+  /// Android deletes a database at the first damaged page a read comes
+  /// across; every statement fails from then on.
+  static Future<bool> _databaseFileIsGone(SqliteTrackRepository store) async =>
+      path_util.isAbsolute(store.path) && !await File(store.path).exists();
+
+  /// Goes on in a new database after Android deleted the open one. The phone
+  /// kept that file open and writes it out as the damaged copy, from which
+  /// the routes are read back; when it could not, the routes are lost and the
+  /// health report says so.
+  Future<void> _replaceDeletedDatabase(SqliteTrackRepository store) async {
+    final tracker = _tracker as Object;
+    await _openAgain(store, () async {
+      if (tracker is RouteDatabaseCheckAdapter) {
+        await tellPhone(() => tracker.setAsideRouteDatabase(store.path));
+      }
+    });
+    if (tracker is RouteDatabaseStatusAdapter) {
+      final usual =
+          path_util.join(await getDatabasesPath(), configuration.databaseName);
+      // The database is open, so nothing moves; only the answer matters.
+      final placed = await askPhone(
+        () => tracker.placeRouteDatabase(
+          path: usual,
+          includeInBackup: configuration.includeRoutesInBackup,
+        ),
+      );
+      if (placed.routesLost) {
+        _routesLost = true;
+        _routesLostNoted = false;
+        await _noteRoutesLost();
+      }
+    }
+    await _observeHealth();
   }
 
   /// Hears that routes came back from a damaged database.
@@ -980,6 +1079,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
       }
     }
 
+    await step('route_storage', _reopenStorage);
     await step('notification_action', _applyPendingNativeUserAction);
     await step('lifecycle_command', _recoverPendingLifecycleCommand);
     await step('configuration', _recoverPendingConfigurationUpdates);
@@ -1034,6 +1134,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
         );
         _backupChoiceFailure =
             placed.backupProtected ? null : placed.reason ?? 'unknown';
+        _routesLost = placed.routesLost;
         return placed.path;
       }
       if (tracker is RouteBackupAdapter) {
@@ -1057,6 +1158,19 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
   /// Why the route database is not where the host's backup choice wants it;
   /// null when it is.
   String? _backupChoiceFailure;
+
+  /// Whether the phone says that the route database was deleted and nothing
+  /// of it could be kept.
+  bool _routesLost = false;
+
+  /// Writes down, once per loss, that the routes recorded before are gone.
+  Future<void> _noteRoutesLost() async {
+    if (!_routesLost || _routesLostNoted) return;
+    _routesLostNoted = true;
+    await _safeHealthEvent(type: 'route_database_lost');
+  }
+
+  bool _routesLostNoted = false;
 
   /// Whether native code set a damaged route database aside in the last 30
   /// days; the copy lies beside the new one.
@@ -1196,6 +1310,16 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
         return _adoptRunningTrack(recorded, native);
       }
       if (nativeTrackId != null) {
+        if (recorded == null && _routesWaitForOpening) {
+          // Nobody knows the route, but a damaged database that could not
+          // be read may. The phone goes on recording until it was.
+          throw const TrackingStorageException(
+            code: 'route_storage_unavailable',
+            message: 'The route that is being recorded is in a damaged '
+                'database that could not be read yet. It is tried again; the '
+                'phone keeps every fix.',
+          );
+        }
         await _stopUnknownCapture(
           nativeTrackId,
           reason: active == null
@@ -1412,10 +1536,11 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     if (leased != null && leased != trackId) {
       await _releaseNativeCommandLease(leased);
     }
-    await _haltCapture(
+    final stopped = await _haltCapture(
       trackId,
       () => _tracker.stop(trackId: trackId, reason: reason),
     );
+    if (!stopped) throw _stillStopping();
     await _releaseNativeCommandLease(trackId);
     _journalBehind = true;
   }
@@ -1483,6 +1608,25 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     _cancelBatchUploads(trackId);
   }
 
+  /// Lets the phone name the Stop of its notification by what it does for
+  /// [trackId]: it ends a day of a Trip, or the route
+  /// ([_completeFromNotification]). The button does the same either way, so
+  /// a database that cannot say leaves the general name.
+  Future<void> _noteStopMeaning(String trackId) async {
+    final tracker = _tracker;
+    if (tracker is! StopMeaningAdapter) return;
+    final store = _store;
+    var endsDay = false;
+    if (store is TripDayRepository) {
+      try {
+        endsDay = await (store as TripDayRepository).tripOfDay(trackId) != null;
+      } on Object {
+        endsDay = false;
+      }
+    }
+    (tracker as StopMeaningAdapter).noteStopMeaning(trackId, endsDay: endsDay);
+  }
+
   /// Has the phone record [track], which is active already so that an
   /// immediate first fix can be stored.
   ///
@@ -1493,6 +1637,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     _followCapture(track, started: true);
     try {
       await _bindNativeCommandLease(track.id);
+      await _noteStopMeaning(track.id);
       await tellPhone(
         () => resume
             ? _tracker.resume(trackId: track.id, config: track.config)
@@ -1557,29 +1702,80 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
   }
 
   /// Has the phone stop recording [trackId] with [command], after its newest
-  /// steps were stored.
+  /// steps were stored. False when the phone accepted and still records once
+  /// the wait is over: it may be done a moment later.
+  ///
+  /// Android goes on recording for some seconds after it took a pause or
+  /// stop, while it fetches its last fixes and steps, also when its answer
+  /// then failed. So the phone is watched for that long before anything is
+  /// concluded, and a question that fails meanwhile is asked again.
   ///
   /// Throws only while the phone may still record the route: an error after
   /// it stopped changes nothing. When the phone falls silent, a command it
   /// had accepted counts as carried out, any other as refused.
-  Future<void> _haltCapture(
+  Future<bool> _haltCapture(
     String trackId,
     Future<void> Function() command,
   ) async {
-    var accepted = false;
+    var told = false;
+    (Object, StackTrace)? failure;
     try {
       await _bindNativeCommandLease(trackId);
       await _recordFinalSteps(trackId);
+      told = true;
       await tellPhone(command);
-      accepted = true;
-      await _waitUntilNativeStopped();
-    } on Object {
+    } on Object catch (error, stack) {
+      failure = (error, stack);
       await _dropNativeCommandLease(trackId);
-      if (await _phoneRecords(trackId) ?? !accepted) rethrow;
+    }
+    // A phone that gave no answer had its time already, and one whose
+    // command lease refused never began.
+    final records = told && !_refusedOutright(failure?.$1)
+        ? await _recordsAfterHalt(trackId)
+        : await _phoneRecords(trackId);
+    if (records ?? failure != null) {
+      if (failure != null) Error.throwWithStackTrace(failure.$1, failure.$2);
+      await _dropNativeCommandLease(trackId);
+      return false;
     }
     // Fixes it journaled last may not have been delivered.
     _journalBehind = true;
+    return true;
   }
+
+  static bool _isTimeout(Object? error) =>
+      error is TrackingNativeException && error.code == 'native_call_timeout';
+
+  /// Whether [error] says that the phone did nothing with a command, or had
+  /// all the time it needs.
+  static bool _refusedOutright(Object? error) =>
+      _isTimeout(error) ||
+      error is TrackingNativeException &&
+          error.code.startsWith('native_command_');
+
+  /// Whether the phone still records [trackId] once it had the time a pause
+  /// or stop takes; null when it does not say.
+  Future<bool?> _recordsAfterHalt(String trackId) async {
+    final watch = Stopwatch()..start();
+    for (var look = 0; looksAgainAtStop(look, watch.elapsed); look += 1) {
+      try {
+        if (!await askPhone(_tracker.isRunning)) return false;
+      } on Object catch (error) {
+        // A silent phone is not asked a hundred times.
+        if (_isTimeout(error)) return null;
+      }
+      await untilNextStopLook();
+    }
+    return _phoneRecords(trackId);
+  }
+
+  /// The phone accepted a pause or stop and has not carried it out in time.
+  static TrackingNativeException _stillStopping() =>
+      const TrackingNativeException(
+        code: 'native_call_timeout',
+        message: 'The phone took the command and still records. The route '
+            'is closed as soon as the phone has stopped.',
+      );
 
   /// Ends the recording of [track]: the phone stops with [halt], when it
   /// holds the route, then every fix and step it still has is stored, then
@@ -1588,8 +1784,12 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
   /// A phone that refuses goes on recording, and so does the app: [forget]
   /// drops the command, so it never runs later by itself. When the route
   /// cannot be closed after the phone stopped, the command stays pending and
-  /// [_recover] finishes it. While [recovering] the caller is [_recover]
-  /// itself, and a phone that does not answer is asked again later.
+  /// [_recover] finishes it. So it does when the phone accepted and takes
+  /// longer than the app waits (`native_call_timeout`): the route is closed
+  /// as the user asked once the phone has stopped, never as one that broke
+  /// off. While [recovering] the caller is [_recover] itself, a phone that
+  /// does not answer is asked again later, and one that still records after
+  /// this app's second wait keeps recording.
   Future<void> _closeCapture(
     Track track, {
     required Future<void> Function() store,
@@ -1601,8 +1801,9 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     try {
       await _holdingLiveFixes(() async {
         if (halt != null) {
+          final bool stopped;
           try {
-            await _haltCapture(track.id, halt);
+            stopped = await _haltCapture(track.id, halt);
           } on Object {
             if (forget != null &&
                 (!recovering || (await _phoneRecords(track.id) ?? false))) {
@@ -1611,6 +1812,30 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
             _closingTrackId = null;
             if (!recovering) await _showUnclosed(track);
             rethrow;
+          }
+          if (!stopped) {
+            _closingTrackId = null;
+            final waitedBefore =
+                forget == null || !_waitedForStop.add(forget.$1);
+            if (recovering) {
+              // An app that was started again waits once more first: given
+              // up now, the command would end as a route that broke off.
+              if (forget != null && waitedBefore) {
+                await _forgetCommand(forget.$1, forget.$2);
+              }
+            } else {
+              // Not [_reconcile]: a phone that stops just now would make the
+              // route one that broke off. The command is finished instead.
+              _emitStatus(
+                _statusFromPhone(
+                  _nativeStatus ??
+                      const TrackerStatus(lifecycle: TrackerLifecycle.tracking),
+                  track,
+                ),
+              );
+              _followPhoneSoon();
+            }
+            throw _stillStopping();
           }
         }
         final journaled = await _journaledFixCounts(track.id);
@@ -1671,6 +1896,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     Future<void> Function() forget,
   ) async {
     _failedCommands.add(id);
+    _waitedForStop.remove(id);
     try {
       await forget();
       _failedCommands.remove(id);
@@ -2099,9 +2325,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
       if (active != null) {
         final other = await _otherRecordedTrack(active.id);
         if (other != null) {
-          throw StateError(
-            'Native tracking belongs to another route.',
-          );
+          throw _recordsAnotherRoute();
         }
         await _activateExistingActiveTrack(active);
         return active.id;
@@ -2177,13 +2401,14 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
         return;
       }
       if (track.status != TrackStatus.active) {
-        throw StateError('Cannot pause track in ${track.status.name}.');
+        throw TrackingNativeException(
+          code: 'invalid_state',
+          message: 'A route that is ${track.status.name} cannot be paused.',
+        );
       }
       final other = await _otherRecordedTrack(track.id);
       if (other != null) {
-        throw StateError(
-          'Native tracking belongs to another route.',
-        );
+        throw _recordsAnotherRoute();
       }
       final command = await _store.beginLifecycleCommand(
         trackId: track.id,
@@ -2259,7 +2484,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     TrackingReadiness? precheckedReadiness,
   }) async {
     final existing = await _store.getTrack(trackId);
-    if (existing == null) throw StateError('Unknown track: $trackId');
+    if (existing == null) throw _noSuchRoute();
     existing.config.validate(context: 'Track.config');
     if (existing.status == TrackStatus.active ||
         existing.status == TrackStatus.starting) {
@@ -2272,9 +2497,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
         return;
       }
       if (nativeRunning && nativeTrackId != trackId) {
-        throw StateError(
-          'Native tracking belongs to another route.',
-        );
+        throw _recordsAnotherRoute();
       }
       await _storeRest(trackId);
       await _store.interruptTrack(
@@ -2515,6 +2738,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
       await _holdingLiveFixes(() async {
         if (!untold && !over && (await _phoneRecords(track.id) ?? true)) {
           await _bindNativeCommandLease(track.id);
+          await _noteStopMeaning(track.id);
           await tellPhone(
             () => _tracker.updateConfig(
               trackId: track.id,
@@ -2600,6 +2824,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
             stage: TrackingConfigurationUpdateStage.producerFenced,
           );
           told = true;
+          await _noteStopMeaning(track.id);
           await tellPhone(
             () => _tracker.updateConfig(trackId: track.id, config: config),
           );
@@ -2679,9 +2904,7 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
         if (track.status == TrackStatus.active ||
             track.status == TrackStatus.starting ||
             track.status == TrackStatus.stopping) {
-          throw StateError(
-            'Native tracking belongs to another route.',
-          );
+          throw _recordsAnotherRoute();
         }
         final command = await _store.beginLifecycleCommand(
           trackId: track.id,
@@ -2823,6 +3046,13 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
         },
       );
       if (!pause) await _afterCompletion(track.id);
+      // The command that asked for this returned long ago, without it: the
+      // lists and the route's details hear of it as after the
+      // notification's button.
+      _onNativeUserAction?.call(
+        track,
+        pause ? NativeUserActionType.pause : NativeUserActionType.stop,
+      );
     }
   }
 
@@ -3081,6 +3311,9 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
   }
 
   /// Tells the opened controller that the notification changed a route.
+  /// Tells the controller that [track] was paused or ended without a
+  /// command of the host that returned with it: by the notification's
+  /// button, or by a command that recovery finished later.
   void Function(Track track, NativeUserActionType action)? _onNativeUserAction;
 
   /// Pause in the notification. The database of this package stores the time
@@ -3168,14 +3401,37 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
   Future<Track> _resolveTrack(String? trackId) async {
     if (trackId != null) {
       final track = await _store.getTrack(trackId);
-      if (track == null) throw StateError('Unknown track: $trackId');
+      if (track == null) throw _noSuchRoute();
       return track;
     }
     final track =
         await _store.findActiveTrack() ?? await _store.findLatestPausedTrack();
-    if (track == null) throw StateError('There is no current track.');
+    if (track == null) {
+      throw const TrackingConflictException(
+        code: 'no_current_track',
+        message: 'There is no route that is open.',
+      );
+    }
     return track;
   }
+
+  // What a command finds at run time is told by code, so that a host can
+  // react to it; a route that ended by itself a moment ago is no mistake of
+  // the calling code.
+
+  /// The route a command names is not stored, or no longer. The message
+  /// never repeats the name.
+  static TrackingOwnershipException _noSuchRoute() =>
+      const TrackingOwnershipException(
+        code: 'track_not_found_in_owner_scope',
+        message: 'The route is not available in the current owner scope.',
+      );
+
+  static TrackingNativeException _recordsAnotherRoute() =>
+      const TrackingNativeException(
+        code: 'tracking_already_active',
+        message: 'The phone records another route.',
+      );
 
   /// Has what is known of the newest fixes be about [trackId] from now on.
   void _timeFixesOf(String? trackId) {
@@ -5776,15 +6032,21 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     );
   }
 
+  /// Waits until the phone has carried out a stop it accepted: it goes on
+  /// recording for some seconds. A question that fails is asked again. A
+  /// phone that does not answer, or still records afterwards, is
+  /// `native_call_timeout`.
   Future<void> _waitUntilNativeStopped() async {
-    for (var attempt = 0; attempt < 100; attempt += 1) {
-      if (!await askPhone(_tracker.isRunning)) return;
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+    final watch = Stopwatch()..start();
+    for (var look = 0; looksAgainAtStop(look, watch.elapsed); look += 1) {
+      try {
+        if (!await askPhone(_tracker.isRunning)) return;
+      } on Object catch (error) {
+        if (_isTimeout(error)) rethrow;
+      }
+      await untilNextStopLook();
     }
-    throw TimeoutException(
-      'The native tracker did not stop within 5 seconds.',
-      const Duration(seconds: 5),
-    );
+    throw _stillStopping();
   }
 
   /// Runs [action], which aborts or erases [track], as a lifecycle command:
@@ -5851,12 +6113,24 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     try {
       _ensureNotDisposed();
       return await action();
+    } on DatabaseException catch (error, stack) {
+      Error.throwWithStackTrace(_storageError(error), stack);
     } finally {
       completer.complete();
       // The caller reads the session next, so it has to be current.
       await _sessionPublication;
     }
   }
+
+  /// What a host gets when the route database refuses a command: the
+  /// registered code, never the database's own error, whose text quotes the
+  /// values it failed on.
+  static TrackingStorageException _storageError(DatabaseException error) =>
+      TrackingStorageException(
+        code: 'route_storage_unavailable',
+        message: 'The route database cannot store right now '
+            '(${redactedError(error)}). The phone keeps every fix.',
+      );
 
   @override
   Future<TrackExportResult> exportTrack({
@@ -6165,6 +6439,14 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
           message: 'The route database was damaged. What could be read moved '
               'to a new one; the damaged file is deleted after 30 days.',
         ),
+      if (_routesLost)
+        const TrackingHealthIssue(
+          code: 'route_database_lost',
+          blocking: false,
+          message: 'The route database was damaged and Android deleted it '
+              'before it could be read. The routes recorded before are gone; '
+              'recording goes on in a new database.',
+        ),
       if (_routesWaitForOpening)
         const TrackingHealthIssue(
           code: 'routes_not_restored',
@@ -6422,7 +6704,12 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     return TrackingDoctorReport(observedAt: _clock(), findings: findings);
   }
 
-  Future<TrackingSupportReport> createSupportReport() async {
+  Future<TrackingSupportReport> createSupportReport() => _supportReport();
+
+  /// A support report. With [owner], it lists only days on which that
+  /// account recorded and no other did: the phone counts its days for
+  /// everybody together, and when somebody recorded is theirs to tell.
+  Future<TrackingSupportReport> _supportReport({TrackingOwner? owner}) async {
     final health = await healthSnapshot();
     final tracker = _tracker as Object;
     Map<String, Object?> device = const <String, Object?>{};
@@ -6435,6 +6722,33 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     await _quietly(() async {
       battery = await askPhone(batteryOptimizationState);
     });
+    if (owner != null) {
+      final days = switch (device['recordingDays']) {
+        final List<Object?> days =>
+          days.whereType<Map<Object?, Object?>>().toList(),
+        _ => const <Map<Object?, Object?>>[],
+      };
+      // The phone counts for everybody together. A day is listed only when
+      // the routes say that it was this account's alone: none when they
+      // cannot be read now, or are kept where nobody can ask.
+      var own = const <int>{};
+      await _quietly(() async {
+        final store = _repository;
+        if (store is RouteStorageRepository) {
+          own = await (store as RouteStorageRepository).daysOnlyOf(
+            owner,
+            days.map((day) => day['epochDay']).whereType<int>(),
+          );
+        }
+      });
+      device = <String, Object?>{
+        ...device,
+        'recordingDays': <Object?>[
+          for (final day in days)
+            if (own.contains(day['epochDay'])) day,
+        ],
+      };
+    }
     return TrackingSupportReport(
       createdAt: _clock(),
       protocolVersion: health.nativeProtocol.version,
@@ -6472,7 +6786,11 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
       return;
     }
     if (recording) {
-      throw StateError('Pause or complete the active track before dispose().');
+      throw const TrackingNativeException(
+        code: 'invalid_state',
+        message: 'A route is being recorded. Pause or complete it before '
+            'dispose().',
+      );
     }
   }
 
@@ -6505,6 +6823,10 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
       await settled?.call();
       await _batchUploader?.dispose();
     });
+    // An opening that failed has waited for the phone long enough: it is
+    // told, and nobody waits for its answer.
+    final told = _quietly(_tellDatabaseCloses);
+    if (_initialized) await _briefly(() => told);
     await _briefly(_tracker.dispose);
     await _repository?.close();
     await _statusController.close();
@@ -6512,6 +6834,19 @@ class TrackingClient implements Tracking, StepCounterDiagnosticsController {
     await _pointController.close();
     await _sessionController.close();
     await _healthController.close();
+  }
+
+  /// Android keeps a database that is deleted while the app uses it. From
+  /// here on the app no longer does, and a file that goes was deleted on
+  /// purpose.
+  Future<void> _tellDatabaseCloses() async {
+    final store = _repository;
+    final tracker = _tracker as Object;
+    if (_ownsRepository &&
+        store is SqliteTrackRepository &&
+        tracker is RouteDatabaseCheckAdapter) {
+      await tracker.routeDatabaseClosing(store.path);
+    }
   }
 
   static Future<void> _briefly(Future<void> Function() work) => _quietly(
@@ -7290,9 +7625,16 @@ final class _OwnerBoundTrackingController
       _tripStore.getTripForOwner(_owner, tripId);
 
   @override
-  Future<TripPage> listTripPage(TripQuery query) {
-    _requireOwner(query.owner);
-    return _tripStore.listTripPage(query);
+  Future<TripPage> listTripPage(TripQuery query) async {
+    _requireOwnerOrNone(query.owner);
+    return _tripStore.listTripPage(
+      TripQuery(
+        owner: _owner,
+        limit: query.limit,
+        cursor: query.cursor,
+        statuses: query.statuses,
+      ),
+    );
   }
 
   @override
@@ -7502,7 +7844,8 @@ final class _OwnerBoundTrackingController
 
   /// The privacy actions. [stopped] hears that the phone accepted to stop.
   /// The fixes of [keeping] are kept, so its last ones are stored before the
-  /// phone's journal is cleared.
+  /// phone's journal is cleared. When they cannot be stored now, the action
+  /// fails and the journal keeps them.
   TrackingPrivacyService _privacyFor({
     void Function()? stopped,
     Track? keeping,
@@ -7515,11 +7858,13 @@ final class _OwnerBoundTrackingController
             _client._store is ManagedExportRepository ? _exporter : null,
         onCaptureStopped: () async {
           stopped?.call();
-          await TrackingClient._quietly(_client._waitUntilNativeStopped);
+          // Not before the phone has stopped: until then it journals fixes
+          // of the route, also after what it held was cleared.
+          await _client._waitUntilNativeStopped();
           await _client._pointTail;
           if (keeping == null) return;
           _client._journalBehind = true;
-          await TrackingClient._quietly(() => _client._storeRest(keeping.id));
+          await _client._storeRest(keeping.id);
         },
       );
 
@@ -7708,17 +8053,26 @@ final class _OwnerBoundTrackingController
 
   @override
   Future<TrackStartResult> startNewTrack(TrackStartRequest request) async {
-    _requireOwner(request.owner);
-    final result = await _client.startNewTrack(request);
+    final result = await _client.startNewTrack(_own(request));
     _changed(result.trackId, TrackHistoryChangeKind.created);
     return result;
+  }
+
+  /// [request] for the account this controller was opened for.
+  TrackStartRequest _own(TrackStartRequest request) {
+    _requireOwnerOrNone(request.owner);
+    return TrackStartRequest(
+      owner: _owner,
+      routeId: request.routeId,
+      requestedTrackId: request.requestedTrackId,
+      config: request.config,
+    );
   }
 
   @override
   Future<TrackStartResult> startOrRecoverTrack(
       TrackStartRequest request) async {
-    _requireOwner(request.owner);
-    final result = await _client.startOrRecoverTrack(request);
+    final result = await _client.startOrRecoverTrack(_own(request));
     _changed(
         result.trackId,
         result.created
@@ -8242,7 +8596,7 @@ final class _OwnerBoundTrackingController
 
   @override
   Future<TrackingSupportReport> createSupportReport() =>
-      _client.createSupportReport();
+      _client._supportReport(owner: _owner);
 
   @override
   Future<TrackingConfigurationUpdateResult> updateTrackingConfig(
@@ -8369,11 +8723,19 @@ final class _OwnerBoundTrackingController
     );
   }
 
+  /// A request made without an owner carries [TrackingOwner.local] and means
+  /// the account this controller was opened for. Another account is refused.
+  void _requireOwnerOrNone(TrackingOwner candidate) {
+    if (_sameOwner(candidate, TrackingOwner.local)) return;
+    _requireOwner(candidate);
+  }
+
   void _requireOwner(TrackingOwner candidate) {
     if (_sameOwner(candidate, _owner)) return;
     throw const TrackingOwnershipException(
       code: 'owner_scope_conflict',
-      message: 'The request owner does not match the controller owner scope.',
+      message: 'The request names another owner than the one the package was '
+          'opened for. Leave the owner out, or call switchOwner first.',
     );
   }
 

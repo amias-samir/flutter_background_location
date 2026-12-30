@@ -523,6 +523,29 @@ enum SimulatedReception {
   silent,
 }
 
+/// How often the phone reports a position while it believes it is at a stop.
+enum SimulatedStopSampling {
+  /// One fix every [SimulatedPhone.waitIntervalSeconds], wherever it lies.
+  steady,
+
+  /// As an Android phone samples a stop of a High or Precised route
+  /// (sampling policy 3), which is what decides how well a stop is timed:
+  ///
+  /// - the stop's rate begins after 30 s of still readings;
+  /// - a fix is reported only 15 s and 10 m after the last one, so on a table
+  ///   none comes at all;
+  /// - from 10 minutes on the satellites are off: a fix 60 s and 50 m after
+  ///   the last one, and only a coarse one without a speed, from Wi-Fi at
+  ///   the place (25 to 60 m) and from cell towers on the way (400 to
+  ///   1,200 m);
+  /// - the phone learns that it left from a moving reading, or from a fix
+  ///   that got through and lies away or has a speed. It then needs 5 to 30 s
+  ///   to wake up and record at the moving rate again;
+  /// - a route that ends at the stop gets one last fix
+  ///   ([SimulatedPhone.finalFix]).
+  android,
+}
+
 /// How a phone reports a trip.
 final class SimulatedPhone {
   const SimulatedPhone({
@@ -537,6 +560,9 @@ final class SimulatedPhone {
     this.intervalSeconds = 5,
     this.waitIntervalSeconds = 20,
     this.speedBias = 1,
+    this.stopSampling = SimulatedStopSampling.steady,
+    this.finalFix = true,
+    this.misreports = false,
   });
 
   /// Per-axis position error in metres, and how long it stays correlated.
@@ -559,6 +585,19 @@ final class SimulatedPhone {
 
   /// What the phone's Doppler speed reads per true metre per second.
   final double speedBias;
+
+  final SimulatedStopSampling stopSampling;
+
+  /// Whether a route that ends at a stop gets a last fix, as the package asks
+  /// for one before a pause or stop ends the capture. Only with
+  /// [SimulatedStopSampling.android]; the other way has a fix every few
+  /// seconds anyway.
+  final bool finalFix;
+
+  /// A phone that knows less than it claims while it waits: its position
+  /// drifts 30 to 80 m from the place over minutes, it calls that 3 to 5
+  /// times more accurate than it is, and its speed follows the drift.
+  final bool misreports;
 
   static const _androidSource = 'android_activity_recognition';
 
@@ -596,6 +635,80 @@ final class SimulatedPhone {
     int? lastFixAt;
     double? referenceCourse;
     int? stillSince;
+    final android = stopSampling == SimulatedStopSampling.android;
+    // The stop's rate (android): since when, where its last fix lay, and
+    // when the phone has woken up after the first hint that it left.
+    int? atStopSince;
+    Place? stopReference;
+    Place? lastReported;
+    int? wakeAt;
+    var wakeDelay = 0;
+    // Draws of their own, so that what was simulated before stays as it was.
+    final more = math.Random(seed * 104729 + 7);
+    // The drift of a phone that misreports: from the place, where it arrived,
+    // it wanders 30 to 80 m off within some minutes and slowly on from there.
+    final driftMeters = 30 + more.nextDouble() * 50;
+    final driftEast = 600 + more.nextDouble() * 900;
+    final driftNorth = 600 + more.nextDouble() * 900;
+    final driftPhase = more.nextDouble() * 2 * math.pi;
+    Place driftAt(int second) {
+      final wait = trip.waits
+          .where((wait) => second >= wait.from)
+          .map((wait) => second - wait.from)
+          .fold<int?>(null, (least, since) {
+        return least == null || since < least ? since : least;
+      });
+      final grown = wait == null ? 0.0 : math.min(1.0, wait / 180);
+      return (
+        east: grown *
+            driftMeters *
+            math.sin(2 * math.pi * second / driftEast + driftPhase),
+        north: grown *
+            driftMeters *
+            math.cos(2 * math.pi * second / driftNorth + 2 * driftPhase),
+      );
+    }
+
+    LocationSample fix(
+      int second,
+      Place reported, {
+      required double horizontalAccuracy,
+      required double? speed,
+      required double? speedAccuracy,
+      required bool precise,
+      required bool atStop,
+    }) {
+      final at = simulatedStart.add(
+        Duration(milliseconds: second * 1000 + random.nextInt(300)),
+      );
+      final sample = LocationSample(
+        latitude: latitudeOf(reported.north),
+        longitude: longitudeOf(reported.east),
+        capturedAt: at,
+        horizontalAccuracy: horizontalAccuracy,
+        verticalAccuracy: precise ? 3 : null,
+        speed: speed,
+        speedAccuracy: speedAccuracy,
+        provider: 'fused',
+        eventId: 'fix-${fixes.length}',
+        trackId: 'track',
+        capturedActivity: latest?.evaluated(at),
+        activityReadings: List<ActivitySnapshot>.of(pending),
+        nativeReceivedAt: at.add(const Duration(milliseconds: 200)),
+        providerTimeDeltaMsAtReceipt: 200,
+        captureGenerationId: 'generation',
+        monotonicDomainId: 'boot',
+        nativeLifecycle: TrackerLifecycle.tracking,
+        samplingProfile:
+            atStop ? SamplingProfile.stationary : SamplingProfile.moving,
+        mockDetectionAvailable: true,
+      );
+      pending.clear();
+      lastFixAt = second;
+      lastReported = reported;
+      return sample;
+    }
+
     for (var second = 0; second < trip.seconds; second += 1) {
       final isMoving = trip.moving[second];
       final sigma = isMoving ? moving : waiting;
@@ -613,6 +726,24 @@ final class SimulatedPhone {
         if (latest.type == TrackingActivityType.stationary) {
           stillSince ??= second;
         } else if (latest.type.indicatesMovement) {
+          stillSince = null;
+          // The first hint that the stop is over.
+          if (atStopSince != null) wakeAt ??= second + wakeDelay;
+        }
+      }
+      if (android) {
+        final since = stillSince;
+        if (atStopSince == null) {
+          if (since != null && second - since >= 30) {
+            atStopSince = second;
+            stopReference = lastReported;
+            wakeAt = null;
+            wakeDelay = 5 + more.nextInt(26);
+          }
+        } else if (wakeAt case final awake? when second >= awake) {
+          atStopSince = null;
+          wakeAt = null;
+          // Another stop takes new still readings.
           stillSince = null;
         }
       }
@@ -633,9 +764,34 @@ final class SimulatedPhone {
       final poorAccuracy = 25 + random.nextDouble() * 35;
       final poorEast = gaussian(random) * 15;
       final poorNorth = gaussian(random) * 15;
+      // Without satellites: a position from Wi-Fi at the place, and from
+      // cell towers on the way, which is hundreds of metres off.
+      final coarseAccuracy = isMoving
+          ? 400 + more.nextDouble() * 800
+          : 25 + more.nextDouble() * 35;
+      final coarseEast = gaussian(more) * coarseAccuracy / (isMoving ? 3 : 2);
+      final coarseNorth = gaussian(more) * coarseAccuracy / (isMoving ? 3 : 2);
+      final drifting = misreports && !isMoving;
+      final drift = driftAt(second);
+      final before = driftAt(second - 1);
+      final driftSpeed = math.sqrt(
+        math.pow(drift.east - before.east, 2) +
+            math.pow(drift.north - before.north, 2),
+      );
+      final claimed = 3 + more.nextDouble() * 2;
       if (indoors && reception == SimulatedReception.silent) continue;
-      final settled = stillSince != null && second - stillSince >= 90;
-      final interval = settled ? waitIntervalSeconds : intervalSeconds;
+      final stopSince = atStopSince;
+      final settled = android
+          ? stopSince != null
+          : stillSince != null && second - stillSince >= 90;
+      final lowPower = stopSince != null && second - stopSince >= 600;
+      final interval = !settled
+          ? intervalSeconds
+          : !android
+              ? waitIntervalSeconds
+              : lowPower
+                  ? 60
+                  : 15;
       final last = lastFixAt;
       final turned = trip.speed >= 3 &&
           isMoving &&
@@ -644,40 +800,92 @@ final class SimulatedPhone {
       if (last != null && second - last < interval && !turned) continue;
       final poor = indoors && reception == SimulatedReception.poor;
       final place = trip.places[second];
-      final at = simulatedStart.add(
-        Duration(milliseconds: second * 1000 + random.nextInt(300)),
+      final Place here = lowPower
+          ? (east: place.east + coarseEast, north: place.north + coarseNorth)
+          : drifting
+              ? (
+                  east: place.east + drift.east + error.east / 3,
+                  north: place.north + drift.north + error.north / 3,
+                )
+              : (
+                  east: place.east + error.east + (poor ? poorEast : 0),
+                  north: place.north + error.north + (poor ? poorNorth : 0),
+                );
+      if (android && stopSince != null) {
+        // The phone hands over nothing that lies where the last fix lay.
+        final from = lastReported;
+        final moved =
+            from == null ? double.infinity : metersBetween(here, from);
+        if (moved < (lowPower ? 50 : 10)) continue;
+        final reference = stopReference;
+        final away = reference != null &&
+            metersBetween(here, reference) >
+                (lowPower ? 50 + coarseAccuracy : 30);
+        final hasSpeed = !lowPower && !poor && measured >= 1;
+        if (away || hasSpeed) wakeAt ??= second + wakeDelay;
+      }
+      final offBy = math.sqrt(
+        math.pow(here.east - place.east, 2) +
+            math.pow(here.north - place.north, 2),
       );
       fixes.add(
-        LocationSample(
-          latitude: latitudeOf(
-            place.north + error.north + (poor ? poorNorth : 0),
-          ),
-          longitude: longitudeOf(
-            place.east + error.east + (poor ? poorEast : 0),
-          ),
-          capturedAt: at,
-          horizontalAccuracy: poor ? poorAccuracy : reported,
-          verticalAccuracy: poor ? null : 3,
-          speed: poor ? null : measured,
-          speedAccuracy: poor ? null : accuracy,
-          provider: 'fused',
-          eventId: 'fix-${fixes.length}',
-          trackId: 'track',
-          capturedActivity: latest?.evaluated(at),
-          activityReadings: List<ActivitySnapshot>.of(pending),
-          nativeReceivedAt: at.add(const Duration(milliseconds: 200)),
-          providerTimeDeltaMsAtReceipt: 200,
-          captureGenerationId: 'generation',
-          monotonicDomainId: 'boot',
-          nativeLifecycle: TrackerLifecycle.tracking,
-          samplingProfile:
-              settled ? SamplingProfile.stationary : SamplingProfile.moving,
-          mockDetectionAvailable: true,
+        fix(
+          second,
+          here,
+          horizontalAccuracy: lowPower
+              ? coarseAccuracy
+              : drifting
+                  ? math.max(3.0, offBy / claimed)
+                  : poor
+                      ? poorAccuracy
+                      : reported,
+          speed: lowPower || poor
+              ? null
+              : drifting
+                  ? driftSpeed + gaussian(more).abs() * accuracy * 0.35
+                  : measured,
+          speedAccuracy: lowPower || poor ? null : accuracy,
+          precise: !lowPower && !poor,
+          atStop: settled,
         ),
       );
-      pending.clear();
-      lastFixAt = second;
       if (isMoving && trip.speed >= 3) referenceCourse = course;
+    }
+    // The last fix of a route that ends at a stop: as good as the place
+    // allows, so from cell towers where nothing else gets through.
+    final ended = trip.seconds - 1;
+    if (android &&
+        finalFix &&
+        atStopSince != null &&
+        (lastFixAt == null || ended - lastFixAt! > 10)) {
+      final place = trip.places[ended];
+      final indoors = _insideWait(trip, ended);
+      final poor = indoors && reception == SimulatedReception.poor;
+      final none = indoors && reception == SimulatedReception.silent;
+      final accuracy = none
+          ? 400 + more.nextDouble() * 800
+          : poor
+              ? 25 + more.nextDouble() * 35
+              : math.max(2.0, 1.6 * (waitNoise ?? noise));
+      final off = none
+          ? accuracy / 3
+          : poor
+              ? 15.0
+              : 0.0;
+      fixes.add(
+        fix(
+          ended,
+          (
+            east: place.east + error.east + gaussian(more) * off,
+            north: place.north + error.north + gaussian(more) * off,
+          ),
+          horizontalAccuracy: accuracy,
+          speed: none || poor ? null : speedAccuracy * 0.2,
+          speedAccuracy: none || poor ? null : speedAccuracy,
+          precise: !none && !poor,
+          atStop: true,
+        ),
+      );
     }
     return fixes;
   }

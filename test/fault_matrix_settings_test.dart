@@ -28,6 +28,7 @@ void main() {
   runFaultMatrix(
     const FaultScenario(
       'New settings while recording',
+      reaches: <String>{'updateConfig'},
       before: _record,
       command: _changeSettings,
     ),
@@ -36,6 +37,7 @@ void main() {
   runFaultMatrix(
     FaultScenario(
       'New settings while waiting',
+      reaches: const <String>{'updateConfig'},
       before: (lab) async {
         await _record(lab);
         lab.device.setBlocker(

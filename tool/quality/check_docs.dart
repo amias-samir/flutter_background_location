@@ -42,6 +42,12 @@ Future<void> main() async {
     }
   }
 
+  // A file the analyzer must object to. If it does not, it did not look at
+  // the folder, and its silence about the samples says nothing.
+  File('${folder.path}/$_knownError').writeAsStringSync(
+    "int notANumber = 'text';\n",
+  );
+
   final result = await Process.run(
     Platform.resolvedExecutable,
     <String>['analyze', '--format=machine', folder.path],
@@ -50,6 +56,9 @@ Future<void> main() async {
   );
   final problems = _problemsByFile('${result.stdout}\n${result.stderr}');
   final broken = <String>[
+    if (!problems.containsKey(_knownError))
+      'No sample was checked: the analyzer (exit code ${result.exitCode}) '
+          'did not report the error it was given.',
     ...brokenLinks(<String, String>{
       for (final path in _documents()) path: _read(path),
     }),
@@ -57,6 +66,20 @@ Future<void> main() async {
       _read('lib/src/domain/tracking_config.dart'),
       _read('doc/configuration.md'),
     ).map((option) => 'doc/configuration.md: $option is not described'),
+    ...notAsKnown(
+      'casts to an optional interface (use the getters of TrackingFeatures '
+      'or openWithTrips)',
+      castsByFile(<String, String>{
+        for (final path in _exampleSources()) path: _read(path),
+      }),
+      _knownCasts,
+    ),
+    ...notAsKnown(
+      'samples that call startTrack, pauseTrack or completeTrack outside a '
+      'section about 1.x',
+      olderCallsByFile(samples),
+      _knownOlderCalls,
+    ),
   ];
   if (broken.isNotEmpty) {
     broken.forEach(stderr.writeln);
@@ -156,17 +179,90 @@ List<String> undocumentedOptions(String source, String guide) {
   return missing;
 }
 
-final _cast = RegExp(r'\bas Tracking\w*Controller\b');
+final _cast = RegExp(
+  r'\bas (?:Tracking\w*Controller|MultiDayTripController|'
+  r'StepCounterDiagnosticsController)\b',
+);
+
+final _olderCall = RegExp(r'\.(?:startTrack|pauseTrack|completeTrack)\(');
+
+/// Casts the example app still has, by file, until it uses the getters.
+///
+/// A number here only goes down. The check fails on one cast more, and on one
+/// fewer until the number is corrected, so the list stays true.
+const _knownCasts = <String, int>{
+  'example/lib/main.dart': 16,
+  'example/lib/route_map_page.dart': 10,
+};
+
+/// Samples that still teach the calls of 1.x, by file, until the guide's
+/// lifecycle section is rewritten. A number here only goes down.
+const _knownOlderCalls = <String, int>{
+  'doc/integration_guide.md': 1,
+};
+
+/// How many casts to an optional interface each of [sources] (path to text)
+/// has. Files without one are left out.
+Map<String, int> castsByFile(Map<String, String> sources) => <String, int>{
+      for (final MapEntry(key: path, value: text) in sources.entries)
+        if (_cast.allMatches(text).length case final count when count > 0)
+          path: count,
+    };
+
+/// How many of [samples] call a route by a name of 1.x, by file. The
+/// migration guide may show them, and so may a section whose heading, or one
+/// above it, names 1.x.
+Map<String, int> olderCallsByFile(List<DocSample> samples) {
+  final counts = <String, int>{};
+  for (final sample in samples) {
+    if (sample.headings.any((heading) => heading.contains('1.x'))) continue;
+    if (!_olderCall.hasMatch(sample.own)) continue;
+    final path = sample.place.substring(0, sample.place.lastIndexOf(':'));
+    if (path == 'MIGRATION.md') continue;
+    counts[path] = (counts[path] ?? 0) + 1;
+  }
+  return counts;
+}
+
+/// Where [found] differs from what is [known], in words that say [what] was
+/// counted.
+List<String> notAsKnown(
+  String what,
+  Map<String, int> found,
+  Map<String, int> known,
+) =>
+    <String>[
+      for (final path
+          in <String>{...found.keys, ...known.keys}.toList()..sort())
+        if ((found[path] ?? 0, known[path] ?? 0) case (final now, final before)
+            when now != before)
+          now > before
+              ? '$path: $now $what, $before are known. Remove the new ones.'
+              : '$path: $now $what, $before are known. Lower the number in '
+                  'tool/quality/check_docs.dart.',
+    ];
 
 /// One fenced Dart block.
 final class DocSample {
-  const DocSample(this.place, this.code, {this.leftOut});
+  const DocSample(
+    this.place,
+    this.code, {
+    this.leftOut,
+    String? own,
+    this.headings = const <String>[],
+  }) : own = own ?? code;
 
   /// File and line, for a message.
   final String place;
 
   /// The code, with that of the samples it continues before it.
   final String code;
+
+  /// The code of this block alone.
+  final String own;
+
+  /// The headings it stands under, the page's first.
+  final List<String> headings;
 
   /// Why it is not compiled.
   final String? leftOut;
@@ -222,14 +318,40 @@ List<String> _documents() => <String>[
         if (file.path.endsWith('.md')) file.path,
     ]..sort();
 
+List<String> _exampleSources() => <String>[
+      for (final file in Directory('example/lib')
+          .listSync(recursive: true)
+          .whereType<File>())
+        if (file.path.endsWith('.dart')) file.path,
+    ]..sort();
+
 String _read(String path) => File(path).readAsStringSync();
 
 /// The Dart blocks of [document], read from [path].
 List<DocSample> samplesIn(String path, String document) {
   final samples = <DocSample>[];
   final lines = const LineSplitter().convert(document);
+  // The heading of each level the line stands under.
+  final above = <int, String>{};
+  var otherBlock = false;
   for (var line = 0; line < lines.length; line += 1) {
-    if (lines[line].trim() != '```dart') continue;
+    if (lines[line].trim() != '```dart') {
+      if (lines[line].trimLeft().startsWith('```')) {
+        otherBlock = !otherBlock;
+      } else if (!otherBlock) {
+        final heading = RegExp(r'^(#+) (.+)$').firstMatch(lines[line]);
+        if (heading != null) {
+          final level = heading[1]!.length;
+          above
+            ..removeWhere((deeper, _) => deeper >= level)
+            ..[level] = heading[2]!;
+        }
+      }
+      continue;
+    }
+    final headings = <String>[
+      for (final level in above.keys.toList()..sort()) above[level]!,
+    ];
     final indent = lines[line].indexOf('`');
     final start = line + 1;
     line = lines.indexWhere((text) => text.trim() == '```', start);
@@ -241,13 +363,19 @@ List<DocSample> samplesIn(String path, String document) {
     final note = start < 2 ? '' : lines[start - 2];
     final marker = RegExp('<!-- sample: (.*?) -->').firstMatch(note)?.group(1);
     samples.add(switch (marker) {
-      null => DocSample('$path:$start', code),
+      null => DocSample('$path:$start', code, headings: headings),
       _ when marker.startsWith('continues ') => DocSample(
           '$path:$start',
           '${_earlier(samples, marker.substring(10), '$path:$start')}\n$code',
+          own: code,
+          headings: headings,
         ),
-      _ when marker.startsWith('not compiled, ') =>
-        DocSample('$path:$start', code, leftOut: marker.substring(14)),
+      _ when marker.startsWith('not compiled, ') => DocSample(
+          '$path:$start',
+          code,
+          leftOut: marker.substring(14),
+          headings: headings,
+        ),
       _ => throw FormatException('$path:$start: unknown marker "$marker"'),
     });
   }
@@ -262,6 +390,8 @@ String _earlier(List<DocSample> samples, String name, String place) =>
           orElse: () => throw FormatException('$place: no sample has "$name"'),
         )
         .code;
+
+const _knownError = 'known_error.dart';
 
 /// Errors and uses of deprecated names, by file.
 Map<String, List<String>> _problemsByFile(String output) {

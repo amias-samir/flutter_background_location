@@ -332,7 +332,9 @@ void main() {
       expect(find.text('Ready to record'), findsOneWidget);
     });
 
-    testWidgets('the notification ends the day, and says so', (tester) async {
+    testWidgets('the package names the button of the notification', (
+      tester,
+    ) async {
       final controller = _freshInstall()..setReadiness(_needs(null));
       await pumpHome(tester, controller);
       await tapAction(tester, 'Start');
@@ -340,13 +342,14 @@ void main() {
       await tester.pump();
       await tester.tap(find.widgetWithText(FilledButton, 'Start').last);
       await tester.pumpAndSettle();
+      // "End day" during a Trip, "Finish" otherwise: the app names nothing.
       expect(
         controller
             .currentSession
             .currentTrack!
             .config
             .androidNotificationStopLabel,
-        'End day',
+        isNull,
       );
     });
 

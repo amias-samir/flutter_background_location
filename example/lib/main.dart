@@ -130,6 +130,10 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
   TrackingController? _tracking;
   TrackingSessionSnapshot? _session;
 
+  /// What the package says about storage and capture; the home screen shows
+  /// the first of its issues that the user should hear about.
+  TrackingHealthSnapshot? _health;
+
   /// Why the controller could not be opened; null once it is.
   Object? _openError;
 
@@ -181,6 +185,7 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
     try {
       final previous = _tracking;
       _tracking = null;
+      _health = null;
       if (previous != null) await previous.dispose();
       final controller =
           await (widget.controllerFactory?.call(_owner, _retention) ??
@@ -204,8 +209,14 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
             unawaited(_readOpenRoute());
           }),
         )
-        ..add(controller.trackHistoryEvents.listen((_) => _reloadHistory()));
+        ..add(controller.trackHistoryEvents.listen((_) => _reloadHistory()))
+        ..add(
+          controller.diagnostics.healthStream.listen((health) {
+            if (mounted) setState(() => _health = health);
+          }),
+        );
       _session = controller.currentSession;
+      _health = controller.diagnostics.currentHealth;
       await _readOpenRoute();
       await _refreshHistory();
       if (!_captureChanged) await _showLastPreferences(controller);
@@ -550,11 +561,6 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
     stationaryLocationAccuracy: FieldTest.stillAccuracy,
     motionFusionMode: _motionFusionMode,
     mockLocationPolicy: MockLocationPolicy.flag,
-    // The notification's second button ends the day of a Trip, and finishes a
-    // route recorded on its own.
-    androidNotificationStopLabel: _tracking is MultiDayTripController
-        ? 'End day'
-        : 'Finish',
   );
 
   Future<void> _start() => _run(command: TrackingCommand.start, () async {
@@ -1185,6 +1191,9 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
     final setupStep = session.allowedActions.needsSetup
         ? SetupStep.of(session.readiness)
         : null;
+    final notice = healthNotice(
+      _health?.issues ?? const <TrackingHealthIssue>[],
+    );
     final cards = <Widget>[
       if (setupStep != null)
         SetupCard(step: setupStep, onAction: _busy ? null : _setUp),
@@ -1205,6 +1214,11 @@ class _TrackingExamplePageState extends State<TrackingExamplePage> {
         )
       else if (setupStep == null && session.blockerCode == null)
         const ReadyCard(),
+      if (notice != null)
+        HealthNoticeCard(
+          notice: notice,
+          onOpenSettings: _busy ? null : _openNeededSettings,
+        ),
       if (track == null) ...<Widget>[
         const SizedBox(height: 8),
         TrackingConfigurationControls(

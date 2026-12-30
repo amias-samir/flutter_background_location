@@ -171,6 +171,7 @@ final class RouteDatabasePlacement {
     required this.path,
     this.backupProtected = true,
     this.reason,
+    this.routesLost = false,
   });
 
   /// Where to open the database.
@@ -183,6 +184,12 @@ final class RouteDatabasePlacement {
   /// `log_not_settled`, `rename_failed`, `protected_data_unavailable` or
   /// `mark_failed`.
   final String? reason;
+
+  /// Whether the database that was here is gone and nothing of it could be
+  /// kept: Android deleted it at a damaged page, and the copy the phone tried
+  /// to write out failed or the app ended first. True until the app has
+  /// opened the new one.
+  final bool routesLost;
 }
 
 /// Optional adapter capability (`route_database_status`): what
@@ -197,8 +204,9 @@ abstract interface class RouteDatabaseStatusAdapter {
 /// Optional adapter capability (`route_database_check`): finding damage in the
 /// route database before a read stumbles over it.
 ///
-/// `prepareRouteDatabase` checks a database of ordinary size once a day before
-/// it is opened. A larger one is checked while the app runs.
+/// `prepareRouteDatabase` checks the database once a day before it is opened,
+/// whatever its size. A check that takes longer than the app waits is given
+/// up and done again while the app runs.
 abstract interface class RouteDatabaseCheckAdapter {
   /// Whether SQLite finds damage in the open database at [path]. It reads the
   /// whole file on a connection of its own, unless that was done within the
@@ -208,6 +216,16 @@ abstract interface class RouteDatabaseCheckAdapter {
   /// Moves the closed, damaged database at [path] aside, as
   /// `prepareRouteDatabase` does; returns whether the place is free.
   Future<bool> setAsideRouteDatabase(String path);
+
+  /// Says that the app closes the database at [path] next
+  /// (`route_database_closing`).
+  ///
+  /// Android's own error handler deletes a database at the first damaged
+  /// page a read comes across. The phone keeps the file from
+  /// `prepareRouteDatabase` on and writes out what is deleted while the app
+  /// uses it, whatever a check finds. A file that goes after this call the
+  /// app deleted itself, and it stays deleted unless SQLite finds damage.
+  Future<void> routeDatabaseClosing(String path);
 }
 
 /// Optional adapter capability (`storage_report`): how many bytes the phone
@@ -246,6 +264,24 @@ abstract interface class JournaledFixCountAdapter {
 /// coordinates or free text from the system.
 abstract interface class DeviceReportAdapter {
   Future<Map<String, Object?>> deviceReport();
+}
+
+/// Optional adapter capability (`recording_days_clear`): forgets the days a
+/// [DeviceReportAdapter] lists under `recordingDays`. They say when somebody
+/// recorded, so they go when that person erases everything.
+abstract interface class RecordingDaysAdapter {
+  Future<void> clearRecordingDays();
+}
+
+/// Optional adapter capability: phones whose recording notification names its
+/// Stop button by what it does, "End day" during a multi-day Trip and "Finish"
+/// for any other route, unless the app named the button itself.
+abstract interface class StopMeaningAdapter {
+  /// Whether Stop in the notification of [trackId] ends a day of a Trip.
+  ///
+  /// Not a call to the phone: it goes along with the next start, resume or
+  /// settings of that route.
+  void noteStopMeaning(String trackId, {required bool endsDay});
 }
 
 /// Optional adapter capability (`processor_hold`): keeps the phone awake for

@@ -92,15 +92,11 @@ final class PublicDownloadsExportWriter implements ExportFileWriter {
   @override
   Future<void> delete(String exportPath) async {
     if (Platform.isAndroid) {
-      await callExport<Object?>(
+      return deleteDownloadExport(
         _methodChannel,
-        'deleteDownloadExport',
-        <String, Object?>{
-          'directoryName': directoryName,
-          'fileName': sanitizeExportFileName(path_util.basename(exportPath)),
-        },
+        directoryName: directoryName,
+        fileName: sanitizeExportFileName(path_util.basename(exportPath)),
       );
-      return;
     }
 
     final directory = await _folder();

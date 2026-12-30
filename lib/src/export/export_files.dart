@@ -60,3 +60,26 @@ Future<T?> callExport<T>(
     );
   }
 }
+
+/// Deletes [fileName] from [directoryName] in Android's downloads. Internal.
+///
+/// The phone answers false when the file is still there afterwards: one it
+/// may not delete, such as an export from before the app was installed anew.
+Future<void> deleteDownloadExport(
+  MethodChannel channel, {
+  required String directoryName,
+  required String fileName,
+}) async {
+  final gone = await callExport<bool>(
+    channel,
+    'deleteDownloadExport',
+    <String, Object?>{'directoryName': directoryName, 'fileName': fileName},
+  );
+  if (gone == false) {
+    throw const TrackingExportException(
+      code: 'delete_export_failed',
+      message: 'The export is still in the downloads and could not be '
+          'deleted.',
+    );
+  }
+}

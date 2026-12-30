@@ -98,10 +98,28 @@ class RouteDatabaseLocationTest {
         // Dart opens the copy without a log.
         assertFalse(File("${copy.absolutePath}-wal").exists())
 
-        // Its age counts from now, although nobody recorded for months.
-        assertEquals(at(protected), resolve())
+        // Nobody has read it yet: it stays, however long that takes.
+        val unread = File("${copy.absolutePath}.unread")
+        assertTrue(unread.exists())
+        val muchLater = System.currentTimeMillis() + 3 * JournalRecovery.KEEP_MS
+        assertEquals(at(protected), resolve(nowMs = muchLater))
         assertTrue(copy.exists())
-        resolve(nowMs = System.currentTimeMillis() + JournalRecovery.KEEP_MS + 60_000L)
+
+        // Dart has read it to the end. The thirty days count from the last
+        // start of the app that found it unread.
+        unread.delete()
+        resolve(nowMs = muchLater + JournalRecovery.KEEP_MS - 60_000L)
+        assertTrue(copy.exists())
+        resolve(nowMs = muchLater + JournalRecovery.KEEP_MS + 60_000L)
+        assertFalse(copy.exists())
+    }
+
+    @Test
+    fun `a copy from an earlier version of the package counts as read`() {
+        noBackup.mkdirs()
+        val copy = File("${protected.absolutePath}.damaged").apply { writeText("damaged") }
+        copy.setLastModified(1_000L)
+        resolve(nowMs = 1_000L + JournalRecovery.KEEP_MS + 1L)
         assertFalse(copy.exists())
     }
 
@@ -122,12 +140,20 @@ class RouteDatabaseLocationTest {
         assertEquals("fourth", copy.readText())
         assertEquals("third", older.readText())
 
+        // Both wait to be read, and the mark went along with the older one.
         val setAsideAt = 1_000_000_000L
         copy.setLastModified(setAsideAt)
         older.setLastModified(setAsideAt)
         resolve(nowMs = setAsideAt + JournalRecovery.KEEP_MS + 1L)
-        assertFalse(copy.exists())
-        assertFalse(older.exists())
+        assertEquals("fourth", copy.readText())
+        assertEquals("third", older.readText())
+
+        for (file in listOf(copy, older)) {
+            assertTrue(File("${file.absolutePath}.unread").delete())
+            file.setLastModified(setAsideAt)
+        }
+        resolve(nowMs = setAsideAt + JournalRecovery.KEEP_MS + 1L)
+        assertEquals(emptyList<String>(), noBackup.list()!!.toList())
     }
 
     @Test
@@ -145,10 +171,14 @@ class RouteDatabaseLocationTest {
         assertEquals("older", File("${protected.absolutePath}.damaged-older").readText())
 
         // Damaged and moved at once: the copy from before comes along too.
+        File("${protected.absolutePath}.damaged.unread").writeText("")
         assertEquals(at(usual), resolve(include = true, damaged = true))
         assertEquals(emptyList<String>(), noBackup.list()!!.toList())
         assertEquals("routes", File("${usual.absolutePath}.damaged").readText())
         assertEquals("damaged", File("${usual.absolutePath}.damaged-older").readText())
+        // And each keeps what says that nobody has read it.
+        assertTrue(File("${usual.absolutePath}.damaged.unread").exists())
+        assertTrue(File("${usual.absolutePath}.damaged-older.unread").exists())
     }
 
     @Test

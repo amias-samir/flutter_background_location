@@ -35,6 +35,13 @@ internal object AppVisibility : Application.ActivityLifecycleCallbacks {
         application.registerActivityLifecycleCallbacks(this)
     }
 
+    /**
+     * Whether a screen of the app is open at this moment, as far as is known.
+     * [isVisible] says so for a while longer, which suits a request that would
+     * otherwise be changed twice.
+     */
+    fun isShown(): Boolean = !watching || shown.isNotEmpty() || assumed == true
+
     fun isVisible(nowMs: Long = SystemClock.elapsedRealtime()): Boolean = when {
         !watching -> true
         shown.isNotEmpty() -> true
@@ -49,9 +56,12 @@ internal object AppVisibility : Application.ActivityLifecycleCallbacks {
     }
 
     override fun onActivityStopped(activity: Activity) {
+        val wasShown = isShown()
         assumed = null
         shown -= System.identityHashCode(activity)
-        if (shown.isEmpty()) hiddenSinceMs = SystemClock.elapsedRealtime()
+        if (shown.isNotEmpty()) return
+        hiddenSinceMs = SystemClock.elapsedRealtime()
+        if (wasShown) LocationTrackingService.onAppHidden()
     }
 
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit

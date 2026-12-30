@@ -91,7 +91,7 @@ health issues; see
 | `trip_derived_geometry_unsupported` | A Trip cannot be exported with a derived view. | Use the raw geometry. |
 | `trip_export_too_large_for_legacy_api` | The Trip has more points than one export can hold. | Export its days one by one. |
 | `export_failed` | The file could not be written, for example because the storage is full. | Free some space and export again. |
-| `delete_export_failed` | The file could not be deleted. | Try again, or let the user delete it. |
+| `delete_export_failed` | The file could not be deleted and is still there. Android refuses a file the app wrote before it was installed anew. | Try again, or let the user delete it in the Files app. |
 
 ## Commands for a route
 
@@ -100,15 +100,15 @@ health issues; see
 | `active_track_conflict` | Another route is recording or can still be resumed. | Show Resume and Complete for it. |
 | `no_resumable_track` | There is no paused or interrupted route. | Offer Start instead. |
 | `no_active_track` | No route is recording. | Refresh the buttons from `allowedActions`. |
-| `no_current_track` | This account has no route that is open. | Refresh the buttons from `allowedActions`. |
+| `no_current_track` | This account has no route that is open, for example because it ended a moment ago. | Refresh the buttons from `allowedActions`. |
 | `invalid_track_id` | The route's ID is empty. | Pass the ID from the start result. |
 | `tracking_already_active` | The phone records another route. | Stop that one first. |
 | `already_tracking` | The phone records already. | Nothing; read `currentSession`. |
 | `track_mismatch` | The command names a route other than the phone's. | Read `currentSession` and use its route. |
 | `no_paused_track` | The phone has no paused route. | Refresh the buttons from `allowedActions`. |
-| `invalid_state` | The phone cannot carry out this command now. | Read `currentSession`, then try again. |
+| `invalid_state` | The command cannot be carried out now: Pause for a route that is not recording, or `dispose()` while one is. | Read `currentSession`, then try again. |
 | `native_command_in_progress` | The phone still carries out another command. | Try again in a moment. |
-| `native_call_timeout` | The phone did not answer in time. It may still carry the command out. | Follow `sessionStream`; try again if nothing changed. |
+| `native_call_timeout` | The phone did not answer in time, or took a pause or stop and still records. It may still carry the command out; a pause or stop it took is then stored as asked. | Follow `sessionStream`; try again if nothing changed. |
 
 ## Abort, delete and erase
 
@@ -163,7 +163,7 @@ health issues; see
 | `location_journal_capacity` | The phone holds as many unsaved fixes as it can. | Open the app so it can store them. |
 | `location_journal_failure` | The phone cannot write its fixes down. | Try again; report it if it stays. |
 | `location_journal_storage_full` | The phone's storage is full, so no fix can be kept. | Tell the user to free some space. |
-| `route_storage_unavailable` | The route database cannot store right now, for example because the storage is full. The phone keeps every fix. | Tell the user to free some space, then try again. |
+| `route_storage_unavailable` | The route database cannot store right now, for example because the storage is full, or it could not be opened again after a damaged one was replaced. The phone keeps every fix, and the package tries again by itself. | Tell the user to free some space, then try again. |
 
 ## Reports of a fault
 

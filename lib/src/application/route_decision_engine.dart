@@ -242,6 +242,24 @@ final class RouteDecisionEngine {
             : null,
       );
     }
+    if (!passes && _isVague(sample) && !_gate.stillEpisodeActive) {
+      // Too coarse to say where the device is, as a position from cell
+      // towers once the satellites are off: within its accuracy it lies at
+      // the place and kilometres from it. It neither extends a stop nor
+      // shows that the device left, and the evidence since the last fix that
+      // did say something stays as it is. Only while the readings say that
+      // the device stands still is it one more fix of the stay, as before:
+      // then they are what shows it, not the position.
+      return DecisionStep._(
+        decision: stay == null
+            ? base
+            : _withFlags(base, TrackPointQualityFlag.duringStop),
+        kind: _Kind.rejected,
+        passedVersion1: false,
+        capturedAt: capturedAt,
+        vague: true,
+      );
+    }
     if (!passes) {
       // A fix too poor for the route can still show that the device stays
       // about where it was: a visit whose every indoor fix is poor is a stay
@@ -478,6 +496,8 @@ final class RouteDecisionEngine {
         (reference == null || capturedAt.isAfter(reference))) {
       _clockReference = capturedAt;
     }
+    // A rejected fix that says nothing about the place changes nothing.
+    if (step._vague && !stored.accepted) return;
     // Only a fix that can be at the place says the device was still there: a
     // poor fix of the ride that follows a stop neither ends the silence since
     // the stop nor moves its clock.
@@ -848,6 +868,15 @@ final class RouteDecisionEngine {
 
   /// Whether no activity reading of the route's last fixes says anything.
   bool get _withoutReadings => _acceptedSinceKnown >= recentAcceptedFixes;
+
+  /// Whether a fix is too coarse to tell one place from another, although it
+  /// says how coarse it is: more than [StopSitePolicyV5.placeAccuracyMeters].
+  static bool _isVague(LocationSample sample) {
+    final accuracy = sample.horizontalAccuracy;
+    return accuracy != null &&
+        accuracy.isFinite &&
+        accuracy > StopSitePolicyV5.placeAccuracyMeters;
+  }
 
   /// Whether a fix too poor for the route still tells places apart.
   static bool _showsPlace(LocationSample sample) {
@@ -2961,6 +2990,7 @@ final class DecisionStep {
     this.impossibleJump = false,
     bool plannedHold = false,
     bool away = false,
+    bool vague = false,
     bool showsPlace = false,
     DateTime? leftAt,
     DateTime? movedAt,
@@ -2973,6 +3003,7 @@ final class DecisionStep {
   })  : _kind = kind,
         _plannedHold = plannedHold,
         _away = away,
+        _vague = vague,
         _showsPlace = showsPlace,
         _leftAt = leftAt,
         _movedAt = movedAt,
@@ -3038,6 +3069,7 @@ final class DecisionStep {
   /// episode it seems to be in had ended with it.
   final bool _plannedHold;
   final bool _away;
+  final bool _vague;
   final bool _showsPlace;
   final DateTime? _leftAt;
   final DateTime? _movedAt;

@@ -53,6 +53,11 @@ final class DamagedRouteRestore {
   static const String damagedSuffix = '.damaged';
   static const String olderSuffix = '.damaged-older';
 
+  /// What native code adds to the name of a copy for a file beside it that
+  /// says "not read yet". While that file is there the phone keeps the copy,
+  /// and its 30 days begin when the file goes ([noteRead]).
+  static const String unreadSuffix = '.unread';
+
   final Database _database;
   final String damagedPath;
   final String? _olderPath;
@@ -79,6 +84,9 @@ final class DamagedRouteRestore {
 
   static const int _window = 1000;
 
+  /// The most routes one statement names.
+  static const int _boundRoutes = 500;
+
   static Future<void> ensureSchema(DatabaseExecutor database) =>
       database.execute('''
         CREATE TABLE IF NOT EXISTS $_stateTable (
@@ -103,6 +111,41 @@ final class DamagedRouteRestore {
   /// Forgets how far this file was read; it is gone.
   Future<void> forget() => _database.delete(_stateTable, where: _inSlot);
 
+  /// Tells the phone to keep the file: its routes are not all read. Native
+  /// code says so itself when it sets a file aside; this is for a file from
+  /// a version of the package that did not, and for one that lost its mark.
+  Future<void> noteUnread() async {
+    try {
+      if (!await File(damagedPath).exists()) return;
+      final mark = File('$damagedPath$unreadSuffix');
+      if (!await mark.exists()) await mark.create();
+    } on FileSystemException {
+      // The next opening says it.
+    }
+  }
+
+  /// Lets the phone count the file's 30 days, when [begin] took this very
+  /// file over and [finish] has nothing left to read from it.
+  Future<void> noteRead() async {
+    final mark = File('$damagedPath$unreadSuffix');
+    try {
+      if (!await mark.exists()) return;
+      final copyId = await _identify(damagedPath);
+      final known = await _database.query(
+        _stateTable,
+        columns: <String>['copy_id'],
+        where: 'table_name = ?',
+        whereArgs: <Object?>['$_slot$_copyRow'],
+      );
+      // Another file has taken its place, or nobody has begun to read it.
+      if (copyId != null && known.firstOrNull?['copy_id'] != copyId) return;
+      if (await isUnfinished()) return;
+      await mark.delete();
+    } on FileSystemException {
+      // The next opening does it.
+    }
+  }
+
   /// Copies the small tables, and the points of every route that is not
   /// finished, in one transaction. Returns false when there is no damaged
   /// file, or it was read before.
@@ -119,6 +162,9 @@ final class DamagedRouteRestore {
     try {
       final tables = await _tables(damaged);
       final small = await _smallRows(damaged, tables);
+      // What the upgrade does to the rows of an older version, which this
+      // file never went through.
+      if (await _schema < 20) _closeTripsOfAbortedRoutes(small);
       final erased = await RouteStorageStore.erasedOwners(_database);
       for (final rows in small.values) {
         // Their other rows have no route to go to then.
@@ -208,6 +254,11 @@ final class DamagedRouteRestore {
           store: (rows, _) async => small[table.name]!.addAll(rows),
           onDamage: () async => unreadable = true,
         );
+        // A page that was written only in part can make SQLite pass over
+        // rows on healthy pages without an error. What its pages say they
+        // hold tells.
+        unreadable = unreadable ||
+            !await _holds(damaged, table.name, small[table.name]!.length);
       }
     }
     if (!unreadable) return small;
@@ -229,6 +280,19 @@ final class DamagedRouteRestore {
     }
     _addLostTracks(small);
     return small;
+  }
+
+  /// Whether the pages of [table] hold [rows] rows, counted without an
+  /// index and without looking at a single key.
+  static Future<bool> _holds(Database damaged, String table, int rows) async {
+    try {
+      final counted = await damaged.rawQuery(
+        'SELECT COUNT(*) AS held FROM $table NOT INDEXED',
+      );
+      return (counted.single['held'] as num?)?.toInt() == rows;
+    } on DatabaseException {
+      return false;
+    }
   }
 
   /// The values fixes share lie on a page or two, so an index holds them a
@@ -381,8 +445,10 @@ final class DamagedRouteRestore {
           });
         }
       }
-      await _readPagesLater(transaction, copyId);
     }
+    // Always: a page written only in part can make SQLite pass over rows
+    // without a word, and only reading every page shows that.
+    await _readPagesLater(transaction, copyId);
     for (final trackId in open) {
       // A route put together from other tables goes on after its last fix.
       await transaction.rawUpdate(
@@ -459,6 +525,8 @@ final class DamagedRouteRestore {
         offset,
         const <String>[],
       );
+      // Last: an app that ended before this measures and remembers again.
+      await _forget(_pagesRow);
     } finally {
       await damaged?.close();
     }
@@ -523,8 +591,17 @@ final class DamagedRouteRestore {
         });
       });
     }
-    await _forget(_pagesRow);
+    // Both read, and kept until [finish] is through with what follows.
+    await _database.update(
+      _stateTable,
+      <String, Object?>{'last_row': _pagesRead},
+      where: 'table_name = ?',
+      whereArgs: <Object?>['$_slot$_pagesRow'],
+    );
   }
+
+  /// Past the last page of the second pass.
+  static const int _pagesRead = 1 << 41;
 
   /// Gives the segments [_segmentsFor] added an end and a length.
   Future<void> _measureRestoredSegments() async {
@@ -785,15 +862,27 @@ final class DamagedRouteRestore {
         turn: turn,
       );
     }
-    String marks(List<String> ids) =>
-        List<String>.filled(ids.length, '?').join(',');
+    final routes = trackIds ?? exceptTrackIds;
+    final named = trackIds != null || (routes.isNotEmpty && table.hasTrackId);
+    // Android before 11 binds at most 999 values. More routes than that are
+    // compared here, row by row: a statement that fails reads as damage.
+    final listed =
+        named && routes.length > _boundRoutes ? routes.toSet() : null;
+    final marks = List<String>.filled(routes.length, '?').join(',');
     // The plus keeps SQLite from going through an index: a damaged page of it
     // would hide rows that are fine, and it would be read once per window.
-    final filter = trackIds != null
-        ? '+track_id IN (${marks(trackIds)})'
-        : exceptTrackIds.isEmpty || !table.hasTrackId
-            ? null
-            : '(track_id IS NULL OR track_id NOT IN (${marks(exceptTrackIds)}))';
+    final filter = !named || listed != null
+        ? null
+        : trackIds != null
+            ? '+track_id IN ($marks)'
+            : '(track_id IS NULL OR track_id NOT IN ($marks))';
+    bool isWanted(Map<String, Object?> row) {
+      final route = row['track_id'];
+      return trackIds != null
+          ? listed!.contains(route)
+          : route == null || !listed!.contains(route);
+    }
+
     await _readAround(
       damaged,
       table: table.name,
@@ -801,10 +890,10 @@ final class DamagedRouteRestore {
       columns: table.readable,
       onDamage: onDamage,
       filter: filter,
-      filterArguments:
-          filter == null ? const <Object?>[] : trackIds ?? exceptTrackIds,
+      filterArguments: filter == null ? const <Object?>[] : routes,
       after: after,
-      store: (rows, last) async {
+      store: (found, last) async {
+        final rows = listed == null ? found : found.where(isWanted).toList();
         await turn?.call();
         await _within(transaction, (executor) async {
           await _insert(executor, table, rows, contextOffset);
@@ -871,9 +960,16 @@ final class DamagedRouteRestore {
     List<Map<String, Object?>> rows,
     int contextOffset,
   ) async {
+    final hasOldTexts = await _schema < 21;
     final values = <Map<String, Object?>>[
       for (final row in rows)
-        if (_restored(table, row, contextOffset) case final restored?) restored,
+        if (_restored(
+          table,
+          hasOldTexts ? _withoutErrorTexts(table.name, row) : row,
+          contextOffset,
+        )
+            case final restored?)
+          restored,
     ];
     if (values.isEmpty) return;
     if (table.name == 'track_points') await _segmentsFor(transaction, values);
@@ -951,6 +1047,84 @@ final class DamagedRouteRestore {
     'after_point_id',
   };
 
+  /// The schema the damaged file was written with, from its first page. One
+  /// that page does not tell counts as the oldest.
+  late final Future<int> _schema = () async {
+    try {
+      final file = await File(damagedPath).open();
+      try {
+        await file.setPosition(60);
+        final bytes = await file.read(4);
+        if (bytes.length < 4) return 0;
+        final version = ByteData.sublistView(bytes).getUint32(0);
+        return version > _newestSchema ? 0 : version;
+      } finally {
+        await file.close();
+      }
+    } on FileSystemException {
+      return 0;
+    }
+  }();
+
+  /// Above any schema this package will write: a number from a page that
+  /// was overwritten.
+  static const _newestSchema = 100000;
+
+  /// Versions before schema 21 stored the text of an error, which can name
+  /// an account, a server or a position. The upgrade removes it
+  /// ([RouteStorageStore.clearOldErrorTexts]); a file that is read here
+  /// never went through the upgrade.
+  static Map<String, Object?> _withoutErrorTexts(
+    String table,
+    Map<String, Object?> row,
+  ) {
+    switch (table) {
+      case 'track_points' when row['last_sync_error'] != null:
+        return <String, Object?>{...row, 'last_sync_error': null};
+      case 'upload_outbox' || 'trip_upload_outbox'
+          when row['last_error'] != null:
+        return <String, Object?>{...row, 'last_error': null};
+      case 'tracking_health_events':
+        final details = row['details_json'];
+        if (details is String &&
+            (details.contains('"error":') || details.contains('"message":'))) {
+          return <String, Object?>{...row, 'details_json': null};
+        }
+    }
+    return row;
+  }
+
+  /// Before schema 20, aborting a route left its Trip active for ever. The
+  /// upgrade ends a Trip whose every day was aborted and suspends one with a
+  /// recorded day; the same here, for the rows of [small].
+  static void _closeTripsOfAbortedRoutes(
+    Map<String, List<Map<String, Object?>>> small,
+  ) {
+    final trips = small['trips'];
+    final legs = small['trip_legs'];
+    final tracks = small['tracks'];
+    if (trips == null || legs == null || tracks == null) return;
+    final status = <Object?, Object?>{
+      for (final track in tracks) track['id']: track['status'],
+    };
+    for (var index = 0; index < trips.length; index += 1) {
+      final trip = trips[index];
+      if (trip['status'] != 'active' && trip['status'] != 'suspended') continue;
+      if (status[trip['current_leg_track_id']] != 'failed') continue;
+      final recorded = legs.any(
+        (leg) =>
+            leg['trip_id'] == trip['id'] &&
+            status[leg['track_id']] == 'completed',
+      );
+      trips[index] = <String, Object?>{
+        ...trip,
+        'status': recorded ? 'suspended' : 'failed',
+        'suspended_at': recorded ? trip['updated_at'] : null,
+        'ended_at': recorded ? null : trip['updated_at'],
+      };
+    }
+  }
+
   /// [row] as the new database stores it, or null when what a damaged page
   /// gave cannot be a fix.
   static Map<String, Object?>? _restored(
@@ -1023,19 +1197,31 @@ final class DamagedRouteRestore {
     List<Object?> filterArguments = const <Object?>[],
   }) async {
     final within = scope == null ? '' : '$scope AND ';
-    Future<int?> next(int position) async => ((await damaged.rawQuery(
+    Future<int?> next(int position) async {
+      final int? found;
+      try {
+        found = ((await damaged.rawQuery(
           'SELECT MIN($key) AS next FROM $table WHERE $within$key > ?',
           <Object?>[...scopeArguments, position],
         ))
                 .single['next'] as num?)
             ?.toInt();
+      } on DatabaseException {
+        throw const _Unreadable();
+      }
+      // A page that was written only in part can name a row that lies before:
+      // SQLite trusts the order of a table and reports nothing. Going back
+      // would read the same rows for ever.
+      if (found != null && found <= position) throw const _Unreadable();
+      return found;
+    }
 
     var position = after;
     while (true) {
       final int? found;
       try {
         found = await next(position);
-      } on DatabaseException {
+      } on _Unreadable {
         await onDamage?.call();
         final readable = await _nextReadable(next, position);
         if (readable == null) return;
@@ -1055,7 +1241,7 @@ final class DamagedRouteRestore {
             <Object?>[
               ...scopeArguments,
               position,
-              position + size,
+              _upTo(position, size),
               ...filterArguments,
             ],
           );
@@ -1068,10 +1254,22 @@ final class DamagedRouteRestore {
           if (size == 2) size = 1;
         }
       }
-      position += size;
-      if (rows != null) await store(rows, position);
+      final last = _upTo(position, size);
+      if (rows != null) await store(rows, last);
+      // No key lies behind the largest number. Counting on from it would
+      // start over at the first row, for ever.
+      if (last == _largestKey) return;
+      position = last;
     }
   }
+
+  /// A damaged page can give a key near it.
+  static const int _largestKey = 0x7fffffffffffffff;
+
+  /// [position] plus [step], and the largest key instead of a number that
+  /// has wrapped around.
+  static int _upTo(int position, int step) =>
+      position > _largestKey - step ? _largestKey : position + step;
 
   /// The first key after [position] that lies behind the damaged pages, or
   /// null when the table ends in them.
@@ -1083,10 +1281,12 @@ final class DamagedRouteRestore {
     var step = 1;
     int? found;
     while (true) {
+      // Nothing lies behind the largest key.
+      if (position > _largestKey - step) return null;
       try {
         found = await next(position + step);
         break;
-      } on DatabaseException {
+      } on _Unreadable {
         unreadable = step;
         step *= 2;
         if (step > 1 << 40) return null;
@@ -1097,12 +1297,17 @@ final class DamagedRouteRestore {
       try {
         found = await next(position + middle);
         step = middle;
-      } on DatabaseException {
+      } on _Unreadable {
         unreadable = middle;
       }
     }
     return found;
   }
+}
+
+/// SQLite could not say which row comes next, or named one that cannot be it.
+final class _Unreadable implements Exception {
+  const _Unreadable();
 }
 
 final class _Table {

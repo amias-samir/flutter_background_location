@@ -39,6 +39,14 @@ void main() {
       lab.recordFix();
       File(lab.databasePath).copySync('${lab.databasePath}.damaged');
 
+      final routes = <Object?>{
+        for (final row in await lab.query(
+          'SELECT id FROM tracks WHERE user_id = ?',
+          <Object?>[PhoneLab.firstOwner.userId],
+        ))
+          row['id'],
+      };
+
       var steps = 0;
       T? injected<T>(String name, T fault) {
         if (reached != null || steps++ != step) return null;
@@ -54,6 +62,16 @@ void main() {
 
       Future<List<String>> traces() async => <String>[
             ...await lab.placesOf(PhoneLab.firstOwner.userId),
+            // What the phone itself keeps: its preference files name no route
+            // of the person, and the days it counted say when they recorded.
+            if (lab.device.namedRoutes.any(routes.contains))
+              "the phone's preferences (${lab.device.state}, session "
+                  "${lab.device.trackId}, steps "
+                  "${lab.device.stepFinal?.trackId}, tap "
+                  "${lab.device.userAction?.trackId}, lease "
+                  "${lab.device.hasLease})",
+            if (lab.device.recordingDays.isNotEmpty)
+              'the days of the support report',
             for (final suffix in const <String>['', '-wal', '.damaged'])
               if (File('${lab.databasePath}$suffix') case final file
                   when file.existsSync() &&

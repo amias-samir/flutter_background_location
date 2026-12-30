@@ -23,6 +23,7 @@ points:
 | Exports contain stops and a route summary | Set `TrackExportOptions(includeStops: false)` if a reader of yours cannot handle them |
 | Export files are named after the route identifier | Pass `fileName` to keep your own names |
 | `exportTrack` and `deleteExport` report every problem as a `TrackingException`, for example `export_track_incomplete` | Catch that instead of `PlatformException` and `StateError` |
+| Start, Pause, Resume, Complete and `dispose()` report what they find at run time as a `TrackingException`: `no_current_track`, `invalid_state`, `tracking_already_active`, `track_not_found_in_owner_scope`, `route_storage_unavailable` (a full storage) and `native_call_timeout` | Catch that instead of `StateError`, `TimeoutException` and the database's own error |
 | `TrackingPermissionException` is a `TrackingException` now, with the code `not_ready` | Where you catch both, put it first |
 
 **Distance.** Routes recorded by 1.x are decided again in the background under

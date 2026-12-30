@@ -85,6 +85,11 @@ Future<void> configureTrackDatabase(Database database) async {
   await database.execute('PRAGMA temp_store = MEMORY');
 }
 
+/// Opens the route database the package keeps for itself, in place of the
+/// usual repository at that path, so that a test can watch and break it.
+@internal
+SqliteTrackRepository Function(String path)? ownRouteRepository;
+
 final class SqliteTrackRepository
     implements
         TrackRepository,
@@ -219,10 +224,24 @@ final class SqliteTrackRepository
   Database get _db {
     final value = _database;
     if (value == null || !value.isOpen) {
+      if (_openingFailed) {
+        throw const TrackingStorageException(
+          code: 'route_storage_unavailable',
+          message: 'The route database could not be opened. It is tried '
+              'again; the phone keeps every fix.',
+        );
+      }
       throw StateError('Track repository is not initialized.');
     }
     return value;
   }
+
+  /// Whether the database is open and ready.
+  bool get isOpen => _database?.isOpen ?? false;
+
+  /// The last [initialize] failed, so there is no database until the next
+  /// one works.
+  var _openingFailed = false;
 
   @override
   Stream<Track?> get currentTrackStream => Stream<Track?>.multi(
@@ -244,6 +263,25 @@ final class SqliteTrackRepository
   Future<void> initialize() async {
     if (_database?.isOpen ?? false) return;
     _closing = false;
+    if (_closed.isCompleted) _closed = Completer<void>();
+    try {
+      await _open();
+      _openingFailed = false;
+    } on Object {
+      // A database that is open but not complete would count as ready from
+      // now on: without the tables that were still to come, and without the
+      // routes of a damaged file. The next call starts over.
+      _openingFailed = true;
+      try {
+        await _closeDatabase();
+      } on Object {
+        _database = null;
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> _open() async {
     _database = await _withoutPrinting(
       () => _databaseFactory.openDatabase(
         path,
@@ -307,6 +345,7 @@ final class SqliteTrackRepository
     // Last, so the pass never competes with the open itself.
     final unfinished = await _anyUnfinished(restores);
     _routesIncomplete = unfinished;
+    await _noteCopies(restores);
     final restored = _routesRestored =
         unfinished ? _finishRestoring(restores) : Future<bool>.value(true);
     if (!unfinished) await _forgetOlderCopy(restores.last);
@@ -334,6 +373,18 @@ final class SqliteTrackRepository
       if (await restore.isUnfinished()) return true;
     }
     return false;
+  }
+
+  /// Says to the phone which damaged files it has to keep: one whose routes
+  /// are not all read never gets too old, and the 30 days of the others begin.
+  Future<void> _noteCopies(List<DamagedRouteRestore> restores) async {
+    for (final restore in restores) {
+      if (_damagedFileUnread || await restore.isUnfinished()) {
+        await restore.noteUnread();
+      } else {
+        await restore.noteRead();
+      }
+    }
   }
 
   /// A file replaced by a later damaged one is only kept until it is read.
@@ -387,6 +438,7 @@ final class SqliteTrackRepository
       }
       await _forgetOlderCopy(restores.last);
       _routesIncomplete = false;
+      await _noteCopies(restores);
       return true;
     } on Object {
       // The next opening goes on from here.
@@ -9256,6 +9308,10 @@ final class SqliteTrackRepository
   @override
   Future<int> failedUploadAttempts(TrackingOwner owner) =>
       RouteStorageStore.failedUploadAttempts(_db, owner);
+
+  @override
+  Future<Set<int>> daysOnlyOf(TrackingOwner owner, Iterable<int> days) =>
+      RouteStorageStore.daysOnlyOf(_db, owner, days);
 
   @override
   Future<void> eraseOwner(TrackingOwner owner) async {

@@ -2051,7 +2051,7 @@ work_packages:
   - id: AUD-32
     phase: AUD
     title: A damaged route database loses only what lies on damaged pages
-    release_gate: damage is found once a day; the file is set aside, read into a new database in the background and deleted only after that; a kill at any point loses nothing and nothing deleted comes back
+    release_gate: damage is found once a day; the file is set aside, read into a new database in the background and deleted only after that; a kill at any point loses nothing and nothing deleted comes back; 20 damaged pages of 20,000 fixes, overwritten, emptied or written only in part, cost at most 1 % of them, a page written only in part costs no more than its own rows, and the opening always returns; a copy that was not read to the end is kept however old it is, and its 30 days begin when it has been read
     required_before: next release
     evidence:
       - lib/src/storage/damaged_route_restore.dart
@@ -2085,6 +2085,141 @@ work_packages:
       - lib/src/application/upload_cadence.dart
       - test/upload_cadence_test.dart
       - example/integration_test/benchmark_app.dart
+  - id: AUD-35
+    phase: AUD
+    title: Checks as strict as the promise (round 3, step 1)
+    release_gate: the test phone behaves like Android around a command and may keep the route database itself, and the test waits for what the app asks the system about files; every fault-matrix scenario names the calls it must reach; storage, deleting and uploads are in the matrix; no error but a TrackingException with a registered code reaches a host from a command or a scenario of the fault matrix (a read while the route database is closed to be replaced still gives a StateError), and each code's recovery action is compared with the registry; guides and example are checked for casts and calls of 1.x; an opening of an up-to-date database, a page of the history and 100 waiting fixes have ceilings that fail the build; the benchmark app is built by CI and a run over a limit fails; the emulator checks fail when work ran without keeping the phone awake
+    required_before: next release
+    evidence:
+      - test/native_session_fake.dart
+      - test/phone_lab.dart
+      - test/watched_files.dart
+      - test/pipeline_budget_test.dart
+      - tool/quality/benchmark_result.dart
+      - test/benchmark_result_test.dart
+      - tool/emulator/android_checks.dart
+      - test/fault_matrix.dart
+      - test/fault_matrix_storage_test.dart
+      - test/fault_matrix_upload_test.dart
+      - test/raw_errors_test.dart
+      - test/phone_truth_test.dart
+      - tool/quality/check_docs.dart
+      - test/documentation_tools_test.dart
+      - test/quality_ledger_validator_test.dart
+  - id: AUD-36
+    phase: AUD
+    title: A command the phone took is finished as asked, and a damaged database never ends a recording
+    release_gate: a pause or stop Android needs longer for than the app waits fails with native_call_timeout and is finished by recovery, never stored as interrupted; an opening that failed half-way starts over; a recording whose route waits in an unread damaged copy goes on; abort and erase wait until the phone has stopped
+    required_before: next release
+    evidence:
+      - lib/src/application/native_calls.dart
+      - test/phone_truth_test.dart
+      - test/fault_matrix_end_test.dart
+      - test/fault_matrix_storage_test.dart
+      - test/erase_everything_faults_test.dart
+  - id: AUD-37
+    phase: AUD
+    title: The support report's days belong to the account that recorded them
+    release_gate: a report lists a day only when its account recorded on it and no other did; erasing everything of a person clears the days on the phone; the phone's preference files name no route once Dart took what waited for it
+    required_before: next release
+    evidence:
+      - android/src/main/kotlin/com/samir/flutter_background_location/CaptureMeter.kt
+      - android/src/test/kotlin/com/samir/flutter_background_location/CaptureMeterTest.kt
+      - android/src/test/kotlin/com/samir/flutter_background_location/RouteTracesTest.kt
+      - ios/flutter_background_location_tracker/Sources/flutter_background_location_tracker/CaptureMeter.swift
+      - example/ios/RunnerTests/PermissionRequestTests.swift
+      - lib/src/storage/route_storage_store.dart
+      - test/route_storage_test.dart
+  - id: AUD-38
+    phase: AUD
+    title: Stops as an Android phone samples them, to the end of the day
+    release_gate: a simulated phone samples a stop as Android does (a fix after 10 m, from minute 10 on without satellites, seconds to wake up) and every stop is found once without a split; the share of stops that end within 60 s is pinned per case and may only rise; before a Pause or Stop ends a capture at a stop, Android asks for one more fix, so the last stop of a day lasts until the day ends; a fix coarser than 100 m keeps no stop once the readings no longer say still; what a phone that misreports costs is pinned and may only improve
+    required_before: next release
+    evidence:
+      - test/simulated_route_support.dart
+      - test/accuracy_stops_test.dart
+      - test/accuracy_errors_test.dart
+      - lib/src/application/route_decision_engine.dart
+      - lib/src/domain/route_review.dart
+      - android/src/main/kotlin/com/samir/flutter_background_location/FinalFix.kt
+      - android/src/test/kotlin/com/samir/flutter_background_location/FinalFixTest.kt
+      - tool/emulator/android_checks.dart
+  - id: AUD-39
+    phase: AUD
+    title: Android never deletes the routes with a damaged page
+    release_gate: the route database is checked before it opens at any size when the check is due, and a check that takes longer than the app waits is done again after the opening; between two checks the phone keeps the file and its log open, and what Android's handler deletes at a damaged page is written out as the damaged copy and read back, also the fixes that were only in the log; an older log is never paired with the file, and a database its app closed and deleted stays deleted; a database that could not be kept is said (route_database_lost), also at the next start
+    required_before: next release
+    evidence:
+      - android/src/main/kotlin/com/samir/flutter_background_location/RouteDatabaseCheck.kt
+      - android/src/main/kotlin/com/samir/flutter_background_location/RouteDatabaseGuard.kt
+      - android/src/test/kotlin/com/samir/flutter_background_location/RouteDatabaseCheckTest.kt
+      - android/src/test/kotlin/com/samir/flutter_background_location/RouteDatabaseGuardTest.kt
+      - test/deleted_database_test.dart
+      - example/integration_test/route_database_move_test.dart
+  - id: AUD-40
+    phase: AUD
+    title: The Android notification says what its buttons do, and a wait is heard
+    release_gate: Stop asks a locked phone for the unlock from Android 12, Pause takes one tap and leaves the notice "Recording paused" until the route records or ends; without a label of the host the button reads "End day" for a day of a Trip and "Finish" otherwise; a route that begins to wait while no screen of the app is open, or within seconds before the last one is left, says so once with a sound, and the notice goes when it records again
+    required_before: next release
+    evidence:
+      - android/src/main/kotlin/com/samir/flutter_background_location/RecordingAlert.kt
+      - android/src/main/kotlin/com/samir/flutter_background_location/AppVisibility.kt
+      - android/src/test/kotlin/com/samir/flutter_background_location/TrackingConfigurationTest.kt
+      - test/notification_stop_trip_test.dart
+      - tool/emulator/android_checks.dart
+  - id: AUD-41
+    phase: AUD
+    title: An app with accounts names its owner once
+    release_gate: a start request or Trip query without an owner means the owner the controller was opened for, in the client and in the public fakes; a request that names another owner is refused with owner_scope_conflict
+    required_before: next release
+    evidence:
+      - lib/src/domain/tracking_start.dart
+      - lib/src/domain/trip_query.dart
+      - test/trip_fake_contract_test.dart
+  - id: AUD-42
+    phase: AUD
+    title: An Android export has the name the system gave it, and is deleted or said to be there
+    release_gate: an export whose name a file of another app has is reported under the name and path MediaStore gave it; a delete after which the file is still in the downloads throws delete_export_failed, in the plain and the managed export, and eraseEverything answers partial and tries again; the emulator check fails without either
+    required_before: next release
+    evidence:
+      - android/src/main/kotlin/com/samir/flutter_background_location/ExportPlace.kt
+      - android/src/test/kotlin/com/samir/flutter_background_location/ExportPlaceTest.kt
+      - lib/src/export/export_files.dart
+      - test/export_error_test.dart
+      - test/track_export_v2_service_test.dart
+      - tool/emulator/android_checks.dart
+  - id: AUD-43
+    phase: AUD
+    title: The support report can answer what field test 2 asks
+    release_gate: a day of the support report says how long the phone slept at stops, how many activity readings woke it and how often a recording gave up fixes in batches (Android), and how often the notice that a recording may have stopped came due or was pushed back late while the recording went on (iPhone); a day stored by the version before keeps its numbers; only counts and times are added
+    required_before: next release
+    evidence:
+      - android/src/main/kotlin/com/samir/flutter_background_location/CaptureMeter.kt
+      - android/src/test/kotlin/com/samir/flutter_background_location/CaptureMeterTest.kt
+      - ios/flutter_background_location_tracker/Sources/flutter_background_location_tracker/CaptureMeter.swift
+      - ios/flutter_background_location_tracker/Sources/flutter_background_location_tracker/RecordingNotifier.swift
+      - example/ios/RunnerTests/RecordingNotifierTests.swift
+      - example/ios/RunnerTests/PermissionRequestTests.swift
+      - test/stuck_session_test.dart
+  - id: AUD-44
+    phase: AUD
+    title: What the independent review found before field test 2
+    release_gate: Android keeps a route database that is deleted while the app uses it, from before the opening until the app says that it closes it, whatever a check finds, and takes over what an app that ended had written out; a half-written page of the routes costs a restore no route on another page; a file from before schema 21 comes back as the upgrade leaves its rows; a restore cut off at any statement measures its parts; a row numbered near the largest number ends the reading; a restore names at most 500 routes in one statement; a restarted app waits twice for a slow phone before it gives a stop up, and the lists hear when recovery finishes a command; a support report lists no day when the routes cannot be read, and a route left open counts until its newest fix; the damaged copies keep their mark through a move that is cut off (iPhone); the totals check counts fixes, parts and distance again from the fixes; every scenario of the fault matrix names the calls it reaches
+    required_before: next release
+    evidence:
+      - android/src/main/kotlin/com/samir/flutter_background_location/RouteDatabaseGuard.kt
+      - android/src/test/kotlin/com/samir/flutter_background_location/RouteDatabaseGuardTest.kt
+      - android/src/test/kotlin/com/samir/flutter_background_location/TrackingServiceLifecycleTest.kt
+      - ios/flutter_background_location_tracker/Sources/flutter_background_location_tracker/DamagedDatabaseCopy.swift
+      - example/ios/RunnerTests/RouteDatabaseFileTests.swift
+      - lib/src/storage/damaged_route_restore.dart
+      - test/damaged_database_test.dart
+      - test/deleted_database_test.dart
+      - test/phone_truth_test.dart
+      - test/route_storage_test.dart
+      - test/test_support.dart
+      - test/route_summary_test.dart
+      - test/fault_matrix.dart
   - id: AUD-FT1
     phase: AUD
     title: Physical field test of the audit fixes

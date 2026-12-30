@@ -188,6 +188,11 @@ final class TrackingSupportReport {
     'slowestSatelliteWakeMs',
     'asleepMs',
     'uncoveredWork',
+    'asleepAtStopMs',
+    'readings',
+    'batchesGivenUp',
+    'noticesDue',
+    'lateRenewals',
   ];
 
   final DateTime createdAt;
@@ -215,9 +220,17 @@ final class TrackingSupportReport {
   /// `alarms`, `lateAlarms` and `slowestAlarmMs`, `lowPowerMs` (long stops
   /// without satellites), and how long the satellites took to answer when one
   /// ended: `satelliteWakes`, `lateSatelliteWakes`, `slowestSatelliteWakeMs`.
-  /// `asleepMs` is how long the phone slept while it recorded, and
-  /// `uncoveredWork` counts work of this package that ran without keeping it
-  /// awake, which should stay 0.
+  /// `asleepMs` is how long the phone slept while it recorded,
+  /// `asleepAtStopMs` how much of that at stops, and `uncoveredWork` counts
+  /// work of this package that ran without keeping it awake, which should
+  /// stay 0. `readings` counts the activity readings, each of which wakes
+  /// the phone, and `batchesGivenUp` how often a recording stopped asking
+  /// for fixes in batches because the phone dropped most of them.
+  ///
+  /// An iPhone adds `noticesDue`, how often the notice "Recording may have
+  /// stopped" came due while the recording went on (it appeared, if the user
+  /// allows notices, and went away again), and `lateRenewals`, how often the
+  /// app did not run for more than six minutes without that.
   final List<Map<String, int>> recordingDays;
 
   Map<String, Object?> toRedactedMap() => <String, Object?>{

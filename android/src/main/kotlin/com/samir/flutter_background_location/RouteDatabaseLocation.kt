@@ -39,7 +39,8 @@ internal object RouteDatabaseLocation {
     }
 
     // One process can hold several Flutter engines, each opening the database.
-    private val lock = Any()
+    // [RouteDatabaseGuard] takes the same lock for the files it keeps open.
+    internal val lock = Any()
 
     /**
      * Finds the database whose usual place is [usual], and moves it when the
@@ -58,6 +59,7 @@ internal object RouteDatabaseLocation {
         settle: (File) -> String = ::settleLog,
         isDamaged: (File) -> Boolean = ::isUnreadable,
         nowMs: Long = System.currentTimeMillis(),
+        guard: RouteDatabaseGuard? = null,
     ): Placement = synchronized(lock) {
         val protected = File(noBackupFolder, usual.name)
         val wanted = if (includeInBackup) usual else protected
@@ -66,6 +68,11 @@ internal object RouteDatabaseLocation {
         try {
             wanted.parentFile?.mkdirs()
             for (file in listOf(wanted, other)) JournalRecovery.deleteExpired(file, nowMs)
+            // What Android deleted while the app had it open comes back as
+            // the damaged copy, before a new database takes its place.
+            for (file in listOf(wanted, other)) guard?.rescue(file, replacement = wanted)
+            // And what an app that ended in the middle of that had written.
+            for (file in listOf(wanted, other)) guard?.adopt(file, replacement = wanted)
             val current = current()
             if (current.exists() && isDamaged(current)) {
                 // Beside the new database, so the copy follows the backup choice.
@@ -80,15 +87,32 @@ internal object RouteDatabaseLocation {
         }
     }
 
-    /** Moves the closed, damaged [database] aside; true when its place is free. */
-    fun setAside(database: File): Boolean = synchronized(lock) {
+    /**
+     * Moves the closed, damaged [database] aside; true when its place is free.
+     * A database Android deleted at the damaged page is written out by
+     * [guard] instead, and whatever has its place by now stays.
+     */
+    fun setAside(database: File, guard: RouteDatabaseGuard? = null): Boolean = synchronized(lock) {
+        if (guard?.rescue(database) == true) return true
+        guard?.release()
+        if (!database.exists()) {
+            // Deleted, and written out before or lost: nothing is left to
+            // set aside, and the copies that are there stay what they are.
+            for (suffix in sidecars) sidecar(database, suffix).delete()
+            return true
+        }
         setAside(database, replacement = database, ::settleLog)
+    }
+
+    /** Folds the log of a closed database into it. */
+    internal fun settle(database: File) {
+        settleLog(database)
     }
 
     private fun setAside(database: File, replacement: File, settle: (File) -> String): Boolean {
         // Dart may still have routes to read from the copy before this one.
         for (place in setOf(database, replacement)) JournalRecovery.keepOlder(place, replacement)
-        if (!JournalRecovery.setAside(database, replacement)) return false
+        if (!JournalRecovery.setAside(database, replacement, unread = true)) return false
         try {
             // Dart reads the copy without a log, which older versions of
             // SQLite cannot use in a file they may only read.

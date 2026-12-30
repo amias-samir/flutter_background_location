@@ -23,6 +23,7 @@ void main() {
   runFaultMatrix(
     FaultScenario(
       'End day',
+      reaches: const <String>{'stop'},
       before: _record,
       command: (lab, arm) {
         arm(lab.app);
@@ -34,6 +35,7 @@ void main() {
   runFaultMatrix(
     FaultScenario(
       'Complete a Trip',
+      reaches: const <String>{'stop'},
       before: (lab) async => tripId = await _record(lab),
       command: (lab, arm) {
         arm(lab.app);
@@ -45,6 +47,7 @@ void main() {
   runFaultMatrix(
     FaultScenario(
       'Complete a Trip between two days',
+      reaches: const <String>{'isRunning', 'runtimeState'},
       before: (lab) async {
         tripId = await _record(lab);
         await lab.tracking.endCurrentDay();

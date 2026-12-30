@@ -9,6 +9,33 @@ import '../domain/tracking_error.dart';
 @visibleForTesting
 Duration? nativeCallLimit;
 
+/// Replaces the pause between two looks at a phone that is stopping, for
+/// tests of a phone that takes its time.
+@visibleForTesting
+Duration? nativeStopLook;
+
+/// Pause between two looks at a phone that was told to pause or stop. Android
+/// goes on recording for up to 4 seconds while it fetches its last fixes and
+/// steps.
+const _stopLook = Duration(milliseconds: 50);
+
+/// How often the app looks before it gives up: 5 seconds.
+const nativeStopLooks = 100;
+
+/// Longest time the app looks at a phone that is stopping. Its answers come
+/// at once as a rule; a phone that takes seconds over each would otherwise be
+/// watched for a quarter of an hour.
+const nativeStopWatchLimit = Duration(seconds: 15);
+
+/// Whether the app looks once more at a phone that is stopping, after [look]
+/// looks in the time [watched].
+bool looksAgainAtStop(int look, Duration watched) =>
+    look < nativeStopLooks && watched < nativeStopWatchLimit;
+
+/// Waits until the next look at a phone that is stopping.
+Future<void> untilNextStopLook() =>
+    Future<void>.delayed(nativeStopLook ?? _stopLook);
+
 /// Longest wait for the answer to a question.
 const _questionLimit = Duration(seconds: 10);
 

@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'stop_replay_support.dart';
+import 'test_support.dart';
 
 // FLT-02/07: fixes that queue up (a journal page, a delivery burst) are
 // stored in one transaction with one acknowledgement. Every stored row must
@@ -89,7 +90,7 @@ Future<Map<String, Object?>> _stored(StopReplay run) async {
     for (final segment in bundle.segments) ...segment.points,
   ]..sort((a, b) => a.sequence.compareTo(b.sequence));
   final summary = (await repository.routeSummary(run.trackId))!;
-  return <String, Object?>{
+  final stored = <String, Object?>{
     'points': <String>[
       for (final point in points)
         '${point.nativeEventId}|${point.sequence}|'
@@ -127,6 +128,12 @@ Future<Map<String, Object?>> _stored(StopReplay run) async {
       summary.lastFixAt,
     ],
   };
+  expect(
+    await totalsThatDiffer(repository, <String>[run.trackId]),
+    isEmpty,
+    reason: 'the totals each write kept are those of a recalculation',
+  );
+  return stored;
 }
 
 int _acknowledgementCalls(FakeTrackerAdapter adapter) =>

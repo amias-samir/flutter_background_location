@@ -21,6 +21,7 @@ void main() {
   runFaultMatrix(
     FaultScenario(
       'Pause',
+      reaches: const <String>{'pause'},
       before: _record,
       command: (lab, arm) {
         arm(lab.app);
@@ -32,6 +33,7 @@ void main() {
   runFaultMatrix(
     FaultScenario(
       'Complete',
+      reaches: const <String>{'stop'},
       before: _record,
       command: (lab, arm) {
         arm(lab.app);
@@ -43,6 +45,7 @@ void main() {
   runFaultMatrix(
     FaultScenario(
       'Complete after Pause',
+      reaches: const <String>{'stop'},
       before: (lab) async {
         await _record(lab);
         await lab.tracking.pauseCurrentTrack();

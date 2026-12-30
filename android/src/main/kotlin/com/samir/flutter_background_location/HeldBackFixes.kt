@@ -23,6 +23,9 @@ internal class HeldBackFixes {
         if (before == null || newest > before) newestMs = newest
     }
 
+    /** How old the newest position of this capture is at [nowMs]; null without one. */
+    fun newestAgeMs(nowMs: Long): Long? = newestMs?.let { (nowMs - it).coerceAtLeast(0L) }
+
     /**
      * Whether positions can still be on their way at [nowMs]. Without GPS they
      * never come, so nobody should wait for them for long.

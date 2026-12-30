@@ -484,7 +484,13 @@ void main() {
     await controller.startNewTrack(
       const TrackStartRequest(owner: _first, routeId: 'still recording'),
     );
-    await expectLater(controller.dispose(), throwsStateError);
+    await expectLater(
+      controller.dispose(),
+      throwsA(
+        isA<TrackingNativeException>()
+            .having((e) => e.code, 'code', 'invalid_state'),
+      ),
+    );
 
     final paused = expectLater(
       controller.sessionStream.map((session) => session.status.lifecycle),
@@ -538,14 +544,42 @@ void main() {
 
   test('a support report says what recording cost, and nothing else', () async {
     final controller = await open(LeasedFakeTracker(device));
+    await controller.startNewTrack(const TrackStartRequest(owner: _first));
+    await controller.completeCurrentTrack();
+    final today =
+        harness.now.millisecondsSinceEpoch ~/ Duration.millisecondsPerDay;
+    device.recordingDays
+      ..clear()
+      ..addAll(<Object?>[
+        // Nobody of this account recorded that day.
+        <Object?, Object?>{'epochDay': today - 3, 'recordingMs': 5},
+        <Object?, Object?>{
+          'epochDay': today,
+          'recordingMs': 3600000,
+          'lateDeliveries': 1,
+          'lowPowerMs': 600000,
+          'asleepAtStopMs': 1200000,
+          'readings': 700,
+          'batchesGivenUp': 1,
+          'noticesDue': 1,
+          'lateRenewals': 4,
+          'place': 'elsewhere',
+        },
+        'damaged',
+      ]);
     final report = await (controller as TrackingDiagnosticsController)
         .createSupportReport();
-    const days = <Map<String, int>>[
+    final days = <Map<String, int>>[
       {
-        'epochDay': 20000,
+        'epochDay': today,
         'recordingMs': 3600000,
         'lateDeliveries': 1,
         'lowPowerMs': 600000,
+        'asleepAtStopMs': 1200000,
+        'readings': 700,
+        'batchesGivenUp': 1,
+        'noticesDue': 1,
+        'lateRenewals': 4,
       },
     ];
     expect(report.recordingDays, days);

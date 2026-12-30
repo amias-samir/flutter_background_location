@@ -352,6 +352,18 @@ class ProviderRetryPolicyTest {
     }
 
     @Test
+    fun `the waiting notice sounds only for a route that waits unseen`() {
+        fun alerts(waiting: Boolean = true, starting: Boolean = false, appShown: Boolean = false) =
+            TrackingServiceLifecycle.alertsWaiting(waiting, starting, appShown)
+
+        assertTrue(alerts())
+        // Access is back and the capture starts in a moment.
+        assertFalse(alerts(starting = true))
+        assertFalse(alerts(appShown = true))
+        assertFalse(alerts(waiting = false))
+    }
+
+    @Test
     fun `retries back off and end after about two minutes`() {
         var total = 0L
         for (attempt in 1..ProviderRetryPolicy.maximumAttempts) {

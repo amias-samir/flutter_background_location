@@ -183,7 +183,7 @@ for example, `TrackingAccuracy.high.maximumAcceptedAccuracyMeters`.
 | `batchPointCount`, `batchMaxAge` | 25, 2 minutes | How often an optional uploader is called: whichever comes first. With these defaults only every 5 minutes while the app is hidden; values of your own always apply |
 | `iosTerminationRecoveryMode` | `significantChange` | Whether a route goes on by itself after iOS ended the app; `interrupted` leaves it to the user ([details](platform_setup.md#when-ios-takes-the-location-away-or-ends-the-app)) |
 | `androidNotificationTitle`, `androidNotificationText` | "Location tracking active", "Recording your route" | Text of the Android notification |
-| `androidNotificationPauseLabel`, `androidNotificationStopLabel` | "Pause", "Stop" | Text of its two buttons, for your language |
+| `androidNotificationPauseLabel`, `androidNotificationStopLabel` | "Pause"; "Finish", or "End day" during a multi-day Trip | Text of its two buttons, for your language. A text of your own for the second button is shown for both of its meanings; without one, translate the strings `flutter_background_location_finish` and `flutter_background_location_end_day` |
 
 Operating systems may batch, delay, coalesce, or skip callbacks. Shortening an
 interval does not guarantee that frequency. `high` and especially `precised`
@@ -208,8 +208,9 @@ New `high` and `precised` routes save more, without a setting:
 
 - **At a stop.** When what looked like leaving was none, such as walking to the
   next room, GPS goes back to the stop's rate after 90 seconds. After ten
-  minutes at one place the phone uses Wi-Fi and cells instead of satellites
-  (iPhone: 10 m accuracy), and the first hint of movement brings them back.
+  minutes at one place an Android phone uses Wi-Fi and cells instead of
+  satellites, and the first hint of movement brings them back. An iPhone
+  lowers its accuracy to 10 m there, which can keep the satellites on.
 - **On the move (Android).** While the app is hidden, fixes arrive in batches
   of 30 seconds. They are the same fixes; an app that is killed can lose the
   last batch. When the user opens the app they arrive one by one again.

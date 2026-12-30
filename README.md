@@ -458,8 +458,9 @@ on by itself, the user gets a notification, on iPhone only after allowing
 notifications. A route is never silently marked complete after an interruption.
 The details are in [Platform setup](https://github.com/amias-samir/flutter_background_location/blob/main/doc/platform_setup.md).
 
-**Stop** in the Android notification completes a single route. During a
-multi-day Trip it ends the day, and the Trip stays open.
+The second button of the Android notification reads **Finish** and completes a
+single route. During a multi-day Trip it reads **End day** and ends the day,
+and the Trip stays open. A locked phone asks for the unlock first.
 
 ### Known limits
 

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
+import 'package:flutter_background_location_tracker/src/application/native_calls.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'native_session_fake.dart';
@@ -447,6 +448,8 @@ void main() {
         lab.device.steps = 0;
         await lab.open();
         final before = await startRoute(lab);
+        // The phone counts from the moment its service records.
+        await lab.settle();
         lab.device.steps = 3441;
         lab.recordFix();
         await lab.settle();
@@ -454,6 +457,7 @@ void main() {
         expect(lab.device.stepFinal?.stepCount, 3441);
 
         final next = await startRoute(lab);
+        await lab.settle();
         lab.device.steps = 373;
         lab.recordFix();
         await lab.settle();
@@ -471,6 +475,7 @@ void main() {
         lab.device.steps = 0;
         await lab.open();
         final before = await startRoute(lab);
+        await lab.settle();
         lab.device.steps = 900;
         lab.recordFix();
         await lab.settle();
@@ -842,6 +847,186 @@ void main() {
         });
       });
     }
+
+    for (final complete in <bool>[false, true]) {
+      final command = complete ? 'Complete' : 'Pause';
+      test(
+          '$command: a phone that takes longer than the app waits is not '
+          'given up', () async {
+        await PhoneLab.run((lab) async {
+          await lab.open();
+          final trackId = await startRoute(lab);
+          lab.recordFix();
+          await lab.settle();
+          lab.app.tracker.faults[complete ? 'stop' : 'pause'] =
+              NativeFault.slow;
+          // Play services hand over the fix they held back.
+          LocationSample? last;
+          lab.device.whileStopping = (asked) {
+            if (asked == 0) last = lab.recordFix();
+          };
+          final changed = <String?>[];
+          final changes = lab.tracking.trackHistoryEvents.listen(
+            (event) => changed.add(event.trackId),
+          );
+          addTearDown(changes.cancel);
+          Object? error;
+          final outcome = (complete
+                  ? lab.tracking.completeCurrentTrack()
+                  : lab.tracking.pauseCurrentTrack())
+              .then<void>((_) {}, onError: (Object thrown) => error = thrown);
+          await outcome;
+          // The command returned without it, so nothing has changed yet.
+          expect(changed, isNot(contains(trackId)));
+          // The app says that it does not know yet, and what the phone does.
+          expect(
+            error,
+            isA<TrackingNativeException>()
+                .having((e) => e.code, 'code', 'native_call_timeout'),
+          );
+          await lab.settle();
+          // A second later the phone has stopped, and the route is what the
+          // user asked for.
+          expect(lab.device.capturing, isFalse);
+          expect(
+            (await route(lab, trackId)).status,
+            complete ? TrackStatus.completed : TrackStatus.paused,
+          );
+          expect(lab.session.isRecordingNow, isFalse);
+          expect(
+            lab.session.allowedActions.canResume,
+            complete ? isFalse : isTrue,
+          );
+          // Lists hear of it, although no command returned with it.
+          expect(changed, contains(trackId));
+          expect(
+            await lab.query(
+              'SELECT 1 FROM track_points WHERE native_event_id = ?',
+              <Object?>[last!.eventId],
+            ),
+            hasLength(1),
+          );
+          expect(await lab.lostFixes(), isEmpty);
+          expect(
+            await lab.query('SELECT 1 FROM pending_tracking_commands'),
+            isEmpty,
+          );
+        });
+      });
+    }
+
+    test(
+        'Pause: a phone that never stops goes on recording, and so does the app',
+        () async {
+      await PhoneLab.run((lab) async {
+        await lab.open();
+        final trackId = await startRoute(lab);
+        lab.recordFix();
+        await lab.settle();
+        lab.device.stopTakes = 1 << 30;
+        await expectLater(
+          lab.tracking.pauseCurrentTrack(),
+          throwsA(
+            isA<TrackingNativeException>()
+                .having((e) => e.code, 'code', 'native_call_timeout'),
+          ),
+        );
+        await lab.settle();
+        // After a second wait the command is given up.
+        expect(lab.device.capturing, isTrue);
+        expect((await route(lab, trackId)).status, TrackStatus.active);
+        expect(lab.session.isRecordingNow, isTrue);
+        expect(
+          await lab.query('SELECT 1 FROM pending_tracking_commands'),
+          isEmpty,
+        );
+        lab.recordFix();
+        // The phone pauses after all: that is what is stored.
+        lab.device.finishStopping();
+        await lab.settle();
+        expect((await route(lab, trackId)).status, TrackStatus.paused);
+        expect(lab.session.allowedActions.canResume, isTrue);
+        expect(await lab.lostFixes(), isEmpty);
+      });
+    });
+
+    test(
+        'Complete: an app that was started again waits twice for a slow '
+        'phone, as one that was not', () async {
+      await PhoneLab.run((lab) async {
+        await lab.open();
+        final trackId = await startRoute(lab);
+        lab.recordFix();
+        await lab.settle();
+        // The app ends before the phone hears of the stop; Android starts
+        // the service again, and it goes on recording.
+        lab.app.tracker.faults['stop'] = NativeFault.killedBefore;
+        unawaited(
+          lab.tracking.completeCurrentTrack().then<void>(
+                (_) {},
+                onError: (Object _) {},
+              ),
+        );
+        await lab.killed;
+        lab.device.restartService();
+        // Longer than one wait of the app.
+        lab.device.stopTakes = nativeStopLooks + 50;
+
+        await lab.open();
+        await lab.settle();
+        // Not given up after the first wait of this app: it tries again.
+        expect(
+          await lab.query('SELECT 1 FROM pending_tracking_commands'),
+          hasLength(1),
+        );
+        await lab.elapse(const Duration(minutes: 1));
+        await lab.settle();
+        // The phone stopped during the second wait, and the route is what
+        // the user asked for.
+        expect(lab.device.capturing, isFalse);
+        expect((await route(lab, trackId)).status, TrackStatus.completed);
+        expect(
+          await lab.query('SELECT 1 FROM pending_tracking_commands'),
+          isEmpty,
+        );
+        expect(await lab.lostFixes(), isEmpty);
+      });
+    });
+
+    test('a phone that is stopping is watched for a limited time', () {
+      expect(looksAgainAtStop(0, Duration.zero), isTrue);
+      expect(
+        looksAgainAtStop(nativeStopLooks - 1, const Duration(seconds: 5)),
+        isTrue,
+      );
+      expect(
+        looksAgainAtStop(nativeStopLooks, const Duration(seconds: 5)),
+        isFalse,
+      );
+      // Its answers take seconds each.
+      expect(looksAgainAtStop(2, nativeStopWatchLimit), isFalse);
+    });
+
+    test('Pause: one question the phone does not answer changes nothing',
+        () async {
+      await PhoneLab.run((lab) async {
+        await lab.open();
+        final trackId = await startRoute(lab);
+        lab.recordFix();
+        await lab.settle();
+        lab.device.stopTakes = 3;
+        // The first question after the phone took the pause.
+        var asked = -1;
+        lab.app.tracker.faultFor = (call) {
+          if (call == 'pause') asked = 0;
+          if (call != 'isRunning' || asked < 0) return null;
+          return asked++ == 0 ? NativeFault.refused : null;
+        };
+        await lab.tracking.pauseCurrentTrack();
+        expect((await route(lab, trackId)).status, TrackStatus.paused);
+        expect(lab.session.status.lifecycle, TrackerLifecycle.paused);
+      });
+    });
 
     test('a refused start leaves nothing recording', () async {
       await PhoneLab.run((lab) async {
@@ -1343,6 +1528,8 @@ void main() {
         final replayed = await lab.tracking.endCurrentDay(operationId: 'end-1');
         expect(replayed.leg.trackId, started.leg.trackId);
         expect(lab.session.isRecordingNow, isTrue);
+        // The phone's service records a moment after it answered.
+        await lab.settle();
         expect(lab.device.capturing, isTrue);
       });
     });
@@ -1393,9 +1580,10 @@ void main() {
         final completed = await lab.tracking.completeTrip(started.trip.id);
         expect(completed.trip.status, TripStatus.completed);
         expect(lab.device.trackId, other);
-        expect(lab.device.capturing, isTrue);
         expect(lab.session.currentTrack?.id, other);
         expect(lab.session.isRecordingNow, isTrue);
+        await lab.settle();
+        expect(lab.device.capturing, isTrue);
       });
     });
 

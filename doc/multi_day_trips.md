@@ -139,9 +139,11 @@ the user can continue it tomorrow or complete it in the app; a tap in the
 notification shade never finishes a whole journey. It works the same when the
 app is closed: the Trip is updated the next time it opens.
 
-Name the button to match, for example
-`TrackingConfig(androidNotificationStopLabel: 'End day')`. Stop still completes
-a route that `startNewTrack` started.
+The button says so by itself: it reads **End day** during a Trip and **Finish**
+for a route that `startNewTrack` started, which it still completes. Set
+`androidNotificationStopLabel` only when you want one text of your own for
+both. On a locked phone the button asks for the unlock first (Android 12 and
+later); **Pause** works with one tap and leaves a "Recording paused" notice.
 
 ## Route presentation
 
@@ -182,12 +184,10 @@ stored in the background (`session.unsavedFixCount`). `session.currentTrip` is
 the Trip to go on with, so there is nothing to keep in widget memory or shared
 preferences. Read the history in pages:
 
-<!-- sample: continues const trackingOwner -->
 ```dart
 Future<List<Trip>> loadRecentTrips() async {
-  final page = await tracking.listTripPage(
-    const TripQuery(owner: trackingOwner, limit: 20),
-  );
+  // The Trips of the owner the package was opened for.
+  final page = await tracking.listTripPage(const TripQuery(limit: 20));
   return page.items;
 }
 
@@ -195,7 +195,6 @@ Future<List<Trip>> loadOpenTrips() async {
   // Also those older than session.currentTrip.
   final page = await tracking.listTripPage(
     const TripQuery(
-      owner: trackingOwner,
       statuses: <TripStatus>{TripStatus.active, TripStatus.suspended},
     ),
   );

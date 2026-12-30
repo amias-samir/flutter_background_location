@@ -5,6 +5,8 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
 // ignore: implementation_imports
+import 'package:flutter_background_location_tracker/src/platform/native_tracker_adapter.dart';
+// ignore: implementation_imports
 import 'package:flutter_background_location_tracker/src/storage/sqlite_track_repository.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -149,11 +151,9 @@ void main() {
     );
   }, skip: !Platform.isAndroid);
 
-  testWidgets('one damaged page costs the fixes on it, not the routes', (
-    _,
-  ) async {
-    final name = 'damaged_${DateTime.now().microsecondsSinceEpoch}.sqlite';
-    final source = SqliteTrackRepository(path: '$databases/$name');
+  /// A finished route with [count] fixes in a new, closed database at [path].
+  Future<String> routeWithFixes(String path, int count) async {
+    final source = SqliteTrackRepository(path: path);
     await source.initialize();
     final trackId = await source.createTrack(
       userId: owner.userId,
@@ -161,7 +161,6 @@ void main() {
       config: const TrackingConfig(),
     );
     await source.markTrackActive(trackId);
-    const count = 2000;
     final random = math.Random(1);
     final start = DateTime.now().toUtc().subtract(const Duration(hours: 5));
     await source.ingestBatch((session) async {
@@ -190,12 +189,15 @@ void main() {
     });
     await source.completeTrack(trackId, reason: 'test');
     await source.close();
+    return trackId;
+  }
 
-    // The middle one of the pages that hold the fixes.
-    final file = File('$databases/$name');
+  /// Overwrites the middle one of the pages that hold the fixes in the
+  /// database [file], which may be open.
+  void damageFixes(File file) {
     final bytes = file.readAsBytesSync();
     final pageSize = bytes[16] * 256 + bytes[17];
-    final mark = ascii.encode('fix-');
+    const mark = 'fix-';
     final pages = <int>[
       for (var page = 1; page < bytes.length ~/ pageSize; page += 1)
         if (bytes[page * pageSize] == 0x0d &&
@@ -203,14 +205,40 @@ void main() {
                     .decode(
                       bytes.sublist(page * pageSize, (page + 1) * pageSize),
                     )
-                    .split(ascii.decode(mark))
+                    .split(mark)
                     .length >
                 3)
           page,
     ];
     final damaged = pages[pages.length ~/ 2] * pageSize;
-    bytes.fillRange(damaged, damaged + pageSize, 7);
-    file.writeAsBytesSync(bytes, flush: true);
+    final access = file.openSync(mode: FileMode.append);
+    try {
+      access.setPositionSync(damaged);
+      access.writeFromSync(List<int>.filled(pageSize, 7));
+      access.flushSync();
+    } finally {
+      access.closeSync();
+    }
+    final written = file.readAsBytesSync();
+    expect(written.length, bytes.length);
+    expect(written.sublist(damaged, damaged + pageSize), everyElement(7));
+  }
+
+  Future<int> fixesOf(TrackingController controller, String trackId) async {
+    final bundle = await controller.loadTrackBundle(trackId);
+    return bundle.segments.fold<int>(
+      0,
+      (sum, part) => sum + part.points.length,
+    );
+  }
+
+  testWidgets('one damaged page costs the fixes on it, not the routes', (
+    _,
+  ) async {
+    final name = 'damaged_${DateTime.now().microsecondsSinceEpoch}.sqlite';
+    const count = 2000;
+    final trackId = await routeWithFixes('$databases/$name', count);
+    damageFixes(File('$databases/$name'));
 
     final controller = await open(name);
     expect(filesOf(name), contains('no_backup/$name.damaged'));
@@ -219,13 +247,147 @@ void main() {
     var fixes = 0;
     final giveUp = DateTime.now().add(const Duration(seconds: 30));
     while (DateTime.now().isBefore(giveUp)) {
-      final bundle = await controller.loadTrackBundle(trackId);
-      fixes = bundle.segments.fold(0, (sum, part) => sum + part.points.length);
+      fixes = await fixesOf(controller, trackId);
       if (fixes >= count * 0.98) break;
       await Future<void>.delayed(const Duration(milliseconds: 200));
     }
     expect(fixes, inInclusiveRange(count * 0.98, count - 1));
     debugPrint('Restored on Android: $fixes of $count fixes');
+    await controller.dispose();
+  }, skip: !Platform.isAndroid);
+
+  // The database is checked once a day. In between, Android's own handler
+  // answers the first damaged page a read comes across by deleting the whole
+  // file. The package keeps the file and its log open, writes them out and
+  // reads the routes back. Only Android itself can show that: its handler,
+  // its file system and its SQLite.
+  testWidgets('a page damaged after the day\'s check costs its fixes, not the '
+      'routes', (_) async {
+    final name = 'damaged_${DateTime.now().microsecondsSinceEpoch}.sqlite';
+    // `--dart-define=fixes=120000` makes a database of 75 MiB.
+    const count = int.fromEnvironment('fixes', defaultValue: 2000);
+    // One route can be read whole up to 100,000 fixes.
+    final routes = <String>[
+      for (var route = 0; route * 50000 < count; route += 1)
+        await routeWithFixes(
+          '$databases/$name',
+          math.min(50000, count - route * 50000),
+        ),
+    ];
+    Future<int> fixesOfAll(TrackingController controller) async {
+      var fixes = 0;
+      for (final route in routes) {
+        fixes += await fixesOf(controller, route);
+      }
+      return fixes;
+    }
+
+    // Opened whole: the day's check has seen it.
+    final whole = await open(name);
+    expect(await fixesOfAll(whole), count);
+    await whole.dispose();
+    final file = File('$noBackup/$name');
+    final bytes = file.lengthSync();
+    damageFixes(file);
+    // Nothing looks again today, so only a read can find the page.
+    expect(
+      await NativeTrackerAdapter().isRouteDatabaseDamaged(file.path),
+      isFalse,
+    );
+
+    final opened = Stopwatch()..start();
+    final controller = await open(name);
+    var fixes = 0;
+    var refused = 0;
+    final giveUp = DateTime.now().add(const Duration(minutes: 3));
+    while (DateTime.now().isBefore(giveUp)) {
+      try {
+        fixes = await fixesOfAll(controller);
+        if (fixes >= count * 0.98 &&
+            File('${file.path}.damaged').existsSync()) {
+          break;
+        }
+      } on Object {
+        // Android closed the database and deleted it.
+        refused += 1;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    }
+    debugPrint(
+      'Deleted by Android and read back: $fixes of $count fixes, '
+      '${bytes ~/ 1024} KiB, ${opened.elapsed.inSeconds} s, '
+      '$refused reads refused',
+    );
+    expect(filesOf(name), contains('no_backup/$name.damaged'));
+    expect(fixes, inInclusiveRange(count * 0.98, count - 1));
+    for (final route in routes) {
+      expect((await controller.getTrack(route))?.status, TrackStatus.completed);
+    }
+    final issues = <String>{
+      for (final issue
+          in (controller as TrackingDiagnosticsController).currentHealth.issues)
+        issue.code,
+    };
+    expect(issues, contains('route_database_replaced'));
+    expect(issues, isNot(contains('route_database_lost')));
+    await controller.dispose();
+  }, skip: !Platform.isAndroid);
+
+  // SQLite does not fold its log into a database whose name is gone, and the
+  // log holds everything since the last checkpoint. Here that is a route the
+  // user deleted a moment before: without the log it would come back.
+  testWidgets('what was only in the log when Android deleted the database is '
+      'kept too', (_) async {
+    final name = 'damaged_${DateTime.now().microsecondsSinceEpoch}.sqlite';
+    const count = 2000;
+    final trackId = await routeWithFixes('$databases/$name', count);
+    final deleted = await routeWithFixes('$databases/$name', 5);
+
+    final controller = await open(name);
+    final file = File('$noBackup/$name');
+    expect((await controller.getTrack(deleted))?.status, TrackStatus.completed);
+    await controller.deleteTrack(deleted);
+    expect(await controller.getTrack(deleted), isNull);
+    expect(File('${file.path}-wal').lengthSync(), greaterThan(0));
+
+    damageFixes(file);
+    // Another connection reads the page from the disk, and Android deletes
+    // the database the app has open.
+    final reader = SqliteTrackRepository(
+      path: file.path,
+      singleInstance: false,
+    );
+    Object? refusal;
+    try {
+      await reader.initialize();
+      await reader.loadTrackBundle(trackId);
+    } on Object catch (error) {
+      refusal = error;
+    }
+    expect(refusal, isNotNull, reason: 'The damaged page was not read.');
+
+    var fixes = 0;
+    final giveUp = DateTime.now().add(const Duration(minutes: 1));
+    while (DateTime.now().isBefore(giveUp)) {
+      try {
+        fixes = await fixesOf(controller, trackId);
+        if (fixes >= count * 0.98 &&
+            File('${file.path}.damaged').existsSync()) {
+          break;
+        }
+      } on Object {
+        // Android closed the database and deleted it.
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    }
+    expect(filesOf(name), contains('no_backup/$name.damaged'));
+    expect(fixes, inInclusiveRange(count * 0.98, count - 1));
+    expect(await controller.getTrack(deleted), isNull);
+    try {
+      await reader.close();
+    } on Object {
+      // Android closed it already.
+    }
     await controller.dispose();
   }, skip: !Platform.isAndroid);
 }

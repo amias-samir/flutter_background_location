@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker_testing.dart';
 import 'package:flutter_background_location_tracker_example/main.dart';
+import 'package:flutter_background_location_tracker_example/messages.dart';
 import 'package:flutter_background_location_tracker_example/recorded_tracks_section.dart';
 import 'package:flutter_background_location_tracker_example/recording_card.dart';
 import 'package:flutter_background_location_tracker_example/tracking_controls.dart';
@@ -115,6 +116,15 @@ void main() {
         await recording(),
         (await recording())
           ..setCaptureBlocker(CaptureBlocker.locationServicesDisabled),
+        // The longest notice, and the one with a button.
+        (await recording())..setHealthIssues(const <TrackingHealthIssue>[
+          TrackingHealthIssue(code: 'routes_not_restored', blocking: false),
+        ]),
+        FakeTrackingTripController(
+          owner: owner,
+        )..setHealthIssues(const <TrackingHealthIssue>[
+          TrackingHealthIssue(code: 'background_refresh_off', blocking: false),
+        ]),
       ]) {
         await pumpHome(
           tester,
@@ -141,6 +151,105 @@ void main() {
       }
     });
   }
+
+  testWidgets('a warning of the package reaches the screen', (tester) async {
+    const full = TrackingHealthIssue(
+      code: TrackingHealthIssue.deviceStorageLow,
+      blocking: false,
+    );
+    const hole = TrackingHealthIssue(code: 'fixes_missing', blocking: false);
+    final controller = await recording()
+      ..setHealthIssues(const <TrackingHealthIssue>[hole, full]);
+    await pumpHome(tester, size: const Size(390, 844), controller: controller);
+
+    // One notice, for the most urgent, under the open route.
+    expect(find.byType(HealthNoticeCard), findsOneWidget);
+    expect(find.textContaining('The phone is almost full.'), findsOneWidget);
+    expect(find.textContaining('may have a hole'), findsNothing);
+    expect(
+      tester.getTopLeft(find.byType(HealthNoticeCard)).dy,
+      greaterThan(tester.getBottomLeft(find.byType(RecordingCard)).dy),
+    );
+    expect(find.text('Open settings'), findsNothing);
+
+    // It follows the package without a restart.
+    controller.setHealthIssues(const <TrackingHealthIssue>[hole]);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('may have a hole'), findsOneWidget);
+
+    // What the recording card says already, or what only support needs, is
+    // no notice.
+    controller.setHealthIssues(const <TrackingHealthIssue>[
+      TrackingHealthIssue(code: 'native_fix_stale', blocking: false),
+      TrackingHealthIssue(code: 'recovery_incomplete', blocking: false),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.byType(HealthNoticeCard), findsNothing);
+
+    // Positions that cannot be stored look like an error.
+    controller.setHealthIssues(const <TrackingHealthIssue>[
+      full,
+      TrackingHealthIssue(code: 'route_storage_unavailable', blocking: true),
+    ]);
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('The route cannot be stored right now.'),
+      findsOneWidget,
+    );
+    final context = tester.element(find.byType(HealthNoticeCard));
+    expect(
+      tester
+          .widget<Card>(
+            find.descendant(
+              of: find.byType(HealthNoticeCard),
+              matching: find.byType(Card),
+            ),
+          )
+          .color,
+      Theme.of(context).colorScheme.errorContainer,
+    );
+
+    // A setting that may end the recording comes with the way to it.
+    controller.setHealthIssues(const <TrackingHealthIssue>[
+      TrackingHealthIssue(code: 'background_refresh_off', blocking: false),
+    ]);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open settings'));
+    await tester.pumpAndSettle();
+    expect(
+      controller.calls.where((call) => call.method == 'openSettings').length,
+      1,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  test('every notice has a sentence, the most urgent first', () {
+    HealthNotice? of(List<String> codes) => healthNotice(<TrackingHealthIssue>[
+      for (final code in codes)
+        TrackingHealthIssue(code: code, blocking: code.startsWith('route_s')),
+    ]);
+
+    const order = <String>[
+      'route_storage_unavailable',
+      'native_journal_unhealthy',
+      TrackingHealthIssue.deviceStorageLow,
+      'route_database_lost',
+      'routes_not_restored',
+      'fixes_missing',
+      'background_refresh_off',
+    ];
+    final texts = <String>{};
+    for (var index = 0; index < order.length; index += 1) {
+      // Whatever else the package reports, in whatever order.
+      final notice = of(order.sublist(index).reversed.toList())!;
+      expect(texts.add(notice.text), isTrue, reason: order[index]);
+      expect(notice.text, endsWith('.'), reason: order[index]);
+      expect(notice.opensSettings, order[index] == 'background_refresh_off');
+      expect(notice.urgent, order[index] == 'route_storage_unavailable');
+    }
+    expect(of(<String>['uploads_failing', 'native_queue_pressure']), isNull);
+    expect(of(<String>[]), isNull);
+  });
 
   testWidgets('the open route shows how far, how long and which day', (
     tester,

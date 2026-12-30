@@ -19,6 +19,8 @@ import 'package:material_ui/material_ui.dart';
 /// Don't use `flutter run` on a phone with routes: it can remove the app. On
 /// an iPhone run the target from Xcode. The numbers appear on the screen, in
 /// the log (`benchmark:`) and in `benchmark.json` beside the app's files.
+/// `dart run tool/quality/benchmark_result.dart SERIAL` reads an Android
+/// phone's log and fails when a number is over its limit.
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final benchmark = _Benchmark();
@@ -43,7 +45,12 @@ final class _Benchmark extends ChangeNotifier {
   late final _phone = _JournalPhone();
   final _stalls = _Stalls();
 
+  /// The numbers that are over their limit.
+  int get over => results.where((result) => result.value > result.limit).length;
+
   Future<void> run() async {
+    // Where the reader of the log begins: the app may have run before.
+    debugPrint('benchmark: Started');
     try {
       _removeFiles();
       await _measure();
@@ -54,7 +61,11 @@ final class _Benchmark extends ChangeNotifier {
       _stalls.stop();
     }
     finished = true;
-    doing = error == null ? 'Finished' : 'Failed: $error';
+    doing = error != null
+        ? 'Failed: $error'
+        : over == 0
+        ? 'Finished'
+        : 'Finished, $over over the limit';
     final report = <String, Object?>{
       'mode': const bool.fromEnvironment('dart.vm.product')
           ? 'release'
@@ -63,6 +74,7 @@ final class _Benchmark extends ChangeNotifier {
           : 'debug',
       'system': Platform.operatingSystem,
       'error': error,
+      'passed': error == null && over == 0,
       'results': <Object?>[
         for (final result in results)
           <String, Object?>{

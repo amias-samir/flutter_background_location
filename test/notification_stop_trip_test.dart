@@ -94,6 +94,39 @@ void main() {
     await controller.dispose();
   });
 
+  test('the phone learns what its Stop does, so the button can say it',
+      () async {
+    final controller = await open();
+    final day =
+        await controller.startTrip(const TripStartRequest(routeId: 'valley'));
+    expect(device.stopEndsDay, isTrue, reason: 'a day of a Trip');
+    await controller.pauseCurrentTrack(reason: 'lunch');
+    device.killProcess();
+
+    // Another start of the app says it again, with a resume and with new
+    // settings: the phone takes what comes with them.
+    final resumed = await open();
+    await resumed.resumeCurrentTrack();
+    expect(device.stopEndsDay, isTrue);
+    device
+      ..killProcess()
+      ..restartService();
+    final again = await open();
+    await (again as TrackingConfigurationController).updateTrackingConfig(
+      const TrackingConfig(androidNotificationText: 'On the way'),
+    );
+    expect(device.config!.androidNotificationText, 'On the way');
+    expect(device.stopEndsDay, isTrue);
+    await again.completeTrip(day.trip.id);
+
+    await again.startNewTrack(
+      const TrackStartRequest(owner: _owner, routeId: 'single'),
+    );
+    expect(device.stopEndsDay, isFalse, reason: 'a route on its own');
+    await again.completeCurrentTrack();
+    await again.dispose();
+  });
+
   test('a Stop tapped while the app was dead ends the day once', () async {
     final first = await open();
     final started =

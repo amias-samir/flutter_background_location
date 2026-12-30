@@ -190,6 +190,71 @@ void main() {
       }
     });
 
+    // Leaving a long stop, where the satellites are off: for a minute or two
+    // the phone knows its position only from cell towers, to within several
+    // hundred metres. Such a fix lies "within its accuracy" of the place for
+    // kilometres, so it must not say that the phone is still there.
+    test('cell-tower fixes on the way out do not keep the stop, $who', () {
+      for (var seed = 0; seed < 200; seed += 1) {
+        final random = math.Random(seed);
+        final speed = seed.isEven ? 1.4 : 6 + random.nextDouble() * 10;
+        final riding = speed > 3;
+        final moving = riding
+            ? TrackingActivityType.inVehicle
+            : TrackingActivityType.walking;
+        final route = _stopped(permission: permission);
+        const left = 1205;
+        // One to three positions from cell towers, a minute apart.
+        final coarse = 1 + seed % 3;
+        for (var i = 1; i <= coarse; i += 1) {
+          final second = left + i * 60;
+          final accuracy = 400 + random.nextDouble() * 800;
+          route.add(_fix(
+            second,
+            (
+              east: speed * i * 60 + gaussian(random) * accuracy / 3,
+              north: gaussian(random) * accuracy / 3,
+            ),
+            accuracy: accuracy,
+            speed: 0,
+            speedAccuracy: 0,
+            activity: permission ? _reading(moving, second - 20, 95) : _refused,
+            readings: permission
+                ? <ActivitySnapshot>[
+                    for (var at = second - 50; at < second; at += 15)
+                      _reading(moving, at, 95),
+                  ]
+                : const <ActivitySnapshot>[],
+          ));
+        }
+        final awake = left + coarse * 60 + 10;
+        for (var second = awake; second <= awake + 120; second += 5) {
+          route.add(_fix(
+            second,
+            (
+              east: speed * (second - left) + gaussian(random) * 3,
+              north: gaussian(random) * 3,
+            ),
+            accuracy: 4,
+            speed: speed + gaussian(random) * 0.2,
+            speedAccuracy: 0.4,
+            activity: permission ? _reading(moving, second, 95) : _refused,
+          ));
+        }
+        final trip = 'trip $seed, $coarse cell fixes, ${speed.round()} m/s';
+        expect(route.splits, isEmpty, reason: trip);
+        expect(route.stops, hasLength(1), reason: trip);
+        // By the last fix at the place, or by the first reading that said
+        // moving. After one minute on foot the first good fix says it, as it
+        // would without the fix from the cell towers.
+        expect(
+          secondsOf(route.stops.single.endedAt!),
+          lessThanOrEqualTo(coarse == 1 && !riding ? awake : left + 15),
+          reason: trip,
+        );
+      }
+    });
+
     // The phone rides away while it is silent for forty minutes.
     test('a stop left during an outage ends when it was left, $who', () {
       for (final speedAccuracy in const <double>[0.4, 1.84, 2.5]) {
@@ -226,4 +291,193 @@ void main() {
       }
     });
   }
+
+  for (final phone in _misreporting) {
+    test(
+        'a phone that misreports during ${phone.seconds ~/ 60} minutes after '
+        '${phone.how}, ${phone.who}', () {
+      final riding = phone.speed > 3;
+      final length = phone.speed * 600;
+      var found = 0;
+      final added = <double>[];
+      for (var seed = 1; seed <= 200; seed += 1) {
+        final trip = SimulatedTrip(
+          seed,
+          length: length,
+          speed: phone.speed,
+          shortestLeg: riding ? 60 : 40,
+          longestLeg: riding ? 300 : 140,
+          waits: <SimulatedWait>[
+            (atMeters: length / 2, seconds: phone.seconds),
+          ],
+        );
+        final route = SimulatedRecording.of(
+          trip,
+          SimulatedPhone(
+            vehicle: riding,
+            speedAccuracy: seed % 4 < 2 ? 0.4 : 1.8,
+            evidence: phone.evidence,
+            waitNoise: 6,
+            stopSampling: phone.sampling,
+            misreports: true,
+          ),
+          seed,
+        ).route;
+        expect(route.splits, isEmpty, reason: 'trip $seed was split');
+        if (route.stops.length == 1) found += 1;
+        added.add(route.distanceMeters - trip.length);
+      }
+      expect(
+        found,
+        greaterThanOrEqualTo(phone.found),
+        reason: 'trips of 200 with their one stop',
+      );
+      expect(
+        quantile(added, .95),
+        lessThanOrEqualTo(phone.addedMeters),
+        reason: 'metres the stop adds to 19 trips in 20',
+      );
+    });
+  }
 }
+
+// A phone that knows less than it says while it lies still: its position
+// wanders 30 to 80 m from the place within minutes, it calls that 3 to 5
+// times more accurate than it is, and its speed follows the wandering. To the
+// rules that is somebody walking about slowly, so they lose stops and count
+// the wandering as distance. No route is split.
+//
+// A weakness, written down so that it can only get better: of 200 trips at
+// least [found] show their one stop, and 19 in 20 gain at most [addedMeters].
+// A number in [found] may only rise, one in [addedMeters] only fall.
+const _misreporting = <({
+  String how,
+  double speed,
+  int seconds,
+  String who,
+  SimulatedEvidence evidence,
+  SimulatedStopSampling sampling,
+  int found,
+  int addedMeters,
+})>[
+  (
+    how: 'a ride',
+    speed: 8,
+    seconds: 420,
+    who: 'with readings',
+    evidence: SimulatedEvidence.readings,
+    sampling: SimulatedStopSampling.steady,
+    found: 178,
+    addedMeters: 83
+  ),
+  (
+    how: 'a ride',
+    speed: 8,
+    seconds: 1200,
+    who: 'with readings',
+    evidence: SimulatedEvidence.readings,
+    sampling: SimulatedStopSampling.steady,
+    found: 190,
+    addedMeters: 312
+  ),
+  (
+    how: 'a walk',
+    speed: 1.3,
+    seconds: 420,
+    who: 'with readings',
+    evidence: SimulatedEvidence.readings,
+    sampling: SimulatedStopSampling.steady,
+    found: 180,
+    addedMeters: 137
+  ),
+  (
+    how: 'a walk',
+    speed: 1.3,
+    seconds: 1200,
+    who: 'with readings',
+    evidence: SimulatedEvidence.readings,
+    sampling: SimulatedStopSampling.steady,
+    found: 186,
+    addedMeters: 366
+  ),
+  (
+    how: 'a ride',
+    speed: 8,
+    seconds: 420,
+    who: 'as Android samples a stop',
+    evidence: SimulatedEvidence.readings,
+    sampling: SimulatedStopSampling.android,
+    found: 137,
+    addedMeters: 120
+  ),
+  (
+    how: 'a ride',
+    speed: 8,
+    seconds: 1200,
+    who: 'as Android samples a stop',
+    evidence: SimulatedEvidence.readings,
+    sampling: SimulatedStopSampling.android,
+    found: 187,
+    addedMeters: 335
+  ),
+  (
+    how: 'a walk',
+    speed: 1.3,
+    seconds: 420,
+    who: 'as Android samples a stop',
+    evidence: SimulatedEvidence.readings,
+    sampling: SimulatedStopSampling.android,
+    found: 157,
+    addedMeters: 153
+  ),
+  (
+    how: 'a walk',
+    speed: 1.3,
+    seconds: 1200,
+    who: 'as Android samples a stop',
+    evidence: SimulatedEvidence.readings,
+    sampling: SimulatedStopSampling.android,
+    found: 182,
+    addedMeters: 400
+  ),
+  (
+    how: 'a ride',
+    speed: 8,
+    seconds: 420,
+    who: 'without the permission',
+    evidence: SimulatedEvidence.refused,
+    sampling: SimulatedStopSampling.steady,
+    found: 65,
+    addedMeters: 198
+  ),
+  (
+    how: 'a ride',
+    speed: 8,
+    seconds: 1200,
+    who: 'without the permission',
+    evidence: SimulatedEvidence.refused,
+    sampling: SimulatedStopSampling.steady,
+    found: 114,
+    addedMeters: 603
+  ),
+  (
+    how: 'a walk',
+    speed: 1.3,
+    seconds: 420,
+    who: 'without the permission',
+    evidence: SimulatedEvidence.refused,
+    sampling: SimulatedStopSampling.steady,
+    found: 63,
+    addedMeters: 267
+  ),
+  (
+    how: 'a walk',
+    speed: 1.3,
+    seconds: 1200,
+    who: 'without the permission',
+    evidence: SimulatedEvidence.refused,
+    sampling: SimulatedStopSampling.steady,
+    found: 123,
+    addedMeters: 644
+  ),
+];

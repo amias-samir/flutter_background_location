@@ -24,7 +24,9 @@
   - `session.currentTrip` is the Trip of the day, or the one waiting for its
     next day. `allowedActions` gained `canEndDay`, `canContinueTrip` and
     `canCompleteTrip`.
-  - An app without accounts leaves `owner` out (`TrackingOwner.local`).
+  - An app without accounts leaves `owner` out (`TrackingOwner.local`). An
+    app with accounts passes it to `open()` only: a `TrackStartRequest` or
+    `TripQuery` without an owner means the one the package was opened for.
   - `currentSession` is up to date when a command returns.
 - **Guides that cannot go stale.** The README holds a complete app that CI
   builds for both systems. CI also compiles every sample, and fails when a link
@@ -38,12 +40,49 @@
   `TrackingException` with a code; Android's `PlatformException` and the
   `StateError` for an unfinished route are gone. `TrackingPermissionException`
   is a `TrackingException` with the code `not_ready`.
+  - Start, Pause, Resume, Complete and `dispose()` do the same for what they
+    find at run time: `no_current_track` for a route that ended a moment ago,
+    `invalid_state` for Pause on a route that is not recording and for
+    `dispose()` while one is, `tracking_already_active`,
+    `track_not_found_in_owner_scope`, and `route_storage_unavailable` when the
+    storage is full, also from `open()`. No `StateError`, `TimeoutException`
+    or database error reaches the app for these any more.
+- Fixed: a Pause or Stop that Android took and needed longer for than the app
+  waited was reported with a `TimeoutException` and then forgotten, and the
+  route ended as interrupted when the phone stopped. The command now fails
+  with `native_call_timeout` and is kept: the route is paused or completed as
+  asked once the phone has stopped. One status question that fails while the
+  phone stops no longer ends the command either.
+- Fixed: aborting a route could drop the last fixes the phone still held when
+  they could not be read at that moment. The abort now fails and the fixes
+  stay on the phone.
 - Fixed: on iOS, two files exported at the same time under one name could
   replace each other.
+- Fixed: on Android 10 and later an export could be reported under a name it
+  does not have. When a file of that name is left from before the app was
+  installed anew, Android numbers the new one (`walk (1).gpx`); the result now
+  has that name and the path of the user who runs the app. Deleting such an
+  export found nothing and said nothing.
+  - `deleteExport`, `deleteTripExport` and `deleteManagedExport` throw
+    `delete_export_failed` when the file is still in the downloads afterwards,
+    which is so for a file the app wrote before it was installed anew.
+    `eraseEverything` then answers `partial` and tries again at the next
+    erase. Android 10 cannot see such a file and reports it as gone.
+- Fixed: on Android a stop that Pause, End day or Complete ended could end at
+  its last position, up to 40 minutes before the tap, or be missing, because a
+  phone that lies still sends no position. The package now asks for one more
+  before it stops recording at a stop.
+- Fixed: after a long stop, positions from cell towers (hundreds of metres
+  wide) on the way out no longer count as "still at the stop". The stop ends
+  when it was left, not minutes later.
 - **Changed: the Android notification's Stop ends the day of a multi-day
   Trip** and leaves the Trip open. It still completes a route started on its
-  own. `androidNotificationPauseLabel` and `androidNotificationStopLabel` name
-  the two buttons.
+  own. The button says which: it reads "End day" during a Trip and "Finish"
+  otherwise, unless `androidNotificationStopLabel` names it
+  (`androidNotificationPauseLabel` names the other one). On a locked phone it
+  asks for the unlock first (Android 12 and later). Pause still takes one
+  tap, and leaves a "Recording paused" notice until the route is resumed or
+  ended.
 - **Changed: routes are left out of phone backups** (Google and iCloud) unless
   `TrackingConfiguration.includeRoutesInBackup` is set. On Android the
   database moves once to the no-backup folder.
@@ -52,7 +91,8 @@
     is withdrawn, a route waits instead of ending, and goes on by itself in a
     new segment. `session.isRecordingNow` and `session.captureBlocker` say
     what is wrong, `openSetupSettings()` opens the page that fixes it, and the
-    Android notification names the cause.
+    Android notification names the cause. When it happens while the app is not
+    on screen, a second notification says so with a sound.
   - When a recording ends by itself, the user is told: on Android with a
     notification in its own channel, on iOS with a notice that appears even
     when iOS has ended the app. `prepareToRecord()` asks an iPhone user once
@@ -131,11 +171,19 @@
     shown or logged. The upgrade removes those older versions stored.
   - `tracking.storage.eraseEverything()` removes everything of one person from
     the phone, as both stores ask for when an account is deleted. Other
-    accounts keep their routes.
+    accounts keep their routes. The days of the support report
+    (`recordingDays`) go as well, and a report lists a day only for the
+    account that recorded on it alone, and none while the routes cannot be
+    read.
+  - Aborting or erasing a route that is being recorded waits until the phone
+    has stopped. Before, one status question that failed let it report
+    "completed" while the phone recorded for some more seconds.
   - What is deleted is overwritten in the database, its log and the phone's
-    store of waiting fixes, and erasing a route also deletes the copies of a
-    damaged database. Erasing first ends exports that still run and removes
-    the unfinished files of earlier ones.
+    store of waiting fixes. Erasing also deletes the copies of a damaged
+    database once they have been read. One that has not been read is kept,
+    because other routes are only in it; the erased person is remembered, so
+    that nothing of them returns from it. Erasing first ends exports that
+    still run and removes the unfinished files of earlier ones.
 - **Less storage** (route database schema 21).
   - A route takes about half the space. Older routes are converted in the
     background, without changing a recorded value; on iOS the database file of
@@ -151,9 +199,11 @@
 - **Less battery** for new routes. Routes that are already recording keep
   their rules.
   - At a stop, GPS goes back to the low rate 90 seconds after a false alarm,
-    such as walking to the next room, and long stops need no satellites until
-    something moves. `high` samples stops every 15 seconds after 10 m (preset
-    definition 7, sampling policy 3), so a departure is noticed sooner.
+    such as walking to the next room. On Android, long stops need no
+    satellites until something moves; an iPhone lowers its accuracy to 10 m
+    there, which can keep them on. `high` samples stops every 15 seconds after
+    10 m (preset definition 7, sampling policy 3), so a departure is noticed
+    sooner.
   - Android: a recording no longer keeps the processor awake throughout. It
     does so only for its work and lets the phone sleep in between. A phone
     that wakes up too late is noticed, and is kept awake as before.
@@ -173,11 +223,19 @@
 - **iOS exports work on real devices.** They go to
   `Documents/flutter_background_location` and are left out of backups unless
   `includeRoutesInBackup` is set.
+- The example app shows what the package warns about: one notice under the
+  open route for a phone that is full, routes that were lost or are not
+  complete after a damage, positions that could not be stored, and Background
+  App Refresh that is off.
 - The support report names the device, the system and package version and why
   Android last ended the app. `recordingDays` says what recording cost on each
   of the last seven days: recording time, time at stops and, on Android, how
-  long the processor was kept awake, how long the phone slept, how long stops
-  needed no satellites and how late fixes arrived.
+  long the processor was kept awake, how long the phone slept (also at stops
+  alone), how long stops needed no satellites, how late fixes arrived, how
+  many activity readings woke the phone and how often a recording gave up
+  fixes in batches. An iPhone says how often the notice "Recording may have
+  stopped" came due although the recording went on, and how often the app
+  did not run for more than six minutes.
 - An upload that never returns is tried again after `uploadLeaseDuration`
   instead of blocking the others.
 - **Fixed: situations after which no route could be started.**
@@ -192,11 +250,20 @@
   - A damaged native journal or route database is set aside for 30 days
     instead of being deleted or blocking the app
     (`native_journal_repaired`, `route_database_replaced`). Damage is looked
-    for once a day before the database opens. Every readable route moves into
-    the new database in the background, so one damaged page costs the fixes on
-    it and not the history; the route being recorded goes on. The damaged file
-    is only deleted once it has been read, also when the new database is
-    damaged meanwhile.
+    for once a day before the database opens, whatever its size. In between,
+    Android itself deletes a database at the first damaged page a read comes
+    across: the package keeps the file and its log open from before it opens
+    the database, writes them out whatever a check finds, and reads the routes
+    back in the same way. When the phone could not keep them,
+    as when it is full, the health report says that the earlier routes are
+    gone (`route_database_lost`). Every readable route moves into
+    the new database in the background, so one damaged page costs what is on
+    it and not the history, also a page that was written only in part; the
+    route being recorded goes on, also when the
+    phone is full at that moment and the new database can only be made or
+    filled a moment later. The damaged file is only deleted once it has been
+    read, also when the new database is damaged meanwhile: its 30 days begin
+    when the last route is out of it, however long that takes.
   - A route whose fixes are not all back yet is not uploaded, exported or
     deleted as incomplete (`routes_not_restored`).
   - Fixes left over from one route are never stored in another one, and Android

@@ -62,6 +62,104 @@ start();
     });
   });
 
+  group('what the guides and the example should no longer show', () {
+    test('a sample knows its headings, and a comment in a block is none', () {
+      final samples = samplesIn('doc/a.md', '''
+# Guide
+
+## Recording
+
+```shell
+# not a heading
+```
+
+### Start
+
+```dart
+await tracking.startNewTrack();
+```
+
+## Export
+
+```dart
+await tracking.exports.share(id);
+```
+''');
+
+      expect(samples[0].headings, <String>['Guide', 'Recording', 'Start']);
+      expect(samples[1].headings, <String>['Guide', 'Export']);
+    });
+
+    test('calls of 1.x count outside a section about 1.x', () {
+      final samples = <DocSample>[
+        ...samplesIn('doc/a.md', '''
+## Recording
+
+```dart
+await tracking.pauseTrack(trackId: id);
+```
+
+<!-- sample: continues pauseTrack -->
+```dart
+await tracking.pause();
+```
+
+```dart
+class Uploader {
+  Future<void> completeTrack(Track track) async {}
+}
+```
+
+## Calls from 1.x
+
+### Ending
+
+```dart
+await tracking.completeTrack(trackId: id);
+```
+'''),
+        ...samplesIn('MIGRATION.md', '''
+```dart
+await tracking.startTrack();
+```
+'''),
+      ];
+
+      expect(olderCallsByFile(samples), <String, int>{'doc/a.md': 1});
+    });
+
+    test('casts to an optional interface are counted by file', () {
+      final casts = castsByFile(<String, String>{
+        'example/lib/a.dart': '''
+final trips = tracking as MultiDayTripController;
+final map = (tracking as TrackingMapController).loadRouteMap(id);
+final steps = tracking as StepCounterDiagnosticsController;
+final text = controller as TextEditingController;
+''',
+        'example/lib/b.dart': 'final trips = tracking.summaries;',
+      });
+
+      expect(casts, <String, int>{'example/lib/a.dart': 3});
+    });
+
+    test('a count may only be the known one', () {
+      expect(
+        notAsKnown(
+          'casts',
+          <String, int>{'a.dart': 3, 'b.dart': 1, 'c.dart': 2},
+          <String, int>{'a.dart': 2, 'b.dart': 4, 'c.dart': 2, 'd.dart': 1},
+        ),
+        <String>[
+          'a.dart: 3 casts, 2 are known. Remove the new ones.',
+          'b.dart: 1 casts, 4 are known. Lower the number in '
+              'tool/quality/check_docs.dart.',
+          'd.dart: 0 casts, 1 are known. Lower the number in '
+              'tool/quality/check_docs.dart.',
+        ],
+      );
+    });
+  });
+
   test('links must lead to a file and a heading', () {
     final broken = brokenLinks(<String, String>{
       'README.md': '''

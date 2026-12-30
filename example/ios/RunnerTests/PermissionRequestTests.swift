@@ -295,6 +295,16 @@ final class CaptureMeterTests: XCTestCase {
     wall += minutes * minute
   }
 
+  private func day(
+    _ epochDay: Int64, recordingMs: Int64, stopProfileMs: Int64, noticesDue: Int64 = 0,
+    lateRenewals: Int64 = 0
+  ) -> [String: Int64] {
+    [
+      "epochDay": epochDay, "recordingMs": recordingMs, "stopProfileMs": stopProfileMs,
+      "noticesDue": noticesDue, "lateRenewals": lateRenewals,
+    ]
+  }
+
   func testItCountsRecordingAndStopsAndGoesOnAfterARestart() {
     let meter = makeMeter()
     pass(minutes: 30)
@@ -311,7 +321,48 @@ final class CaptureMeterTests: XCTestCase {
     next.save()
     XCTAssertEqual(
       CaptureMeter.stored(in: defaults),
-      [["epochDay": 20_000, "recordingMs": 35 * minute, "stopProfileMs": 10 * minute]])
+      [day(20_000, recordingMs: 35 * minute, stopProfileMs: 10 * minute)])
+  }
+
+  func testItCountsNoticesPushedBackLateAndReadsADayFromBeforeThem() {
+    // As the version before these counts stored a day.
+    defaults.set(
+      [["epochDay": 19_999, "recordingMs": 5, "stopProfileMs": 1]],
+      forKey: "flutter_background_location.recording_days")
+    let meter = makeMeter()
+    meter.note(recording: true, stopProfile: true)
+    pass(minutes: 70)
+    meter.noticePushedBack(due: true)
+    meter.noticePushedBack(due: false)
+    meter.noticePushedBack(due: false)
+    meter.save()
+    XCTAssertEqual(
+      CaptureMeter.stored(in: defaults),
+      [
+        day(19_999, recordingMs: 5, stopProfileMs: 1),
+        day(
+          20_000, recordingMs: 70 * minute, stopProfileMs: 70 * minute, noticesDue: 1,
+          lateRenewals: 2),
+      ])
+    XCTAssertTrue(JSONSerialization.isValidJSONObject(DeviceReport.map(userDefaults: defaults)))
+  }
+
+  func testErasingForgetsTheDaysAndCountsOnFromThere() {
+    let meter = makeMeter()
+    meter.note(recording: true, stopProfile: false)
+    pass(minutes: 30)
+    meter.save()
+    XCTAssertEqual(CaptureMeter.stored(in: defaults).count, 1)
+
+    meter.clear()
+    XCTAssertTrue(CaptureMeter.stored(in: defaults).isEmpty)
+    XCTAssertTrue((DeviceReport.map(userDefaults: defaults)["recordingDays"] as? [Any])?.isEmpty ?? false)
+    // What is counted from then on belongs to whoever records next.
+    pass(minutes: 10)
+    meter.save()
+    XCTAssertEqual(
+      CaptureMeter.stored(in: defaults),
+      [day(20_000, recordingMs: 10 * minute, stopProfileMs: 0)])
   }
 
   func testItKeepsAWeekAndDropsWhatItCannotRead() {
@@ -325,7 +376,12 @@ final class CaptureMeterTests: XCTestCase {
     XCTAssertEqual(days.compactMap { $0["epochDay"] }, Array(20_006...20_012))
     XCTAssertTrue(JSONSerialization.isValidJSONObject(DeviceReport.map(userDefaults: defaults)))
 
-    defaults.set([["epochDay": 1], "x"], forKey: "flutter_background_location.recording_days")
+    // Too little, not a day, and a value this version does not count.
+    defaults.set(
+      [
+        ["epochDay": 1], "x",
+        ["epochDay": 1, "recordingMs": 1, "stopProfileMs": 1, "elsewhere": 1],
+      ], forKey: "flutter_background_location.recording_days")
     XCTAssertTrue(CaptureMeter.stored(in: defaults).isEmpty)
   }
 }

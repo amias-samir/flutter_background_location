@@ -36,6 +36,10 @@ final _checks = <String, Future<void> Function(_Phone phone)>{
   'reboot_while_waiting': _rebootWhileWaiting,
   'stopped_by_user': _stoppedByUser,
   'stop_in_notification': _stopInNotification,
+  'pause_in_notification': _pauseInNotification,
+  'waiting_alert': _waitingAlert,
+  'pause_at_a_stop': _pauseAtAStop,
+  'export_name_taken': _exportNameTaken,
   'phone_may_sleep': _phoneMaySleep,
 };
 
@@ -115,6 +119,7 @@ Future<void> _hiddenApp(_Phone phone) async {
   await phone.command('resume');
   await phone.recordsOn(from: paused, segments: 2);
   await phone.untilAsked(holdBack: 5);
+  await phone.nothingUncovered();
 }
 
 /// Once the phone has proved for ten minutes that it wakes in time, the
@@ -149,6 +154,7 @@ Future<void> _phoneMaySleep(_Phone phone) async {
   }
   await phone.launch();
   await phone.recordsOn(from: before, segments: 1);
+  await phone.nothingUncovered();
 }
 
 /// Location off: the route waits, says why and goes on by itself.
@@ -366,6 +372,149 @@ Future<void> _stopInNotification(_Phone phone) async {
   await phone.startRoute();
 }
 
+/// "Pause" in the notification takes the notification away with it: a notice
+/// says that a route waits to be resumed, until it is.
+Future<void> _pauseInNotification(_Phone phone) async {
+  if (!phone.isRoot) throw const _Skipped('an image with root access');
+  await phone.shell('input keyevent KEYCODE_HOME');
+  await phone.shell(
+    'am startservice -n $_package/$_native.LocationTrackingService '
+    '-a $_native.action.PAUSE --es command_source notification '
+    '--es action_reason notification_paused',
+  );
+  await phone.untilAlert('Recording paused');
+  await phone.launch();
+  await phone.until(
+    'the route is paused',
+    (app) => app['status'] == 'paused' && app['canResume'] == true,
+  );
+  await phone.command('resume');
+  await phone.until('it records again', (app) => app['recording'] == true);
+  await phone.untilAlert('Recording paused', shown: false);
+}
+
+/// Location goes off while nobody looks at the app: the recording
+/// notification only changes its text, so a notice with a sound says it too,
+/// and goes when recording continues.
+Future<void> _waitingAlert(_Phone phone) async {
+  await phone.shell('input keyevent KEYCODE_HOME');
+  await Future<void>.delayed(const Duration(seconds: 3));
+  await phone.setLocation(on: false);
+  await phone.untilWaiting();
+  await phone.untilAlert('Not recording');
+  await phone.setLocation(on: true);
+  await phone.until(
+    'it records again',
+    (app) => app['recording'] == true && app['blocker'] == null,
+  );
+  await phone.untilAlert('Not recording', shown: false);
+
+  // The other order: the screen that goes dark is often what makes it wait.
+  await phone.launch();
+  await phone.shell(
+    '${phone.locationCommand(on: false)}; input keyevent KEYCODE_HOME',
+  );
+  await phone.untilWaiting();
+  await phone.untilAlert('Not recording');
+  await phone.setLocation(on: true);
+  await phone.until(
+    'it records once more',
+    (app) => app['recording'] == true && app['blocker'] == null,
+  );
+  await phone.untilAlert('Not recording', shown: false);
+}
+
+/// A phone that lies still delivers no fix, so before a pause ends the
+/// recording Android asks for one more: the stop then lasts until the pause.
+Future<void> _pauseAtAStop(_Phone phone) async {
+  phone.rides = false;
+  try {
+    await phone.until(
+      'the phone lies still and delivers nothing',
+      (app) =>
+          app['recording'] == true &&
+          app['unsaved'] == 0 &&
+          (app['writtenAt']! as int) - (app['newestStoredAt'] as int? ?? 0) >
+              45,
+      seconds: 420,
+    );
+    final pausedAt = int.parse(await phone.shell('date +%s'));
+    await phone.command('pause');
+    final app = await phone.until(
+      'the route is paused',
+      (app) => app['status'] == 'paused' && app['unsaved'] == 0,
+    );
+    final before = pausedAt - (app['newestStoredAt']! as int);
+    if (before > 5) {
+      throw _Failure('the newest fix is from $before s before the pause');
+    }
+  } finally {
+    phone.rides = true;
+  }
+  await phone.command('resume');
+  await phone.until('it records again', (app) => app['recording'] == true);
+}
+
+/// The name of an export is taken by a file that is not the app's, as after
+/// the app was installed anew: the export tells the name the system gave it,
+/// and a file the app may no longer delete is not said to be deleted.
+Future<void> _exportNameTaken(_Phone phone) async {
+  if (phone.api < 30) throw const _Skipped('Android 11 or later');
+  const folder = '/sdcard/Download/flutter_background_location';
+  Future<Set<String>> files() async => (await phone.shell('ls -1 $folder'))
+      .split('\n')
+      .map((name) => name.trim())
+      .where((name) => name.isNotEmpty)
+      .toSet();
+  // Written by the shell, which is another app to Android.
+  Future<void> foreign(List<String> names) => phone.shell(
+        <String>[
+          'mkdir -p $folder',
+          for (final name in names)
+            'rm -f "$folder/$name"; echo x > "$folder/$name"',
+        ].join('; '),
+      );
+
+  await phone.completeRoute();
+  await phone.shell('rm -rf $folder');
+  try {
+    const taken = <String>['checks.gpx', 'checks.geojson'];
+    await foreign(taken);
+    final names = ((await phone.command('export'))['exports']! as List)
+        .cast<String>()
+        .toSet();
+    if (names.length != 2 || names.any(taken.contains)) {
+      throw _Failure('the exports are said to be $names beside $taken');
+    }
+    _expect('files', '${(await files()).toList()..sort()}',
+        '${<String>[...taken, ...names]..sort()}');
+    await phone.command('deleteExport');
+    _expect('files after a delete', (await files()).length, 3);
+    _expect('foreign files', (await files()).containsAll(taken), true);
+
+    // The app's own files become files of another app.
+    await phone.command('export');
+    final mine = await files()
+      ..removeAll(taken);
+    await foreign(mine.toList());
+    _expect(
+      'erase with files of another app',
+      (await phone.command('erase'))['erased'],
+      'partial',
+    );
+    _expect('files kept', (await files()).containsAll(mine), true);
+    await phone.shell('rm -rf $folder');
+    _expect(
+      'erase once they are gone',
+      (await phone.command('erase'))['erased'],
+      'completed',
+    );
+  } finally {
+    await phone.shell('rm -rf $folder');
+  }
+  await phone.startRoute();
+}
+
 Future<void> main(List<String> arguments) async {
   final serial = arguments.firstOrNull ?? '';
   final chosen = arguments.skip(1).toSet();
@@ -443,6 +592,9 @@ final class _Phone {
   late final bool mayHoldBack;
   late final Socket _console;
   var _commands = 0;
+
+  /// Whether the phone moves; while it does not, it lies on a table.
+  bool rides = true;
 
   Future<String> adb(List<String> arguments) async {
     final result =
@@ -525,32 +677,39 @@ final class _Phone {
     var ticks = 0;
     return Timer.periodic(const Duration(milliseconds: 200), (_) {
       if (ticks % 5 == 0) {
-        latitude += 12 / 111320;
+        if (rides) latitude += 12 / 111320;
         _console.writeln('geo fix 85.0 ${latitude.toStringAsFixed(7)} '
-            '100 10 $speed');
+            '100 10 ${rides ? speed : '0.0'}');
       }
       ticks += 1;
-      final shake = <double>[jolt(2), 9.8 + jolt(3), jolt(2)]
-          .map((force) => force.toStringAsFixed(2))
-          .join(':');
+      final shake = <double>[
+        if (rides) ...<double>[
+          jolt(2),
+          9.8 + jolt(3),
+          jolt(2)
+        ] else ...<double>[
+          0,
+          9.8,
+          0
+        ],
+      ].map((force) => force.toStringAsFixed(2)).join(':');
       _console.writeln('sensor set acceleration $shake');
     });
   }
 
-  Future<void> setLocation({required bool on}) async {
-    if (api >= 30) {
-      await shell('cmd location set-location-enabled $on');
-    } else if (api >= 28) {
-      await shell('settings put secure location_mode ${on ? 3 : 0}');
-    } else {
-      // A list of what may be used, instead of one switch.
-      for (final source in const <String>['gps', 'network']) {
-        await shell(
-          'settings put secure location_providers_allowed '
-          '${on ? '+' : '-'}$source',
-        );
-      }
-    }
+  Future<void> setLocation({required bool on}) =>
+      shell(locationCommand(on: on));
+
+  /// What switches Location [on] or off on this version of Android.
+  String locationCommand({required bool on}) {
+    if (api >= 30) return 'cmd location set-location-enabled $on';
+    if (api >= 28) return 'settings put secure location_mode ${on ? 3 : 0}';
+    // A list of what may be used, instead of one switch.
+    return <String>[
+      for (final source in const <String>['gps', 'network'])
+        'settings put secure location_providers_allowed '
+            '${on ? '+' : '-'}$source',
+    ].join('; ');
   }
 
   Future<int?> pid() async {
@@ -675,6 +834,22 @@ final class _Phone {
             .any((item) => item.contains(_package) && item.contains(text)),
       );
 
+  /// Waits until a notice of the package's own channel with [text] is
+  /// [shown], or gone.
+  Future<void> untilAlert(String text, {bool shown = true}) => _wait(
+        'the notice "$text" is ${shown ? 'shown' : 'gone'}',
+        () async =>
+            (await shell('dumpsys notification --noredact'))
+                .split('NotificationRecord(')
+                .any(
+                  (item) =>
+                      item.contains(_package) &&
+                      item.contains('flutter_background_location_alerts') &&
+                      item.contains(text),
+                ) ==
+            shown,
+      );
+
   /// What the app wrote last, or null when nothing can be read.
   Future<_State?> state() async {
     try {
@@ -757,12 +932,14 @@ final class _Phone {
     await until('the app opens', (app) => true);
   }
 
-  Future<void> command(String name) async {
+  /// Runs [name] in the app and returns what the app shows after it.
+  Future<_State> command(String name) async {
     _commands += 1;
     final line = '$name $_commands';
     await _inApp('echo $line > files/checks_command');
     final app = await until('$name is done', (app) => app['command'] == line);
     if (app['error'] != null) throw _Failure('$name: ${app['error']}');
+    return app;
   }
 
   Future<void> startRoute() async {
@@ -821,6 +998,31 @@ final class _Phone {
     if (parts == captures) return;
     if (app['held'] == 0 || parts != captures - 1) {
       throw _Failure('segments is $parts instead of $captures');
+    }
+  }
+
+  /// Everything the package did while it recorded kept the phone awake for
+  /// it. Work that did not would be put off on a phone that sleeps.
+  ///
+  /// The phone saves its counts once a minute. So this waits until the report
+  /// lists more recording time than at first: a report without a day, or one
+  /// from before the last step of the check, would prove nothing.
+  Future<void> nothingUncovered() async {
+    int recorded(_State app) => app['recordedMs'] as int? ?? 0;
+    var app = await command('report');
+    final first = recorded(app);
+    final limit = Stopwatch()..start();
+    while (recorded(app) <= first) {
+      if (limit.elapsed.inSeconds >= 150) {
+        throw _Failure('the support report counts no recording time: '
+            '${recorded(app)} ms after 150 s, $first ms before');
+      }
+      await Future<void>.delayed(const Duration(seconds: 5));
+      app = await command('report');
+    }
+    final uncovered = app['uncoveredWork'];
+    if (uncovered != 0) {
+      throw _Failure('work ran without keeping the phone awake: $uncovered');
     }
   }
 

@@ -11,6 +11,7 @@ void main() {
   runFaultMatrix(
     FaultScenario(
       'Start a Trip',
+      reaches: const <String>{'start'},
       before: (lab) => lab.open(),
       command: (lab, arm) {
         arm(lab.app);
@@ -23,6 +24,7 @@ void main() {
   runFaultMatrix(
     FaultScenario(
       'Continue a Trip',
+      reaches: const <String>{'start'},
       before: (lab) async {
         await lab.open();
         tripId = (await lab.tracking.startTrip(_request)).trip.id;

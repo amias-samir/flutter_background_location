@@ -29,6 +29,12 @@ internal class CaptureMeter(private val preferences: SharedPreferences) {
         val slowestSatelliteWakeMs: Long = 0L,
         val asleepMs: Long = 0L,
         val uncoveredWork: Long = 0L,
+        /** The part of [asleepMs] with the settings for stops. */
+        val asleepAtStopMs: Long = 0L,
+        /** Activity readings, each of which wakes the phone. */
+        val readings: Long = 0L,
+        /** Recordings that gave up batches because positions got lost. */
+        val batchesGivenUp: Long = 0L,
     ) {
         fun toMap(): Map<String, Long> = KEYS.zip(values()).toMap()
 
@@ -36,7 +42,7 @@ internal class CaptureMeter(private val preferences: SharedPreferences) {
             epochDay, recordingMs, processorHeldMs, stopProfileMs, deliveries,
             lateDeliveries, slowestDeliveryMs, alarms, lateAlarms, slowestAlarmMs,
             lowPowerMs, satelliteWakes, lateSatelliteWakes, slowestSatelliteWakeMs,
-            asleepMs, uncoveredWork,
+            asleepMs, uncoveredWork, asleepAtStopMs, readings, batchesGivenUp,
         )
 
         companion object {
@@ -44,17 +50,24 @@ internal class CaptureMeter(private val preferences: SharedPreferences) {
                 "epochDay", "recordingMs", "processorHeldMs", "stopProfileMs", "deliveries",
                 "lateDeliveries", "slowestDeliveryMs", "alarms", "lateAlarms", "slowestAlarmMs",
                 "lowPowerMs", "satelliteWakes", "lateSatelliteWakes", "slowestSatelliteWakeMs",
-                "asleepMs", "uncoveredWork",
+                "asleepMs", "uncoveredWork", "asleepAtStopMs", "readings", "batchesGivenUp",
             )
 
-            fun of(values: List<Long>): Day? = if (values.size != KEYS.size) {
-                null
-            } else {
-                Day(
-                    values[0], values[1], values[2], values[3], values[4],
-                    values[5], values[6], values[7], values[8], values[9],
-                    values[10], values[11], values[12], values[13], values[14],
-                    values[15],
+            /** What the first version with [uncoveredWork] stored for a day. */
+            private const val OLDEST_SIZE = 16
+
+            /**
+             * A stored day. New values go to the end, so a day from an earlier
+             * version of the package lacks the last ones: they count as 0.
+             */
+            fun of(values: List<Long>): Day? {
+                if (values.size < OLDEST_SIZE || values.size > KEYS.size) return null
+                val all = values + List(KEYS.size - values.size) { 0L }
+                return Day(
+                    all[0], all[1], all[2], all[3], all[4],
+                    all[5], all[6], all[7], all[8], all[9],
+                    all[10], all[11], all[12], all[13], all[14],
+                    all[15], all[16], all[17], all[18],
                 )
             }
         }
@@ -104,9 +117,26 @@ internal class CaptureMeter(private val preferences: SharedPreferences) {
             ?.let { (sleptSinceBootMs - it).coerceAtLeast(0L) } ?: 0L
         sleptUntilNowMs = sleptSinceBootMs
         if (heldMs == 0L && slept == 0L) return
+        val atStop = if (state.stopProfile) slept else 0L
         change(wallMs) {
-            it.copy(processorHeldMs = it.processorHeldMs + heldMs, asleepMs = it.asleepMs + slept)
+            it.copy(
+                processorHeldMs = it.processorHeldMs + heldMs,
+                asleepMs = it.asleepMs + slept,
+                asleepAtStopMs = it.asleepAtStopMs + atStop,
+            )
         }
+    }
+
+    /** An activity reading arrived while the phone recorded. */
+    @Synchronized
+    fun reading(wallMs: Long) {
+        if (state.recording) change(wallMs) { it.copy(readings = it.readings + 1L) }
+    }
+
+    /** A recording asks for no more batches: Play services lost positions. */
+    @Synchronized
+    fun batchesGivenUp(wallMs: Long) = change(wallMs) {
+        it.copy(batchesGivenUp = it.batchesGivenUp + 1L)
     }
 
     /** Something ran that a sleeping phone would have put off. */
@@ -146,6 +176,17 @@ internal class CaptureMeter(private val preferences: SharedPreferences) {
         )
     }
 
+    /**
+     * Forgets every day, because somebody erased everything they had on this
+     * phone and the days say when they recorded. False when the phone could
+     * not write that down.
+     */
+    @Synchronized
+    fun clear(): Boolean {
+        days.clear()
+        return forget(preferences)
+    }
+
     /** Counts up to now and keeps it across a restart of the app. */
     @Synchronized
     fun save(nowMs: Long, wallMs: Long) {
@@ -182,6 +223,10 @@ internal class CaptureMeter(private val preferences: SharedPreferences) {
         private const val DAY_MS = 24L * 60L * 60L * 1_000L
         private const val KEY_DAYS = "days"
         private const val SHORTEST_LATE_MS = 15_000L
+
+        /** Forgets the stored days of a meter that does not run. */
+        fun forget(preferences: SharedPreferences): Boolean =
+            runCatching { preferences.edit().remove(KEY_DAYS).commit() }.getOrDefault(false)
 
         /** The days counted so far, oldest first. */
         fun stored(preferences: SharedPreferences): List<Day> =

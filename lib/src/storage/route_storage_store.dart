@@ -147,8 +147,13 @@ abstract final class RouteStorageStore {
       await bytesOf('$path${DamagedRouteRestore.olderSuffix}');
 
   static Future<void> _delete(String path) async {
-    // On iOS a note beside the copy says when it was made.
-    for (final name in <String>[..._filesOf(path), '$path.set-aside']) {
+    // On iOS a note beside the copy says when it was made, and on both
+    // systems another one that it has not been read.
+    for (final name in <String>[
+      ..._filesOf(path),
+      '$path.set-aside',
+      '$path${DamagedRouteRestore.unreadSuffix}',
+    ]) {
       final file = File(name);
       if (await file.exists()) await file.delete();
     }
@@ -273,6 +278,42 @@ abstract final class RouteStorageStore {
         ))
           row['path']! as String,
       ];
+
+  /// The [days] since 1970 (UTC) on which [owner] has a route and nobody
+  /// else has one. A route that was left open counts until its newest fix,
+  /// not for every day since.
+  static Future<Set<int>> daysOnlyOf(
+    DatabaseExecutor database,
+    TrackingOwner owner,
+    Iterable<int> days,
+  ) async {
+    String start(int day) =>
+        DateTime.fromMillisecondsSinceEpoch(day * Duration.millisecondsPerDay,
+                isUtc: true)
+            .toIso8601String();
+    final own = <int>{};
+    for (final day in days.toSet()) {
+      final rows = await database.rawQuery(
+        '''
+        SELECT
+          COUNT(*) AS routes,
+          SUM(user_id = ? AND organization_id = ?) AS own
+        FROM tracks
+        WHERE started_at < ?
+          AND COALESCE(ended_at, last_point_at, started_at) >= ?
+        ''',
+        <Object?>[
+          owner.userId,
+          owner.organizationId,
+          start(day + 1),
+          start(day),
+        ],
+      );
+      final routes = (rows.single['routes'] as num?)?.toInt() ?? 0;
+      if (routes > 0 && rows.single['own'] == routes) own.add(day);
+    }
+    return own;
+  }
 
   static Future<int> failedUploadAttempts(
     DatabaseExecutor database,

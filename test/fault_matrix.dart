@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'native_session_fake.dart';
 import 'phone_lab.dart';
+import 'test_support.dart';
 
 /// One command, tried with every fault at every call to the phone and every
 /// write to the database.
@@ -17,6 +19,7 @@ final class FaultScenario {
     this.user = PhoneLab.firstOwner,
     TrackingOwner? userAfterwards,
     this.newInstall = false,
+    this.reaches = const <String>{},
   }) : userAfterwards = userAfterwards ?? user;
 
   final String name;
@@ -36,6 +39,9 @@ final class FaultScenario {
 
   /// Whether the app was never opened on this phone.
   final bool newInstall;
+
+  /// Calls to the phone the command must come to, or it tests nothing.
+  final Set<String> reaches;
 }
 
 enum _Fault {
@@ -53,9 +59,24 @@ enum _Fault {
   phoneSilent('the phone answers nothing for a minute',
       native: NativeFault.unanswered, lasts: true),
   storageFull('the storage is full for a minute',
-      database: DatabaseFault.refused, lasts: true);
+      database: DatabaseFault.refused, lasts: true),
+  serviceRefused('Android refuses the service of a start',
+      native: NativeFault.refusedAsFailed, only: _starts),
+  serviceFails('the service fails after the start was answered',
+      native: NativeFault.failsLater, only: _starts),
+  slowStop('the phone takes longer to stop than the app waits',
+      native: NativeFault.slow, only: _stops);
 
-  const _Fault(this.label, {this.native, this.database, this.lasts = false});
+  const _Fault(
+    this.label, {
+    this.native,
+    this.database,
+    this.lasts = false,
+    this.only,
+  });
+
+  static const _starts = <String>{'start', 'resume'};
+  static const _stops = <String>{'pause', 'stop'};
 
   final String label;
   final NativeFault? native;
@@ -63,6 +84,9 @@ enum _Fault {
 
   /// Whether every later step fails as well, until a minute later.
   final bool lasts;
+
+  /// The calls this fault means anything for; null for every call and write.
+  final Set<String>? only;
 }
 
 /// Tests every fault at every step of [scenario]. After each one the phone,
@@ -73,13 +97,35 @@ void runFaultMatrix(FaultScenario scenario) {
     for (final fault in _Fault.values) {
       test(fault.label, () async {
         final problems = <String>[];
+        final reached = <String>{};
         var step = 0;
-        while (await _tryStep(scenario, fault, step, problems)) {
+        while (true) {
+          final name = await _tryStep(scenario, fault, step, problems);
+          if (name == null) break;
+          reached.add(name);
           step += 1;
         }
-        expect(step, greaterThan(0), reason: 'No step was reached.');
+        if (fault.only case final only?) {
+          // Not every command starts or stops the phone. One that must is
+          // tried with these faults, or they test nothing.
+          expect(reached, containsAll(scenario.reaches.intersection(only)));
+        } else {
+          expect(step, greaterThan(0), reason: 'No step was reached.');
+        }
+        if (fault.native != null && fault.only == null && !fault.lasts) {
+          // A command that asks the phone something else than it should
+          // would pass every fault at the calls it no longer makes.
+          expect(
+            scenario.reaches,
+            isNotEmpty,
+            reason: 'Name the calls this scenario must come to. It came to '
+                '$reached.',
+          );
+          expect(reached, containsAll(scenario.reaches));
+        }
         expect(problems, isEmpty, reason: '\n${problems.join('\n')}');
-      });
+        // One run for every step: a database that is made anew has sixty.
+      }, timeout: const Timeout(Duration(minutes: 3)));
     }
   });
 }
@@ -99,8 +145,9 @@ Future<void> _timeIsUp(bool Function() ended) async {
   }
 }
 
-/// Tries [fault] at one step; false when the command has fewer steps.
-Future<bool> _tryStep(
+/// Tries [fault] at one step and says which it was; null when the command has
+/// fewer steps.
+Future<String?> _tryStep(
   FaultScenario scenario,
   _Fault fault,
   int step,
@@ -112,11 +159,19 @@ Future<bool> _tryStep(
     var steps = 0;
     T? injected<T>(String name, T? value) {
       if (reached != null) return fault.lasts ? value : null;
+      if (!(fault.only?.contains(name) ?? true)) return null;
       if (steps++ != step) return null;
       reached = name;
       return value;
     }
 
+    // As Android does, the phone delivers one more fix while it ends a
+    // recording: the one Play services held back.
+    lab.device.whileStopping = (asked) {
+      if (asked == 0 && lab.device.capturing) lab.recordFix();
+    };
+    final interrupted = await _interrupted(lab);
+    final carriedOut = lab.device.carriedOut.length;
     final killed = lab.killed;
     Object? error;
     final command = scenario.command(lab, (app) {
@@ -144,28 +199,45 @@ Future<bool> _tryStep(
       await _checkAftermath(
         lab,
         fault: fault,
+        reached: reached!,
         serviceRestarts: step.isEven,
         error: error,
         owner: error == null && lab.isAppRunning
             ? scenario.userAfterwards
             : scenario.user,
+        succeeded: error == null && lab.isAppRunning,
+        interruptedBefore: interrupted,
+        carriedOutBefore: carriedOut,
         problem: problem,
       );
     } on Object catch (thrown, stack) {
       problem('$thrown\n$stack');
     }
   });
-  return reached != null;
+  return reached;
 }
 
 Future<void> _checkAftermath(
   PhoneLab lab, {
   required _Fault fault,
+  required String reached,
   required bool serviceRestarts,
   required Object? error,
   required TrackingOwner owner,
+  required bool succeeded,
+  required Set<Object?> interruptedBefore,
+  required int carriedOutBefore,
   required void Function(String text) problem,
 }) async {
+  if (error != null && error is! TrackingException) {
+    problem('it threw ${error.runtimeType}, which no host can handle by code: '
+        '$error');
+  }
+  final kept = await _keptCommands(lab);
+  // A phone that accepted a pause or stop carries it out within seconds,
+  // whether the app still waits for it or not.
+  lab.device.finishStopping();
+  await lab.settle();
   final stateWhenAnswered = lab.device.state;
   if (fault.lasts) {
     if (lab.device.capturing) lab.recordFix();
@@ -181,7 +253,12 @@ Future<void> _checkAftermath(
     await lab.settle();
   } else if (!lab.app.isOpen) {
     // Without a storage, or with a phone that says nothing at all, it cannot.
-    if (fault.native != null && !fault.lasts) {
+    // Nor while the phone does not say where the route database is: it may
+    // be moving the file, and a second one at the old place would split the
+    // routes in two.
+    if (fault.native != null &&
+        !fault.lasts &&
+        reached != 'prepareRouteDatabase') {
       problem('the app did not open: $error');
     }
     await lab.open(owner: owner);
@@ -199,8 +276,30 @@ Future<void> _checkAftermath(
         '${lab.device.state} later');
   }
   await _checkTruth(lab, (text) => problem('later: $text'));
+  await _checkTotals(lab, (text) => problem('later: $text'));
   await _checkNothingPending(lab, problem);
+  // An upload keeps the phone awake and lets it go when it is over, however
+  // it ended. A hold the app could not hand back, or never learnt of, ends
+  // by the phone's own limit.
+  final handedBack = !reached.endsWith('Processor') &&
+      !(fault.lasts && fault.native != null) &&
+      !(lab.uploader?.hangs ?? false);
+  if (handedBack && lab.app.tracker.processorHolds.isNotEmpty) {
+    problem('the phone is still kept awake for an upload');
+  }
   await _checkPrivacy(lab, problem);
+  // What the user asked for and the phone did is what is stored: a route the
+  // phone paused or stopped on command is not one that broke off, when the
+  // command worked or the app kept it to finish it.
+  final ended = <String>{
+    for (final done in lab.device.carriedOut.skip(carriedOutBefore))
+      done.substring(done.indexOf(':') + 1),
+  };
+  for (final id in (await _interrupted(lab)).difference(interruptedBefore)) {
+    if (ended.contains(id) && (succeeded || kept.contains(id))) {
+      problem('the phone ended $id as it was told, stored as interrupted');
+    }
+  }
 
   final before = await _trackStates(lab);
   final recorded = lab.device.isTracking;
@@ -228,6 +327,14 @@ Future<void> _checkTruth(
   final device = lab.device;
   final session = lab.session;
   final shown = session.status.lifecycle;
+  if (!await lab.hasRouteTables) {
+    // The phone moved a damaged database away and the new one could not be
+    // made yet. The app tries again; until then nothing may be lost.
+    if (settled) problem('the route database was not made again');
+    final lost = await lab.lostFixes();
+    if (lost.isNotEmpty) problem('lost $lost');
+    return;
+  }
   final active = <Object?>[
     for (final row in await lab.query(
       "SELECT id FROM tracks WHERE status IN ('starting', 'active', "
@@ -286,6 +393,17 @@ Future<void> _checkTruth(
   }
   final lost = await lab.lostFixes();
   if (lost.isNotEmpty) problem('lost $lost');
+  final left = await lab.query(
+    'SELECT COUNT(*) AS points FROM track_points WHERE track_id NOT IN '
+    '(SELECT id FROM tracks)',
+  );
+  if (left.isNotEmpty && left.single['points'] != 0) {
+    problem('${left.single['points']} points of a route that is gone');
+  }
+  final unasked = await lab.uploadedUnasked();
+  if (unasked.isNotEmpty) {
+    problem('stored as uploaded, but the server never took $unasked');
+  }
   final recorded = lab.recorded.keys.toList();
   final newest = <Object?, int>{};
   for (final row in await lab.query(
@@ -298,6 +416,23 @@ Future<void> _checkTruth(
       problem('${row['id']} is stored after a later fix');
     }
     newest[track] = position;
+  }
+}
+
+/// The totals each write kept up to date are what a full recalculation
+/// gives, for every route, whatever was cut off on the way.
+Future<void> _checkTotals(
+  PhoneLab lab,
+  void Function(String text) problem,
+) async {
+  if (!lab.app.isOpen || !lab.app.repository.isOpen) return;
+  if (!await lab.hasRouteTables) return;
+  final routes = <String>[
+    for (final row in await lab.query('SELECT id FROM tracks ORDER BY rowid'))
+      row['id']! as String,
+  ];
+  for (final difference in await totalsThatDiffer(lab.app.repository, routes)) {
+    problem('totals of $difference');
   }
 }
 
@@ -354,6 +489,32 @@ Future<void> _checkPrivacy(
   if (seen.isNotEmpty) problem('the text of the error is in $seen');
 }
 
+/// The routes whose command the app kept, to finish it later.
+Future<Set<Object?>> _keptCommands(PhoneLab lab) async {
+  // A first opening that failed left no tables.
+  final tables = await lab.query(
+    "SELECT name FROM sqlite_master WHERE name IN "
+    "('pending_tracking_commands', 'trip_operations')",
+  );
+  if (tables.length < 2) return const <Object?>{};
+  return <Object?>{
+    for (final row in await lab.query(
+      'SELECT track_id AS id FROM pending_tracking_commands UNION '
+      'SELECT leg_track_id FROM trip_operations WHERE completed_at IS NULL',
+    ))
+      row['id'],
+  };
+}
+
+Future<Set<Object?>> _interrupted(PhoneLab lab) async => <Object?>{
+      // A new install has no database yet.
+      if (File(lab.databasePath).existsSync())
+        for (final row in await lab.query(
+          "SELECT id FROM tracks WHERE status = 'interrupted'",
+        ))
+          row['id'],
+    };
+
 Future<String> _trackStates(PhoneLab lab) async => <String>[
       for (final row in await lab.query(
         'SELECT id, status FROM tracks ORDER BY rowid',
@@ -385,6 +546,7 @@ Future<void> _goOn(
   await lab.tracking.completeCurrentTrack();
   await lab.settle();
   await _checkTruth(lab, (text) => problem('in the end: $text'));
+  await _checkTotals(lab, (text) => problem('in the end: $text'));
   await _checkNothingPending(lab, problem);
   if (lab.device.journal.isNotEmpty) {
     problem('${lab.device.journal.length} fixes stay on the phone');

@@ -45,11 +45,8 @@ String friendlyMessage(Object error, {bool showCode = false}) {
     'location_journal_failure' ||
     'location_journal_storage_full' ||
     'native_state_persistence_failed' ||
-    'native_persistence_failed' =>
-      'The phone cannot store new positions. Free some space, then try again.',
-    'route_storage_unavailable' =>
-      'The route cannot be stored right now. The phone keeps new positions '
-          'and tries again; free some space if it is full.',
+    'native_persistence_failed' => '$_cannotStorePositions, then try again.',
+    'route_storage_unavailable' => _cannotStoreRoute,
     'native_call_timeout' => 'The phone did not answer. Try again.',
     'google_play_services_unavailable' =>
       'This phone has no Google Play services, which recording needs.',
@@ -68,6 +65,69 @@ String friendlyMessage(Object error, {bool showCode = false}) {
     },
   };
   return showCode && code != null ? '$text ($code)' : text;
+}
+
+const _cannotStoreRoute =
+    'The route cannot be stored right now. The phone keeps new positions '
+    'and tries again; free some space if it is full.';
+const _cannotStorePositions =
+    'The phone cannot store new positions. Free some space';
+const _refreshIsOff =
+    'Turn on Background App Refresh, and turn off Low Power Mode. '
+    'Otherwise a recording may end when iOS closes the app.';
+
+/// What the home screen tells the user about a health issue: a sentence,
+/// whether positions are being lost meanwhile ([urgent], the issue's own
+/// `blocking`), and whether a button leads to the setting that ends it.
+typedef HealthNotice = ({String text, bool urgent, bool opensSettings});
+
+/// The health issues the user should hear about without asking, the most
+/// urgent first. What the recording card says already (a wait, weak GPS) is
+/// not among them, and the rest is for a support screen.
+const _healthNotices = <(String, String, {bool opensSettings})>[
+  ('route_storage_unavailable', _cannotStoreRoute, opensSettings: false),
+  (
+    'native_journal_unhealthy',
+    '$_cannotStorePositions on the phone.',
+    opensSettings: false,
+  ),
+  (
+    TrackingHealthIssue.deviceStorageLow,
+    'The phone is almost full. Free some space, or new positions cannot be '
+        'stored.',
+    opensSettings: false,
+  ),
+  (
+    'route_database_lost',
+    'The stored routes were damaged, and the phone could not keep them. '
+        'Routes you record from now on are stored as usual.',
+    opensSettings: false,
+  ),
+  (
+    'routes_not_restored',
+    'The stored routes were damaged, and some are not complete yet. The app '
+        'reads the rest when it is started the next time.',
+    opensSettings: false,
+  ),
+  (
+    'fixes_missing',
+    'Some recorded positions could not be stored, so a route may have a '
+        'hole.',
+    opensSettings: false,
+  ),
+  ('background_refresh_off', _refreshIsOff, opensSettings: true),
+];
+
+/// The notice for the first of [issues] the user should hear about; null
+/// when there is none.
+HealthNotice? healthNotice(Iterable<TrackingHealthIssue> issues) {
+  for (final (code, text, :opensSettings) in _healthNotices) {
+    for (final issue in issues) {
+      if (issue.code != code) continue;
+      return (text: text, urgent: issue.blocking, opensSettings: opensSettings);
+    }
+  }
+  return null;
 }
 
 /// One line of the setup check: what was checked and, when it failed, what
@@ -105,11 +165,7 @@ String friendlyMessage(Object error, {bool showCode = false}) {
       'Battery use is not restricted',
       'Choose "Optimized" or "Unrestricted" in the phone settings.',
     ),
-    'background_refresh' => (
-      'iOS may start this app again',
-      'Turn on Background App Refresh, and turn off Low Power Mode. '
-          'Otherwise a recording may end when iOS closes the app.',
-    ),
+    'background_refresh' => ('iOS may start this app again', _refreshIsOff),
     'activity_recognition' => (
       'Movement detection is allowed',
       'Without it, stops use more battery and are found later.',

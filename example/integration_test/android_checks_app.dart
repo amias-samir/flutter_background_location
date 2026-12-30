@@ -58,6 +58,20 @@ Future<void> main() async {
   }
 }
 
+/// What the last export wrote, by the names the phone gave the files.
+TrackExportResult? _exported;
+List<String> _exports = const <String>[];
+
+/// What the last erase said of itself.
+String? _erased;
+
+/// How often, by the last support report, the package worked without keeping
+/// the phone awake for it.
+int? _uncoveredWork;
+
+/// How long the days of that report recorded, in all.
+int? _recordedMs;
+
 Future<void> _run(TrackingController tracking, String command) async {
   switch (command) {
     case 'start':
@@ -72,6 +86,37 @@ Future<void> _run(TrackingController tracking, String command) async {
       );
     case 'complete':
       await tracking.completeCurrentTrack();
+    case 'export':
+      final route = (await tracking.listTrackPage(TrackQuery(limit: 1))).items;
+      final plain = await tracking.exportTrack(
+        trackId: route.single.id,
+        format: TrackExportFormat.gpx,
+        fileName: 'checks',
+      );
+      final managed = await (await tracking.exports.exportTrackV2(
+        TrackExportRequest(
+          trackId: route.single.id,
+          format: TrackExportFormat.geoJson,
+          fileName: 'checks',
+        ),
+      )).result;
+      _exported = plain;
+      _exports = <String>[plain.fileName, managed.destination.displayName];
+    case 'deleteExport':
+      await tracking.exportFiles.deleteExport(_exported!);
+    case 'report':
+      final report = await tracking.diagnostics.createSupportReport();
+      int sum(String key) => report.recordingDays.fold<int>(
+        0,
+        (sum, day) => sum + (day[key] ?? 0),
+      );
+      _uncoveredWork = sum('uncoveredWork');
+      _recordedMs = sum('recordingMs');
+    case 'erase':
+      _erased = null;
+      _erased = (await tracking.storage.eraseEverything(
+        confirmed: true,
+      )).status;
     default:
       throw ArgumentError.value(command, 'command');
   }
@@ -141,6 +186,15 @@ Future<Map<String, Object?>> _seen(TrackingController tracking) async {
       final time? => time.millisecondsSinceEpoch ~/ 1000,
       null => null,
     },
+    // Also a fix that was held back as one of a stop.
+    'newestStoredAt': bundle?.segments
+        .expand((part) => part.points)
+        .map((point) => point.capturedAt.millisecondsSinceEpoch ~/ 1000)
+        .fold<int>(0, max),
     'issues': <String>[for (final issue in health.issues) issue.code],
+    'exports': _exports,
+    'erased': _erased,
+    'uncoveredWork': _uncoveredWork,
+    'recordedMs': _recordedMs,
   };
 }

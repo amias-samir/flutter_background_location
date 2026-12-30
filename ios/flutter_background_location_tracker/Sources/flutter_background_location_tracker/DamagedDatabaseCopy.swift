@@ -11,6 +11,10 @@ struct DamagedDatabaseCopy {
   /// Beside the copy: when it was set aside, as text. File timestamps are a
   /// required-reason API, so they are not read.
   private static let noteSuffix = ".set-aside"
+  /// Beside a copy of the route database from the moment it is set aside until
+  /// Dart has read every route out of it; Dart deletes it then. While it is
+  /// there the copy does not get older: its routes are nowhere else.
+  private static let unreadSuffix = ".unread"
 
   /// The file in use, not the copy.
   let database: URL
@@ -58,25 +62,58 @@ struct DamagedDatabaseCopy {
   }
 
   /// Moves the database and its logs aside, replacing an older copy; `source`
-  /// when they lie elsewhere. The database must be closed.
-  func setAside(from source: URL? = nil) throws {
+  /// when they lie elsewhere. The database must be closed. `unread` is for a
+  /// database somebody still has to read.
+  func setAside(from source: URL? = nil, unread: Bool = false) throws {
     let source = source ?? database
     delete()
     // Shared memory only indexes the log and is rebuilt from it.
     try? fileManager.removeItem(at: sibling(source, "-shm"))
-    for suffix in Self.fileSuffixes {
-      let file = sibling(source, suffix)
-      guard fileManager.fileExists(atPath: file.path) else { continue }
-      try fileManager.moveItem(at: file, to: sibling(url, suffix))
+    // Before the copy: it is never there without its mark.
+    if unread, fileManager.fileExists(atPath: source.path) { writeMark() }
+    do {
+      for suffix in Self.fileSuffixes {
+        let file = sibling(source, suffix)
+        guard fileManager.fileExists(atPath: file.path) else { continue }
+        try fileManager.moveItem(at: file, to: sibling(url, suffix))
+      }
+    } catch {
+      // The database stayed where it was: there is no copy to read.
+      if !fileManager.fileExists(atPath: url.path) {
+        try? fileManager.removeItem(at: sibling(url, Self.unreadSuffix))
+      }
+      throw error
     }
-    writeNote()
+    if fileManager.fileExists(atPath: url.path) { writeNote() }
+  }
+
+  private func writeMark() {
+    try? Data().write(
+      to: sibling(url, Self.unreadSuffix),
+      options: [.completeFileProtectionUntilFirstUserAuthentication]
+    )
   }
 
   /// Takes over another copy, such as the one beside the database's previous
-  /// place, unless there is one here. The copy itself moves last, so an
+  /// place, unless there is one here. The mark goes first and the copy itself
+  /// last: wherever this ends, a copy nobody has read has its mark, and an
   /// interrupted takeover goes on the next time.
   func adopt(_ other: DamagedDatabaseCopy) {
-    guard other.url != url, !fileManager.fileExists(atPath: url.path) else { return }
+    guard other.url != url else { return }
+    let otherMark = sibling(other.url, Self.unreadSuffix)
+    guard fileManager.fileExists(atPath: other.url.path) else {
+      // What a takeover left behind that was cut off once the copy had moved.
+      try? fileManager.removeItem(at: otherMark)
+      try? fileManager.removeItem(at: sibling(other.url, Self.noteSuffix))
+      return
+    }
+    guard !fileManager.fileExists(atPath: url.path) else { return }
+    if fileManager.fileExists(atPath: otherMark.path) {
+      writeMark()
+    } else {
+      // Left by a copy that is gone; this one has been read.
+      try? fileManager.removeItem(at: sibling(url, Self.unreadSuffix))
+    }
     for suffix in [Self.noteSuffix] + Self.fileSuffixes.reversed() {
       let source = sibling(other.url, suffix)
       guard fileManager.fileExists(atPath: source.path) else { continue }
@@ -84,19 +121,28 @@ struct DamagedDatabaseCopy {
       try? fileManager.removeItem(at: sibling(url, suffix))
       try? fileManager.moveItem(at: source, to: sibling(url, suffix))
     }
+    // The copy could not move: it keeps its mark, and the next start goes on.
+    guard !fileManager.fileExists(atPath: other.url.path) else { return }
+    try? fileManager.removeItem(at: otherMark)
     // An interrupted takeover had moved the note already, and `date` wrote a
     // new one.
     try? fileManager.removeItem(at: sibling(other.url, Self.noteSuffix))
   }
 
   func delete() {
-    for suffix in Self.fileSuffixes + ["-shm", Self.noteSuffix] {
+    for suffix in Self.fileSuffixes + ["-shm", Self.noteSuffix, Self.unreadSuffix] {
       try? fileManager.removeItem(at: sibling(url, suffix))
     }
   }
 
   func deleteWhenExpired() {
-    if let date = date(), Date().timeIntervalSince(date) > Self.lifetime { delete() }
+    guard fileManager.fileExists(atPath: url.path) else { return }
+    if fileManager.fileExists(atPath: sibling(url, Self.unreadSuffix).path) {
+      // Its time begins when it has been read.
+      writeNote()
+    } else if let date = date(), Date().timeIntervalSince(date) > Self.lifetime {
+      delete()
+    }
   }
 }
 

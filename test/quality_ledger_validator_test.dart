@@ -152,6 +152,66 @@ func fail(result: FlutterResult) {
       });
     });
 
+    test('compares what an exception advises with the registry', () {
+      _write(root, 'lib/src/domain/tracking_error.dart', '''
+abstract final class TrackingRecoveryActions {
+  static const refresh = TrackingRecoveryAction('refresh');
+  static const retry = TrackingRecoveryAction('retry');
+  static const openSettings =
+      TrackingRecoveryAction('open_settings');
+}
+
+class TrackingException implements Exception {
+  const TrackingException({required this.code, this.recoveryAction});
+}
+
+final class TrackingConflictException extends TrackingException {
+  const TrackingConflictException({
+    required super.code,
+    super.recoveryAction = TrackingRecoveryActions.refresh,
+  });
+}
+
+final class TrackingStorageException extends TrackingException {
+  const TrackingStorageException({
+    required super.code,
+    super.recoveryAction = TrackingRecoveryActions.retry,
+  });
+}
+''');
+      _write(root, 'lib/src/sample.dart', '''
+void fail(bool settings) {
+  // The type's own action is the registry's.
+  throw TrackingStorageException(code: 'registered_code');
+  // One of the two it chooses between is.
+  throw TrackingConflictException(
+    code: 'registered_code',
+    recoveryAction: settings
+        ? TrackingRecoveryActions.openSettings
+        : TrackingRecoveryActions.retry,
+  );
+  throw TrackingConflictException(code: 'registered_code');
+  throw TrackingException(code: 'registered_code');
+  throw TrackingStorageException(
+    recoveryAction: TrackingRecoveryActions.openSettings,
+    code: 'registered_code',
+  );
+}
+''');
+
+      expect(ledger.validateRequirements(root: root.path).errors, <String>[
+        'lib/src/sample.dart:11: `registered_code` is thrown as '
+            'TrackingConflictException with the recovery action refresh, but '
+            'tool/quality/error_codes.yaml says retry.',
+        'lib/src/sample.dart:12: `registered_code` is thrown as '
+            'TrackingException with the recovery action none, but '
+            'tool/quality/error_codes.yaml says retry.',
+        'lib/src/sample.dart:13: `registered_code` is thrown as '
+            'TrackingStorageException with the recovery action open_settings, '
+            'but tool/quality/error_codes.yaml says retry.',
+      ]);
+    });
+
     test('requires a meaning for every error code and a page to match', () {
       _write(root, 'doc/error_codes.md', '# Error codes');
       expect(

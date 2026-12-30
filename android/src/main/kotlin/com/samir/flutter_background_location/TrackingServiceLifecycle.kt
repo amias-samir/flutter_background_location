@@ -20,6 +20,14 @@ internal object TrackingServiceLifecycle {
             state != TrackingStateStore.STATE_STOPPING
 
     /**
+     * Whether the notice that a route waits should sound now. Not while a
+     * start is under way: access came back, and the route records again in
+     * a moment. Not while somebody looks at the app either.
+     */
+    fun alertsWaiting(waiting: Boolean, starting: Boolean, appShown: Boolean): Boolean =
+        waiting && !starting && !appShown
+
+    /**
      * Whether a periodic activity reading may start the app's process after
      * Android killed it. Android waits before it starts a killed service
      * again, for minutes when memory is short, and a reading comes every few

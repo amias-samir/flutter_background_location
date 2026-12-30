@@ -25,8 +25,11 @@ lifetime. The legacy constructor remains available for existing integrations.
 
 Routes belong to the owner the package was opened for, and no other owner sees
 them. An app without accounts leaves `owner` out everywhere; the package then
-uses `TrackingOwner.local`. In an app with accounts always pass the signed-in
-user, or everybody on the phone sees the same routes.
+uses `TrackingOwner.local`. In an app with accounts pass the signed-in user to
+`open()` (and `switchOwner()`), or everybody on the phone sees the same routes.
+A `TrackStartRequest` or `TripQuery` then needs no owner: it means the one the
+package was opened for. One that names another owner is refused with
+`owner_scope_conflict`.
 
 ```dart
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
@@ -191,8 +194,13 @@ final supportReport = await tracking.diagnostics.createSupportReport();
 `supportReport.recordingDays` holds what recording cost the phone on the last
 seven days it recorded: how long it recorded, how much of that at stops, and on
 Android how long the app kept the processor awake, how long the phone slept
-meanwhile, how long stops needed no satellites and how often fixes arrived
-late. Ask for it when somebody reports a drained battery.
+meanwhile, how long stops needed no satellites, how often fixes arrived late
+and how many activity readings woke the phone. An iPhone says how often the
+notice "Recording may have stopped" came due although the recording went on,
+and how often the app did not run for more than six minutes. Ask for it when
+somebody reports a drained battery or a notice nobody can explain. In an app
+with accounts the report lists a day only when the account that asks recorded
+on it and no other did, and `eraseEverything()` empties the list.
 
 Each doctor finding has a `troubleshootingAnchor`: a heading in this guide,
 such as `#battery-optimization`, to link from your support screen.
@@ -211,6 +219,7 @@ such as `#battery-optimization`, to link from your support screen.
 | `fixes_missing` | The phone recorded more fixes of a route than are stored |
 | `native_journal_repaired`, `native_journal_unreadable_fixes` | Waiting fixes were damaged; the readable ones were kept |
 | `route_database_replaced` | The route database was damaged. A new one took over, and everything readable moves into it in the background: every route, without the fixes on the damaged pages. The damaged file stays on the phone for 30 days |
+| `route_database_lost` | Android only: the route database was damaged, Android deleted it at the damaged page, and the phone could not keep the file, most often because it was full. The routes recorded before are gone, and a route that was recording has ended; the next one records into a new database. Reported until the app is started again |
 | `routes_not_restored` | The route database was damaged and part of its routes could not be read out of the damaged file yet. The next start of the app tries again. Until then such a route is neither uploaded nor exported (`routes_not_restored`), and an app that uploads keeps it when it deletes old routes. Every other route works as usual |
 | `device_storage_low` | The phone has less than 100 MB free. A full phone stores no more fixes |
 | `route_storage_large` | The routes take up more than `storageWarningBytes`; offer to [delete old ones](configuration.md#storage-and-old-routes) |
@@ -221,6 +230,14 @@ such as `#battery-optimization`, to link from your support screen.
 New points stop arriving only with `route_storage_unavailable`,
 `native_journal_unhealthy` and the first row (not with Battery Saver); these
 issues are `blocking`. Everything else is information.
+
+Tell the user about the ones they can do something about, or would otherwise
+never hear of. `tracking.diagnostics.healthStream` sends the current health
+and every later one. The example app shows one notice under the open route,
+for the first of `route_storage_unavailable`, `native_journal_unhealthy`,
+`device_storage_low`, `route_database_lost`, `routes_not_restored`,
+`fixes_missing` and `background_refresh_off` (`healthNotice` in
+`example/lib/messages.dart` has a sentence for each).
 
 Read recorded-route summaries without loading every point (see
 [Route details](route_details.md) for the stored totals):
@@ -408,9 +425,12 @@ interruption.
 background, oldest first. `session.unsavedFixCount` says how many are left; the
 figures rise until it is 0, and commands wait for it.
 
-The Android notification has its own **Pause** and **Stop** buttons, which
-also work while the app is closed. Stop completes a single route.
-During a multi-day Trip it [ends the day](multi_day_trips.md#stop-in-the-android-notification).
+The Android notification has two buttons, which also work while the app is
+closed. **Pause** takes one tap, also on a locked phone, and leaves a
+"Recording paused" notice until the route is resumed or ended. The second
+button reads **Finish** and completes a single route; during a multi-day Trip
+it reads **End day** and [ends the day](multi_day_trips.md#stop-in-the-android-notification).
+A locked phone asks for the unlock first (Android 12 and later).
 The session changes the same way as after a command from the app, so buttons
 driven by `allowedActions` stay right.
 
@@ -606,8 +626,9 @@ await activitySubscription.cancel();
 await tracking.dispose();
 ```
 
-`dispose()` deliberately throws while native tracking is active so the host
-does not silently detach from a live session.
+`dispose()` deliberately throws while a route is being recorded (a
+`TrackingException` with the code `invalid_state`), so the host does not
+silently detach from a live session.
 
 ## Common issues
 

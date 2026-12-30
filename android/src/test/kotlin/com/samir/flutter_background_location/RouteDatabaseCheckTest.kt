@@ -19,14 +19,16 @@ class RouteDatabaseCheckTest {
     private var uptimeMs = 30 * RouteDatabaseCheck.INTERVAL_MS
     private var healthy: Boolean? = true
     private var checks = 0
+    private var limitMs: Long? = null
     private val now = 1_800_000_000_000L
 
     private val check = RouteDatabaseCheck(
         lastCheckMs = { lastCheckMs[it.name] ?: 0L },
         remember = { file, now -> lastCheckMs[file.name] = now },
         uptimeMs = { uptimeMs },
-    ) {
+    ) { _, limit ->
         checks += 1
+        limitMs = limit
         healthy
     }
 
@@ -79,14 +81,28 @@ class RouteDatabaseCheckTest {
     }
 
     @Test
-    fun `a large database does not keep the app waiting`() {
+    fun `a large database is checked before it opens too`() {
         healthy = false
-        RandomAccessFile(database, "rw").use {
-            it.setLength(RouteDatabaseCheck.MAXIMUM_WAITING_BYTES + 1)
-        }
+        RandomAccessFile(database, "rw").use { it.setLength(65L * 1_024L * 1_024L) }
+        assertTrue(check.findsDamageBeforeOpening(database, now))
+        assertEquals(1, checks)
+    }
+
+    @Test
+    fun `only the check before opening has a time limit`() {
+        check.findsDamageBeforeOpening(database, now)
+        assertEquals(RouteDatabaseCheck.WAITING_LIMIT_MS, limitMs)
+        check.findsDamage(database, now + RouteDatabaseCheck.INTERVAL_MS)
+        assertEquals(null, limitMs)
+    }
+
+    @Test
+    fun `a check that ran out of time is done again after the opening`() {
+        healthy = null
         assertFalse(check.findsDamageBeforeOpening(database, now))
-        assertEquals(0, checks)
-        assertTrue(check.findsDamage(database, now))
+        healthy = false
+        assertTrue(check.findsDamage(database, now + 1))
+        assertEquals(2, checks)
     }
 
     @Test

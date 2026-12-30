@@ -53,6 +53,9 @@ codes:
     commands:
       - listSegmentPage
       - listPointPage
+      - pauseTrack
+      - resumeTrack
+      - completeTrack
   - code: invalid_page_cursor
     topic: Reading routes and maps
     meaning: 'The cursor belongs to another list or query.'
@@ -386,13 +389,15 @@ codes:
       - pending journal drain
   - code: no_current_track
     topic: Commands for a route
-    meaning: 'This account has no route that is open.'
+    meaning: 'This account has no route that is open, for example because it ended a moment ago.'
     remedy: 'Refresh the buttons from `allowedActions`.'
     owner: TrackingConflictException
     recovery: refresh
     redaction: no track or owner identity
     commands:
       - owner-bound legacy lifecycle methods
+      - pauseTrack
+      - completeTrack
   - code: no_abortable_track
     topic: Abort, delete and erase
     meaning: 'No route is open.'
@@ -779,6 +784,9 @@ codes:
     redaction: redacted command state only; no track identity
     commands:
       - startNewTrack
+      - pauseCurrentTrack
+      - resumeCurrentTrack
+      - completeCurrentTrack
   - code: already_tracking
     topic: Commands for a route
     meaning: 'The phone records already.'
@@ -811,13 +819,15 @@ codes:
       - resumeCurrentTrack
   - code: invalid_state
     topic: Commands for a route
-    meaning: 'The phone cannot carry out this command now.'
+    meaning: 'The command cannot be carried out now: Pause for a route that is not recording, or `dispose()` while one is.'
     remedy: 'Read `currentSession`, then try again.'
     owner: TrackingNativeException
     recovery: retry
     redaction: redacted command state only
     commands:
       - native lifecycle commands
+      - pauseCurrentTrack
+      - dispose
   - code: invalid_arguments
     topic: Reports of a fault
     meaning: 'A call to the phone was incomplete.'
@@ -1065,7 +1075,7 @@ codes:
       - native capture
   - code: native_call_timeout
     topic: Commands for a route
-    meaning: 'The phone did not answer in time. It may still carry the command out.'
+    meaning: 'The phone did not answer in time, or took a pause or stop and still records. It may still carry the command out; a pause or stop it took is then stored as asked.'
     remedy: 'Follow `sessionStream`; try again if nothing changed.'
     owner: TrackingNativeException
     recovery: retry
@@ -1080,17 +1090,22 @@ codes:
       - completeTrip
   - code: route_storage_unavailable
     topic: Storage
-    meaning: 'The route database cannot store right now, for example because the storage is full. The phone keeps every fix.'
+    meaning: 'The route database cannot store right now, for example because the storage is full, or it could not be opened again after a damaged one was replaced. The phone keeps every fix, and the package tries again by itself.'
     remedy: 'Tell the user to free some space, then try again.'
     owner: TrackingStorageException
     recovery: retry
     redaction: exception type and SQLite result code only
     commands:
+      - open
+      - startNewTrack
       - resumeCurrentTrack
       - pauseCurrentTrack
       - completeCurrentTrack
+      - startTrip
+      - continueTrip
       - endCurrentDay
       - completeTrip
+      - updateTrackingConfig
   - code: invalid_export
     topic: Reports of a fault
     meaning: 'An export call to the phone was incomplete.'
@@ -1129,13 +1144,15 @@ codes:
       - exportToDownloads
   - code: delete_export_failed
     topic: Export and sharing
-    meaning: 'The file could not be deleted.'
-    remedy: 'Try again, or let the user delete it.'
+    meaning: 'The file could not be deleted and is still there. Android refuses a file the app wrote before it was installed anew.'
+    remedy: 'Try again, or let the user delete it in the Files app.'
     owner: native
     recovery: retry
     redaction: exception type only; no path or URI
     commands:
       - deleteDownloadExport
+      - deleteManagedExport
+      - eraseEverything
   - code: activity_unavailable
     topic: Setup and starting
     meaning: 'A permission was asked for while the app was not on the screen.'

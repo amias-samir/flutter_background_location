@@ -125,7 +125,12 @@ void main() {
 
   group('summary', () {
     test('kept live as a route records, equal to a full recompute', () async {
-      final run = await StopReplay.start(t0, config: const TrackingConfig());
+      // The current rules, in a file the test can also open itself.
+      final run = await StopReplay.start(
+        t0,
+        config: const TrackingConfig(),
+        qualityPolicy: 5,
+      );
       final walk = syntheticWalk(
         trackId: run.trackId,
         from: -150,
@@ -162,21 +167,60 @@ void main() {
       expect(live.stopsSource, TrackStopSource.recorded);
       expect(live.acceptedPointCount, greaterThan(40));
 
-      await repository.refreshRouteSummary(run.trackId);
-      final recomputed = (await repository.routeSummary(run.trackId))!;
-      expect(recomputed.recording, live.recording);
-      expect(recomputed.stopped, live.stopped);
-      expect(recomputed.moving, live.moving);
-      expect(recomputed.stopCount, live.stopCount);
-      expect(recomputed.maxSpeedMetersPerSecond, live.maxSpeedMetersPerSecond);
-      expect(recomputed.qualityEventCount, live.qualityEventCount);
-      expect(recomputed.stopEvidenceRunCount, live.stopEvidenceRunCount);
-      expect(recomputed.visibleGapCount, live.visibleGapCount);
-      expect(recomputed.firstFixAt, live.firstFixAt);
-      expect(recomputed.lastFixAt, live.lastFixAt);
+      // Every field, as the fault matrix and the batch tests ask it.
+      expect(
+          await totalsThatDiffer(repository, <String>[run.trackId]), isEmpty);
 
       final bundle = await repository.loadTrackBundle(run.trackId);
       expect(bundle.summary?.stopCount, 1);
+
+      // The check itself: totals somebody wrote wrong are named.
+      final raw = await databaseFactoryFfi.openDatabase(
+        run.databasePath!,
+        options: OpenDatabaseOptions(singleInstance: false),
+      );
+      await raw.rawUpdate(
+        'UPDATE track_summaries SET stop_count = stop_count + 1, '
+        'recording_ms = recording_ms + 1000, max_speed_mps = NULL '
+        'WHERE track_id = ?',
+        <Object?>[run.trackId],
+      );
+      await raw.close();
+      expect(
+        (await totalsThatDiffer(repository, <String>[run.trackId]))
+            .map((difference) => difference.split(':').first),
+        <String>[
+          '${run.trackId} recording',
+          '${run.trackId} stops',
+          '${run.trackId} maxSpeed',
+        ],
+      );
+
+      // The recalculation takes these from the route's own row, so they are
+      // counted again from the fixes.
+      final again = await databaseFactoryFfi.openDatabase(
+        run.databasePath!,
+        options: OpenDatabaseOptions(singleInstance: false),
+      );
+      await again.rawUpdate(
+        'UPDATE tracks SET accepted_point_count = accepted_point_count + 1, '
+        'rejected_point_count = rejected_point_count + 2, '
+        'segment_count = segment_count + 1, '
+        'total_distance_m = total_distance_m + 5 '
+        'WHERE id = ?',
+        <Object?>[run.trackId],
+      );
+      expect(
+        (await totalsThatDiffer(repository, <String>[run.trackId]))
+            .map((difference) => difference.split(':').first),
+        containsAll(<String>[
+          '${run.trackId} acceptedPoints',
+          '${run.trackId} rejectedPoints',
+          '${run.trackId} segments',
+          '${run.trackId} distance',
+        ]),
+      );
+      await again.close();
     });
 
     test('a paused route keeps its recording time; Trip totals cover the legs',

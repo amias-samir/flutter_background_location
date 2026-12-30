@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
+import 'package:flutter_background_location_tracker/src/application/native_calls.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 /// The text of every injected error. A real one may quote a position, an
 /// account or a server, so it must never be stored, shown or reported.
@@ -27,6 +29,19 @@ enum NativeFault {
 
   /// It happened, then the app process dies.
   killedAfterwards,
+
+  /// A start or resume: Android does not let the service start, so nothing
+  /// records and the phone's session is left `failed`. Any other call is
+  /// [refused].
+  refusedAsFailed,
+
+  /// A start or resume: the phone accepts, and its service fails a moment
+  /// later. Any other call works.
+  failsLater,
+
+  /// A pause or stop: the phone accepts and goes on recording for a little
+  /// longer than the app waits. Any other call works.
+  slow,
 }
 
 /// What a phone reports for one native situation: Kotlin's `NativeStatus.of`,
@@ -100,6 +115,24 @@ final class FakeNativeDevice {
   /// The settings the phone records with, as it keeps them.
   TrackingConfig? config;
 
+  /// Whether the Stop of the notification is named "End day": the phone
+  /// learns it with the settings and keeps it with them.
+  bool stopEndsDay = false;
+
+  /// How often the phone still answers that it records after it accepted a
+  /// pause or stop. Android goes on recording for up to 4 seconds then: it
+  /// fetches the fixes Play services hold back and reads the last steps.
+  /// 0 ends the recording inside the call, as an iPhone does.
+  int stopTakes = 1;
+
+  /// Runs every time the phone is asked while it still closes a recording,
+  /// with the number of questions before this one.
+  void Function(int asked)? whileStopping;
+
+  /// The pauses and stops the phone carried out because it was told to, as
+  /// `pause:<route>` and `stop:<route>`.
+  final List<String> carriedOut = <String>[];
+
   // Gone when the process dies.
   bool capturing = false;
 
@@ -118,6 +151,16 @@ final class FakeNativeDevice {
   bool locationAllowed = true;
 
   ({String engine, String trackId, String token, String leaseToken})? _lease;
+
+  /// The pause or stop the phone accepted and has not carried out yet, and
+  /// how often it still answers that it records.
+  ({bool pause, int left, int asked})? _stopping;
+
+  /// Whether the service of an accepted start is still on its way.
+  bool _serviceComes = false;
+
+  /// Whether a pause or stop was accepted that the phone still works on.
+  bool get isStopping => _stopping != null;
   String? _pendingCommandId;
   bool _pendingReplayed = false;
   var _leases = 0;
@@ -128,10 +171,61 @@ final class FakeNativeDevice {
   /// Runs when the app process dies.
   void Function()? onKilled;
 
+  /// The days the phone counted for the support report, as it lists them.
+  /// Nothing in them says who recorded. A test may add what a phone should
+  /// never send.
+  final List<Object?> recordingDays = <Object?>[];
+
+  /// Every route the phone still names: in its preference files (the session,
+  /// the last steps, a tap in the notification) and in its journal.
+  Set<String> get namedRoutes => <String>{
+        if (trackId case final id?) id,
+        if (userAction case final action?) action.trackId,
+        if (stepFinal?.trackId case final id?) id,
+        for (final fix in journal)
+          if (fix.trackId case final id?) id,
+        ...journaledFixes.keys,
+        if (_lease case final lease?) lease.trackId,
+      };
+
+  void _countRecording(DateTime at) {
+    final day = at.millisecondsSinceEpoch ~/ Duration.millisecondsPerDay;
+    for (final counted in recordingDays) {
+      if (counted is Map && counted['epochDay'] == day) {
+        counted['recordingMs'] = (counted['recordingMs'] as int) + 5000;
+        return;
+      }
+    }
+    recordingDays.add(<Object?, Object?>{'epochDay': day, 'recordingMs': 5000});
+  }
+
+  /// Called before the phone moves the route database away. Whoever else has
+  /// the file open closes it, as nobody has on a real phone.
+  Future<void> Function()? beforeRouteDatabaseMoves;
+
+  /// Called when Android deletes the route database at that path: its handler
+  /// closes the app's connection first, so every statement fails from then
+  /// on.
+  void Function(String path)? whenAndroidClosesRouteDatabase;
+
+  /// Whether Android deleted the route database and nothing of it was kept.
+  /// The phone remembers it across a restart of the app.
+  bool routeDatabaseLost = false;
+
   bool get hasLease => _lease != null;
 
   bool get _waits =>
       blocker != null && blocker != CaptureBlocker.batterySaverStopsLocation;
+
+  /// The states in which the phone is to record: Kotlin's `trackingEnabled`.
+  /// A pause or stop it still works on has not changed that yet.
+  static const _enabled = <String>{
+    'starting',
+    'tracking',
+    'stationary',
+    'stopping',
+    'interrupted',
+  };
 
   /// What `getState` answers and what the status stream sends.
   TrackerStatus status() {
@@ -139,12 +233,7 @@ final class FakeNativeDevice {
       captureAlive: capturing,
       waitingForAccess: _waits,
       serviceAlive: serviceAlive,
-      trackingEnabled: const <String>{
-        'starting',
-        'tracking',
-        'stationary',
-        'interrupted',
-      }.contains(state),
+      trackingEnabled: _enabled.contains(state),
       isPaused: state == 'paused',
       hasTrackId: trackId != null,
       state: state,
@@ -167,12 +256,7 @@ final class FakeNativeDevice {
         captureAlive: capturing,
         waitingForAccess: _waits,
         serviceAlive: serviceAlive,
-        trackingEnabled: const <String>{
-          'starting',
-          'tracking',
-          'stationary',
-          'interrupted',
-        }.contains(state),
+        trackingEnabled: _enabled.contains(state),
         isPaused: state == 'paused',
         hasTrackId: trackId != null,
         state: state,
@@ -263,8 +347,97 @@ final class FakeNativeDevice {
     _pendingCommandId = null;
   }
 
+  /// A start or resume is accepted. The phone reports `starting` at once and
+  /// records only once its service runs ([serviceStarted]), a moment after
+  /// the answer.
+  void requestStart() {
+    if (_stopping != null) {
+      // A start cancels a pause or stop that still waits.
+      _stopping = null;
+      endCapture();
+    }
+    state = 'starting';
+    startFresh = true;
+    serviceAlive = false;
+    capturing = false;
+    _serviceComes = true;
+  }
+
+  /// The service of the accepted start runs: capture begins.
+  void serviceStarted() {
+    if (!_serviceComes) return;
+    _serviceComes = false;
+    beginCapture();
+    _engine?._emitState();
+  }
+
+  /// Android refuses the service of the accepted start, or it fails as it
+  /// starts: nothing records and the session is `failed`.
+  void serviceFailed() {
+    _serviceComes = false;
+    capturing = false;
+    serviceAlive = false;
+    startFresh = false;
+    generation = null;
+    state = 'failed';
+    _engine?._emitState();
+  }
+
+  /// A pause or stop is accepted. A phone that records goes on with it for
+  /// [takes] more questions ([stopTakes] unless given); one that does not is
+  /// done at once. One that is stopping already goes on with that: a pause
+  /// changes nothing, a stop makes a waiting pause a stop.
+  void requestStop({required bool pause, int? takes}) {
+    _serviceComes = false;
+    final waiting = _stopping;
+    if (waiting != null) {
+      _stopping = (
+        pause: waiting.pause && pause,
+        left: waiting.left,
+        asked: waiting.asked,
+      );
+      return;
+    }
+    final left = capturing ? takes ?? stopTakes : 0;
+    _stopping = (pause: pause, left: left, asked: 0);
+    if (left <= 0) return finishStopping(report: false);
+    state = 'stopping';
+  }
+
+  /// Somebody asks whether the phone records; one that is stopping gets a
+  /// step further.
+  void _asked() {
+    final stopping = _stopping;
+    if (stopping == null) return;
+    if (stopping.left <= 0) return finishStopping();
+    _stopping = (
+      pause: stopping.pause,
+      left: stopping.left - 1,
+      asked: stopping.asked + 1,
+    );
+    whileStopping?.call(stopping.asked);
+  }
+
+  /// The phone has its last fixes and steps and carries out the pause or
+  /// stop it had accepted, and [report]s it.
+  void finishStopping({bool report = true}) {
+    final stopping = _stopping;
+    if (stopping == null) return;
+    _stopping = null;
+    endCapture();
+    carriedOut.add('${stopping.pause ? 'pause' : 'stop'}:$trackId');
+    if (stopping.pause) {
+      state = 'paused';
+    } else {
+      state = 'idle';
+      trackId = null;
+    }
+    if (report) _engine?._emitState();
+  }
+
   /// Capture begins, in a new generation, or waits for a [blocker].
   void beginCapture() {
+    _serviceComes = false;
     state = 'tracking';
     startFresh = false;
     serviceAlive = true;
@@ -301,6 +474,7 @@ final class FakeNativeDevice {
     double accuracy = 5,
     double? speed,
   }) {
+    serviceStarted();
     if (!capturing) throw StateError('The phone records nothing.');
     final sample = LocationSample(
       latitude: latitude,
@@ -315,6 +489,7 @@ final class FakeNativeDevice {
       stepCount: steps,
     );
     journalFix(sample);
+    _countRecording(capturedAt);
     final engine = _engine;
     if (engine != null && !engine._locations.isClosed) {
       engine._locations.add(sample);
@@ -350,6 +525,8 @@ final class FakeNativeDevice {
   /// Recording ends by itself, as after an error the phone cannot recover
   /// from. Its service closes a moment later.
   void interrupt({String as = 'interrupted'}) {
+    _stopping = null;
+    _serviceComes = false;
     endCapture();
     state = as;
     serviceAlive = true;
@@ -368,6 +545,8 @@ final class FakeNativeDevice {
           ? 'notification_stopped'
           : 'notification_paused',
     );
+    _stopping = null;
+    _serviceComes = false;
     endCapture();
     if (action == NativeUserActionType.stop) {
       state = 'idle';
@@ -385,9 +564,15 @@ final class FakeNativeDevice {
     serviceAlive = false;
     startFresh = false;
     generation = null;
+    // The service of an accepted start dies with the app, and nobody carries
+    // out a pause or stop that still waited: the session stays as it was.
+    _serviceComes = false;
+    _stopping = null;
     _lease = null;
     _pendingCommandId = null;
     _engine?._killed = true;
+    // Its open files close with it: what Android deleted is gone for good.
+    _engine?._letGoOfRouteDatabase();
     _engine = null;
     onKilled?.call();
   }
@@ -396,6 +581,7 @@ final class FakeNativeDevice {
   /// does moments after a kill or a reboot. It records the route it kept,
   /// but none that had ended by itself.
   void restartService() {
+    // Android does not start a service again that was ending a recording.
     if (state != 'tracking' && state != 'starting') return;
     beginCapture();
     _engine?._emitState();
@@ -420,12 +606,16 @@ final class LeasedFakeTracker
         RouteDatabaseStatusAdapter,
         RouteDatabaseCheckAdapter,
         DeviceReportAdapter,
+        RecordingDaysAdapter,
         ProcessorHoldAdapter,
+        StopMeaningAdapter,
         StorageReportAdapter,
         NativeJournalDiagnosticsAdapter,
         TrackerSettingsAdapter {
   LeasedFakeTracker(this.device) : engineId = 'engine-${_engines++}' {
     device._engine = this;
+    // This phone needs no time, only questions, to end a recording.
+    nativeStopLook = Duration.zero;
   }
 
   static var _engines = 0;
@@ -478,6 +668,10 @@ final class LeasedFakeTracker
 
   Future<Never> _noAnswer() {
     _unanswered = Stopwatch()..start();
+    // The app waits 10 or 20 seconds for an answer. No pause or stop the
+    // phone accepted takes that long.
+    final limit = nativeCallLimit;
+    if (limit != null) Timer(limit * 0.5, device.finishStopping);
     return _never();
   }
 
@@ -513,8 +707,30 @@ final class LeasedFakeTracker
         await body();
         device.killProcess();
         return _never();
+      case NativeFault.refusedAsFailed:
+        if (name != 'start' && name != 'resume') {
+          throw const TrackingNativeException(
+            code: 'native_refused',
+            message: privateErrorText,
+          );
+        }
+        _commandFault = NativeFault.refusedAsFailed;
+        return body();
+      case NativeFault.failsLater:
+        if (name == 'start' || name == 'resume') {
+          _commandFault = NativeFault.failsLater;
+        }
+        return body();
+      case NativeFault.slow:
+        if (name == 'pause' || name == 'stop') {
+          _commandFault = NativeFault.slow;
+        }
+        return body();
     }
   }
+
+  /// What the command that runs now does besides working.
+  NativeFault? _commandFault;
 
   /// Journals [sample], then delivers it, as both native trackers do.
   void deliver(LocationSample sample) {
@@ -543,9 +759,131 @@ final class LeasedFakeTracker
     return _call('checkRouteDatabase', () => routeDatabaseDamaged);
   }
 
+  /// The database the phone keeps open since the app opened it, against the
+  /// day Android deletes it, and the log it had at that moment.
+  RandomAccessFile? _keptRouteDatabase;
+  RandomAccessFile? _keptRouteDatabaseLog;
+  String? _keptRouteDatabasePath;
+  bool _routeDatabaseDeleted = false;
+
+  /// Whether the phone fails to write out what Android deleted, as when it
+  /// is full.
+  bool routeDatabaseRescueFails = false;
+
+  /// Android comes across a damaged page and deletes the route database with
+  /// its log. The phone writes out at once what it kept open, and tells the
+  /// app. The files are real, so the open ones stay on the disk as they do on
+  /// a phone, and SQLite does not fold the log into a database whose name is
+  /// gone: the phone has to keep both.
+  Future<void> androidDeletesRouteDatabase() async {
+    final path = _keptRouteDatabasePath;
+    if (path == null) throw StateError('The app has no database open.');
+    await device.beforeRouteDatabaseMoves?.call();
+    device.whenAndroidClosesRouteDatabase?.call(path);
+    // The phone follows the log through every change of its name; the one
+    // of this moment is the same file.
+    final log = File('$path-wal');
+    _keptRouteDatabaseLog = log.existsSync() ? log.openSync() : null;
+    for (final suffix in const <String>['', '-wal', '-shm', '-journal']) {
+      final file = File('$path$suffix');
+      if (file.existsSync()) file.deleteSync();
+    }
+    _routeDatabaseDeleted = true;
+    // Remembered first: an app that ends now hears it at its next start.
+    device.routeDatabaseLost = true;
+    await _rescueRouteDatabase(path);
+    if (!_statuses.isClosed) {
+      _statuses.addError(
+        const TrackingNativeException(
+          code: 'route_database_deleted',
+          message: 'Android deleted the route database.',
+        ),
+      );
+    }
+  }
+
+  /// [opened]: the app has it open. Before that the phone keeps the file it
+  /// placed, because the opening reads pages too.
+  void _keepRouteDatabase(String path, {bool opened = true}) {
+    // Opened anew each time: the file of that name may be another by now.
+    _letGoOfRouteDatabase();
+    final file = File(path);
+    if (!file.existsSync()) return;
+    _keptRouteDatabase = file.openSync();
+    _keptRouteDatabasePath = path;
+    // The app has the new one open and heard about the last.
+    if (opened) device.routeDatabaseLost = false;
+  }
+
+  /// The app closes its database: what is deleted from now on, it deleted
+  /// itself, and the phone keeps nothing of it.
+  @override
+  Future<void> routeDatabaseClosing(String path) =>
+      _call('routeDatabaseClosing', () {
+        if (_keptRouteDatabasePath == path && !_routeDatabaseDeleted) {
+          _letGoOfRouteDatabase();
+        }
+      });
+
+  void _letGoOfRouteDatabase() {
+    _keptRouteDatabase?.closeSync();
+    _keptRouteDatabaseLog?.closeSync();
+    _keptRouteDatabase = null;
+    _keptRouteDatabaseLog = null;
+    _keptRouteDatabasePath = null;
+    _routeDatabaseDeleted = false;
+  }
+
+  /// Writes out the deleted database as the damaged copy; false when there
+  /// is none, or it cannot be written.
+  Future<bool> _rescueRouteDatabase(String path) async {
+    final kept = _keptRouteDatabase;
+    if (!_routeDatabaseDeleted || kept == null) return false;
+    if (routeDatabaseRescueFails) return false;
+    final copy = '$path.damaged';
+    final log = _keptRouteDatabaseLog;
+    // Before the copy, as the phone does: nobody has read it.
+    File('$copy.unread').createSync();
+    File(copy).writeAsBytesSync(_all(kept));
+    if (log != null) File('$copy-wal').writeAsBytesSync(_all(log));
+    _letGoOfRouteDatabase();
+    device.routeDatabaseLost = false;
+    // Dart reads the copy without a log, so the phone folds it in.
+    try {
+      final settled = await databaseFactoryFfiNoIsolate.openDatabase(
+        copy,
+        options: OpenDatabaseOptions(singleInstance: false),
+      );
+      await settled.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+      await settled.rawQuery('PRAGMA journal_mode = DELETE');
+      await settled.close();
+    } on Object {
+      // Too damaged for SQLite: its pages can still be read one by one.
+    }
+    return true;
+  }
+
+  static List<int> _all(RandomAccessFile file) {
+    file.setPositionSync(0);
+    return file.readSync(file.lengthSync());
+  }
+
   @override
   Future<bool> setAsideRouteDatabase(String path) =>
-      _call('setAsideRouteDatabase', () {
+      _call('setAsideRouteDatabase', () async {
+        await device.beforeRouteDatabaseMoves?.call();
+        if (await _rescueRouteDatabase(path)) return true;
+        // Deleted and not kept: its place is free.
+        if (!File(path).existsSync()) return true;
+        // As the phone does: the log goes along, and what only indexes it is
+        // made again.
+        final index = File('$path-shm');
+        if (index.existsSync()) index.deleteSync();
+        for (final log in const <String>['-wal', '-journal']) {
+          final file = File('$path$log');
+          if (file.existsSync()) file.renameSync('$path.damaged$log');
+        }
+        File('$path.damaged.unread').createSync();
         File(path).renameSync('$path.damaged');
         routeDatabaseDamaged = false;
         return true;
@@ -568,10 +906,13 @@ final class LeasedFakeTracker
   }) =>
       _call('prepareRouteDatabase', () {
         backupCalls.add('prepare $includeInBackup');
+        final lost = device.routeDatabaseLost;
+        _keepRouteDatabase(routeDatabase ?? path, opened: false);
         return RouteDatabasePlacement(
           path: routeDatabase ?? path,
           backupProtected: routeDatabaseProblem == null,
           reason: routeDatabaseProblem,
+          routesLost: lost,
         );
       });
 
@@ -582,6 +923,7 @@ final class LeasedFakeTracker
   }) =>
       _call('applyRouteDatabaseBackup', () {
         backupCalls.add('apply $includeInBackup $path');
+        _keepRouteDatabase(path);
       });
 
   @override
@@ -621,24 +963,19 @@ final class LeasedFakeTracker
   @override
   Future<Map<String, Object?>> deviceReport() => _call(
         'deviceReport',
-        () => const <String, Object?>{
+        () => <String, Object?>{
           'platform': 'test',
           'osVersion': '16',
           'manufacturer': 'Fake',
           'model': 'Phone',
           'lastExitReason': 'user_requested',
-          'recordingDays': <Object?>[
-            <Object?, Object?>{
-              'epochDay': 20000,
-              'recordingMs': 3600000,
-              'lateDeliveries': 1,
-              'lowPowerMs': 600000,
-              'place': 'elsewhere',
-            },
-            'damaged',
-          ],
+          'recordingDays': List<Object?>.of(device.recordingDays),
         },
       );
+
+  @override
+  Future<void> clearRecordingDays() =>
+      _call('clearRecordingDays', device.recordingDays.clear);
 
   void _emitState() {
     if (!_killed && !_statuses.isClosed) _statuses.add(device.status());
@@ -650,9 +987,11 @@ final class LeasedFakeTracker
   Future<void> _command(
     String name,
     String trackId,
-    void Function() apply,
+    void Function(NativeFault? fault) apply,
   ) =>
       _call(name, () {
+        final fault = _commandFault;
+        _commandFault = null;
         final lease = _lease;
         if (lease == null) {
           // The legacy path is refused while any engine holds a lease.
@@ -673,7 +1012,7 @@ final class LeasedFakeTracker
           );
         }
         try {
-          apply();
+          apply(fault);
         } on Object {
           device.fail();
           rethrow;
@@ -697,22 +1036,47 @@ final class LeasedFakeTracker
   void emitLateStatus(TrackerLifecycle lifecycle, String trackId) =>
       _statuses.add(TrackerStatus(lifecycle: lifecycle, trackId: trackId));
 
-  void _begin(String trackId, TrackingConfig config) {
+  /// Starts or resumes as Android does: the session is `starting` when the
+  /// phone answers, and its service records a moment later.
+  void _begin(String trackId, TrackingConfig config, NativeFault? fault) {
     if (!device.locationAllowed) {
       FakeNativeDevice._reject('location_permission_denied');
     }
     if (device.trackId != null &&
         device.trackId != trackId &&
-        device.capturing) {
+        device.isTracking) {
       FakeNativeDevice._reject('tracking_already_active');
     }
     // A second start of the running route changes nothing.
-    if (device.capturing && device.trackId == trackId) return;
+    if (device.capturing && !device.isStopping && device.trackId == trackId) {
+      return;
+    }
     device
       ..trackId = trackId
       ..config = config
-      ..beginCapture();
+      ..stopEndsDay = trackId == _dayTrackId
+      ..requestStart();
+    _emitState();
+    if (fault == NativeFault.refusedAsFailed) {
+      device.serviceFailed();
+      throw const TrackingNativeException(
+        code: 'foreground_service_start_failed',
+        message: privateErrorText,
+      );
+    }
+    Timer.run(() {
+      if (_killed) return;
+      if (fault == NativeFault.failsLater) {
+        device.serviceFailed();
+      } else {
+        device.serviceStarted();
+      }
+    });
   }
+
+  /// A phone that is [NativeFault.slow] to stop is done a second after the
+  /// app gave up waiting.
+  static const _slowStopTakes = nativeStopLooks + 20;
 
   @override
   Future<NativeCommandLease> acquireCommandLease({
@@ -741,42 +1105,55 @@ final class LeasedFakeTracker
     );
   }
 
+  // As the real adapter: known to this engine only, sent with the settings.
+  String? _dayTrackId;
+
+  @override
+  void noteStopMeaning(String trackId, {required bool endsDay}) {
+    if (endsDay) {
+      _dayTrackId = trackId;
+    } else if (_dayTrackId == trackId) {
+      _dayTrackId = null;
+    }
+  }
+
   @override
   Future<void> start({
     required String trackId,
     required TrackingConfig config,
   }) =>
-      _command('start', trackId, () => _begin(trackId, config));
+      _command('start', trackId, (fault) => _begin(trackId, config, fault));
 
   @override
   Future<void> resume({
     required String trackId,
     required TrackingConfig config,
   }) =>
-      _command('resume', trackId, () => _begin(trackId, config));
+      _command('resume', trackId, (fault) => _begin(trackId, config, fault));
 
   @override
   Future<void> pause({required String trackId}) =>
-      _command('pause', trackId, () {
+      _command('pause', trackId, (fault) {
         if (device.trackId != trackId) {
           FakeNativeDevice._reject('track_mismatch');
         }
-        device
-          ..endCapture()
-          ..state = 'paused';
+        device.requestStop(
+          pause: true,
+          takes: fault == NativeFault.slow ? _slowStopTakes : null,
+        );
       });
 
   @override
   Future<void> stop({required String trackId, required String reason}) =>
-      _command('stop', trackId, () {
+      _command('stop', trackId, (fault) {
         final current = device.trackId;
         if (current != null && current != trackId) {
           FakeNativeDevice._reject('track_mismatch');
         }
-        device
-          ..endCapture()
-          ..state = 'idle'
-          ..trackId = null;
+        device.requestStop(
+          pause: false,
+          takes: fault == NativeFault.slow ? _slowStopTakes : null,
+        );
       });
 
   @override
@@ -784,15 +1161,20 @@ final class LeasedFakeTracker
     required String trackId,
     required TrackingConfig config,
   }) =>
-      _command('updateConfig', trackId, () {
+      _command('updateConfig', trackId, (_) {
         if (device.trackId != trackId) {
           FakeNativeDevice._reject('track_mismatch');
         }
-        device.config = config;
+        device
+          ..config = config
+          ..stopEndsDay = trackId == _dayTrackId;
       });
 
   @override
-  Future<bool> isRunning() => _call('isRunning', () => device.isTracking);
+  Future<bool> isRunning() => _call('isRunning', () {
+        device._asked();
+        return device.isTracking;
+      });
 
   @override
   Future<TrackerStatus> runtimeState() =>
@@ -867,6 +1249,8 @@ final class LeasedFakeTracker
         final before = device.journal.length;
         device.journal.removeWhere((sample) => sample.trackId == trackId);
         device.journaledFixes.remove(trackId);
+        // As Android forgets the last steps of a route that is erased.
+        if (device.stepFinal?.trackId == trackId) device.stepFinal = null;
         return before - device.journal.length;
       });
 
@@ -911,6 +1295,7 @@ final class LeasedFakeTracker
             NativeTrackingCapabilities.routeBackupControl,
             NativeTrackingCapabilities.routeDatabaseStatus,
             NativeTrackingCapabilities.routeDatabaseCheck,
+            NativeTrackingCapabilities.routeDatabaseClosing,
             NativeTrackingCapabilities.captureBlocker,
             NativeTrackingCapabilities.journaledFixCounts,
             NativeTrackingCapabilities.deviceReport,
