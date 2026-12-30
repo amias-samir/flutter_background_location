@@ -1101,6 +1101,11 @@ class FlutterBackgroundLocationPlugin :
         DiagnosticsMode.apply(applicationContext, arguments?.get("recordingDetail"))
         val configuration = TrackingConfiguration.fromMap(arguments?.get("config") as? Map<*, *>)
         createNotificationChannel(configuration)
+        // Posted by a process that has ended, and nothing goes on by itself as
+        // it says. A service on its way posts it again while nobody looks.
+        if (!LocationTrackingService.isServiceAliveNow) {
+            RecordingAlert.clearWaiting(applicationContext)
+        }
         stateStore.emitCurrentStatus()
         result.success(stateStore.statusMap())
     }
