@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -13,8 +14,10 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
+import androidx.annotation.RequiresApi
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.google.android.gms.common.ConnectionResult
@@ -41,6 +44,7 @@ class FlutterBackgroundLocationPlugin :
 
     private lateinit var applicationContext: Context
     private lateinit var stateStore: TrackingStateStore
+    private lateinit var access: CaptureAccess
     private val mainHandler = Handler(Looper.getMainLooper())
     private var methodChannel: MethodChannel? = null
     private var locationChannel: EventChannel? = null
@@ -53,14 +57,32 @@ class FlutterBackgroundLocationPlugin :
     private var pendingPermissionResult: MethodChannel.Result? = null
     private var pendingPermissionOptions: PermissionRequestOptions? = null
     private var permissionRequestStage = PermissionRequestStage.NONE
+    private lateinit var permissionDenials: PermissionDenials
+
+    // The permissions of the request on screen, with their rationale flags
+    // before it, and when it was made.
+    private var askedPermissions: Map<String, Boolean> = emptyMap()
+    private var askedAt = 0L
     private val exportExecutor = Executors.newSingleThreadExecutor()
     private val activeExports = ConcurrentHashMap<String, ActiveExport>()
     private val engineInstanceId = UUID.randomUUID().toString()
 
+    // The uploads the phone stays awake for.
+    private val uploads = HashMap<Int, CaptureProcessor.Token>()
+    private var lastUpload = 0
+
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         applicationContext = binding.applicationContext
         DiagnosticsMode.load(applicationContext)
+        AppVisibility.watch(applicationContext)
         stateStore = TrackingStateStore(applicationContext)
+        access = CaptureAccess(applicationContext)
+        permissionDenials = PermissionDenials(
+            applicationContext.getSharedPreferences(
+                PermissionDenials.PREFERENCES_NAME,
+                Context.MODE_PRIVATE,
+            ),
+        )
 
         methodChannel = MethodChannel(binding.binaryMessenger, METHOD_CHANNEL).also {
             it.setMethodCallHandler(this)
@@ -89,10 +111,27 @@ class FlutterBackgroundLocationPlugin :
         statusChannel = EventChannel(binding.binaryMessenger, STATUS_EVENT_CHANNEL).also {
             it.setStreamHandler(statusStreamHandler)
         }
+        RouteDatabaseGuard.of(applicationContext).addListener(routeDatabaseDeleted)
+    }
+
+    // An error on the status stream makes Dart look at the phone and at its
+    // storage again; there it finds the file gone and opens a new one.
+    private val routeDatabaseDeleted: () -> Unit = {
+        mainHandler.post {
+            statusStreamHandler?.fail("route_database_deleted", "Android deleted the route database.")
+        }
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
-        NativeCommandCoordinator.release(engineInstanceId, null)
+        RouteDatabaseGuard.of(applicationContext).also { guard ->
+            guard.removeListener(routeDatabaseDeleted)
+            // No Dart code is left that could read it. Off the main thread:
+            // the guard may be writing a large file out.
+            Thread({ guard.closed(this) }, "fbl-route-database").start()
+        }
+        NativeCommandCoordinator.shared.release(engineInstanceId, null)
+        uploads.values.forEach(LocationTrackingService::endUpload)
+        uploads.clear()
         methodChannel?.setMethodCallHandler(null)
         locationChannel?.setStreamHandler(null)
         activityChannel?.setStreamHandler(null)
@@ -133,7 +172,11 @@ class FlutterBackgroundLocationPlugin :
         when (call.method) {
             "initialize" -> initialize(call, result)
             "requestPermissions" -> requestPermissions(call, result)
-            "getPermissionStatus" -> result.success(permissionStatus())
+            "getPermissionStatus" -> {
+                result.success(permissionStatus())
+                // Asked when the user comes back from settings.
+                LocationTrackingService.reviewAccess()
+            }
             "acquireCommandLease" -> acquireCommandLease(call, result)
             "releaseCommandLease" -> releaseCommandLease(call, result)
             "startTrackingV2" -> executeLeasedCommand(call, result) { leasedResult ->
@@ -165,11 +208,56 @@ class FlutterBackgroundLocationPlugin :
             "getPendingLocations" -> pendingLocations(result)
             "getPendingLocationsPage" -> pendingLocationsPage(call, result)
             "getNativeJournalDiagnostic" -> nativeJournalDiagnostic(call, result)
+            "getJournaledFixCounts" -> journaledFixCounts(call, result)
             "acknowledgeLocations" -> acknowledgeLocations(call, result)
             "clearNativeTrackData" -> clearNativeTrackData(call, result)
+            "prepareRouteDatabase" -> prepareRouteDatabase(call, result)
+            "checkRouteDatabase" -> withRouteDatabase(call, result, "fbl-route-check") {
+                RouteDatabaseCheck.of(applicationContext).findsDamage(it, System.currentTimeMillis())
+            }
+            "setAsideRouteDatabase" -> withRouteDatabase(call, result, "fbl-route-database") {
+                RouteDatabaseLocation.setAside(it, RouteDatabaseGuard.of(applicationContext))
+            }
+            "getStorageReport" -> storageReport(call, result)
+            "holdProcessor" -> result.success(holdProcessor())
+            "clearRecordingDays" -> if (LocationTrackingService.forgetRecordingDays(applicationContext)) {
+                result.success(null)
+            } else {
+                result.error(
+                    "native_clear_failed",
+                    "The days of the support report could not be cleared.",
+                    null,
+                )
+            }
+            "releaseProcessor" -> {
+                call.argument<Int>("hold")?.let(uploads::remove)
+                    ?.let(LocationTrackingService::endUpload)
+                result.success(null)
+            }
+            // The folder decides on Android; only iOS marks the open files.
+            // Dart has the database open now and heard what happened to the
+            // one before.
+            "applyRouteDatabaseBackup" -> {
+                call.argument<String>("path")?.takeIf { it.isNotBlank() }?.let { path ->
+                    Thread({
+                        RouteDatabaseGuard.of(applicationContext).hold(File(path), user = this)
+                    }, "fbl-route-database").start()
+                }
+                result.success(true)
+            }
+            // Dart closes its database: a file that goes from now on, the
+            // app deleted itself. Answered when the guard knows.
+            "routeDatabaseClosing" -> {
+                val path = call.argument<String>("path")?.takeIf { it.isNotBlank() }
+                Thread({
+                    RouteDatabaseGuard.of(applicationContext).closed(this, path?.let(::File))
+                    mainHandler.post { result.success(null) }
+                }, "fbl-route-database").start()
+            }
             "acknowledgePendingUserAction" -> acknowledgePendingUserAction(call, result)
             "getProtocolInfo" -> result.success(protocolInfo())
             "getCapabilities" -> result.success(capabilities())
+            "getDeviceReport" -> result.success(deviceReport())
             "getBatteryOptimizationStatus" -> result.success(batteryOptimizationStatus())
             "openBatteryOptimizationSettings" -> openSettings(
                 Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS,
@@ -185,8 +273,73 @@ class FlutterBackgroundLocationPlugin :
             "abortExportToDownloadsV2" -> abortExportToDownloadsV2(call, result)
             "copyExportToCacheV2" -> copyExportToCacheV2(call, result)
             "deleteExportDestinationV2" -> deleteExportDestinationV2(call, result)
+            "deleteUnfinishedExports" -> deleteUnfinishedExports(call, result)
             else -> result.notImplemented()
         }
+    }
+
+    private fun prepareRouteDatabase(call: MethodCall, result: MethodChannel.Result) {
+        val path = call.argument<String>("path")
+        if (path.isNullOrBlank()) {
+            result.error("invalid_arguments", "A database path is required.", null)
+            return
+        }
+        val includeInBackup = call.argument<Boolean>("includeInBackup") ?: false
+        val detailed = call.argument<Boolean>("detailed") ?: false
+        val check = RouteDatabaseCheck.of(applicationContext)
+        val guard = RouteDatabaseGuard.of(applicationContext)
+        // Folding the log of a large database into it takes a while, and so
+        // does checking one.
+        Thread({
+            val placement = RouteDatabaseLocation.resolve(
+                usual = File(path),
+                noBackupFolder = applicationContext.noBackupFilesDir,
+                includeInBackup = includeInBackup,
+                isDamaged = {
+                    RouteDatabaseLocation.isUnreadable(it) ||
+                        check.findsDamageBeforeOpening(it, System.currentTimeMillis())
+                },
+                guard = guard,
+            )
+            // Kept from here on: the opening itself reads pages, and Android
+            // deletes the file at the first damaged one.
+            guard.hold(placement.file, user = this, opened = false)
+            // Android deleted the database at a damaged page and nothing of
+            // it could be kept: the app says so instead of showing no routes.
+            val lost = RouteDatabaseGuard.lost(applicationContext, placement.file)
+            mainHandler.post {
+                result.success(
+                    if (detailed) placement.toMap() + ("routesLost" to lost) else placement.file.absolutePath,
+                )
+            }
+        }, "fbl-route-database").start()
+    }
+
+    /** Answers with what [work] finds out about the database at `path`, off the main thread. */
+    private fun withRouteDatabase(
+        call: MethodCall,
+        result: MethodChannel.Result,
+        thread: String,
+        work: (File) -> Any,
+    ) {
+        val path = call.argument<String>("path")
+        if (path.isNullOrBlank()) {
+            result.error("invalid_arguments", "A database path is required.", null)
+            return
+        }
+        Thread({
+            val answer = work(File(path))
+            mainHandler.post { result.success(answer) }
+        }, thread).start()
+    }
+
+    private fun storageReport(call: MethodCall, result: MethodChannel.Result) {
+        val directoryName = safeExportPart(call.argument<String>("exportDirectoryName"))
+            ?: "flutter_background_location"
+        Thread({
+            val report = StorageReport.map(applicationContext, directoryName)
+            mainHandler.post { result.success(report) }
+        }, "fbl-storage-report").start()
     }
 
     private fun acquireCommandLease(call: MethodCall, result: MethodChannel.Result) {
@@ -202,7 +355,7 @@ class FlutterBackgroundLocationPlugin :
             return
         }
         try {
-            val lease = NativeCommandCoordinator.acquire(
+            val lease = NativeCommandCoordinator.shared.acquire(
                 stateStore,
                 engineInstanceId,
                 trackId,
@@ -227,7 +380,7 @@ class FlutterBackgroundLocationPlugin :
 
     private fun releaseCommandLease(call: MethodCall, result: MethodChannel.Result) {
         val token = (call.arguments as? Map<*, *>)?.get("engineLeaseToken") as? String
-        NativeCommandCoordinator.release(engineInstanceId, token)
+        NativeCommandCoordinator.shared.release(engineInstanceId, token)
         result.success(true)
     }
 
@@ -235,7 +388,7 @@ class FlutterBackgroundLocationPlugin :
         result: MethodChannel.Result,
         operation: () -> Unit,
     ) {
-        if (NativeCommandCoordinator.hasLease()) {
+        if (NativeCommandCoordinator.shared.hasLease()) {
             result.error(
                 "native_command_lease_conflict",
                 "A negotiated command lease owns native lifecycle changes.",
@@ -253,7 +406,7 @@ class FlutterBackgroundLocationPlugin :
     ) {
         val arguments = call.arguments as? Map<*, *> ?: emptyMap<Any, Any>()
         val permit = try {
-            NativeCommandCoordinator.begin(stateStore, engineInstanceId, arguments)
+            NativeCommandCoordinator.shared.begin(stateStore, engineInstanceId, arguments)
         } catch (error: NativeCommandCoordinator.Rejection) {
             result.error(error.code, error.message, redactedCommandState())
             return
@@ -262,10 +415,10 @@ class FlutterBackgroundLocationPlugin :
             result.success(stateStore.statusMap() + ("commandRevision" to permit.revision))
             return
         }
-        operation(object : MethodChannel.Result {
+        val reply = object : MethodChannel.Result {
             override fun success(value: Any?) {
                 try {
-                    val revision = NativeCommandCoordinator.complete(stateStore, permit)
+                    val revision = NativeCommandCoordinator.shared.complete(stateStore, permit)
                     val response = when (value) {
                         is Map<*, *> -> value.entries.associate { it.key.toString() to it.value } +
                             ("commandRevision" to revision)
@@ -284,15 +437,26 @@ class FlutterBackgroundLocationPlugin :
             }
 
             override fun error(code: String, message: String?, details: Any?) {
-                NativeCommandCoordinator.fail(permit)
+                NativeCommandCoordinator.shared.fail(permit)
                 result.error(code, message, details)
             }
 
             override fun notImplemented() {
-                NativeCommandCoordinator.fail(permit)
+                NativeCommandCoordinator.shared.fail(permit)
                 result.notImplemented()
             }
-        })
+        }
+        try {
+            operation(reply)
+        } catch (error: Exception) {
+            // An unanswered command would keep its reservation, and every
+            // later one would be refused as still in progress.
+            reply.error(
+                "native_state_persistence_failed",
+                safeErrorMessage("The native command could not be applied.", error),
+                redactedCommandState(),
+            )
+        }
     }
 
     private fun redactedCommandState(): Map<String, Any?> = mapOf(
@@ -314,58 +478,136 @@ class FlutterBackgroundLocationPlugin :
             return
         }
 
-        val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/$directoryName"
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val displayName = uniqueMediaStoreExportName(relativePath, fileName)
-                val values = ContentValues().apply {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
-                    put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
-                    put(MediaStore.MediaColumns.IS_PENDING, 1)
-                }
-                val resolver = applicationContext.contentResolver
-                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                if (uri == null) {
-                    result.error("export_failed", "Could not create the export file.", null)
-                    return
-                }
-                try {
-                    resolver.openOutputStream(uri, "w")?.use { stream ->
-                        stream.write(contents.toByteArray(Charsets.UTF_8))
-                    } ?: throw IllegalStateException("Could not open export output stream.")
-                    values.clear()
-                    values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                    resolver.update(uri, values, null, null)
-                    result.success("/storage/emulated/0/$relativePath/$displayName")
-                } catch (error: Throwable) {
-                    resolver.delete(uri, null, null)
-                    throw error
-                }
-            } else {
-                if (!hasLegacyPublicExportPermission()) {
-                    result.error(
-                        "export_storage_permission_required",
-                        "Writing exports to public Downloads on Android 9 and lower requires WRITE_EXTERNAL_STORAGE. Request it from the user's Export action or provide a custom ExportFileWriter.",
-                        mapOf("apiLevel" to Build.VERSION.SDK_INT),
-                    )
-                    return
-                }
-                val directory = File(
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                    directoryName,
-                )
-                if (!directory.exists() && !directory.mkdirs()) {
-                    result.error("export_failed", "Could not create the export directory.", null)
-                    return
-                }
-                val file = uniqueExportFile(directory, fileName)
-                file.writeText(contents, Charsets.UTF_8)
-                result.success(file.absolutePath)
-            }
-        } catch (error: Throwable) {
-            result.error("export_failed", safeErrorMessage("Could not write the export file.", error), null)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && !hasLegacyPublicExportPermission()) {
+            result.error(
+                "export_storage_permission_required",
+                "Writing exports to public Downloads on Android 9 and lower requires WRITE_EXTERNAL_STORAGE. Request it from the user's Export action or provide a custom ExportFileWriter.",
+                mapOf("apiLevel" to Build.VERSION.SDK_INT),
+            )
+            return
         }
+        // The file of a long route takes seconds to write on a slow phone.
+        exportExecutor.execute {
+            try {
+                exportSuccess(result, writeExport(directoryName, fileName, contents, mimeType))
+            } catch (error: Throwable) {
+                exportFailure(result, "export_failed", error)
+            }
+        }
+    }
+
+    /** Writes the whole of [contents] into a new file and returns its path. */
+    private fun writeExport(
+        directoryName: String,
+        fileName: String,
+        contents: String,
+        mimeType: String,
+    ): String {
+        val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/$directoryName"
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            val directory = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                directoryName,
+            )
+            check(directory.exists() || directory.mkdirs()) {
+                "Could not create the export directory."
+            }
+            val file = uniqueExportFile(directory, fileName)
+            val temporary = UnfinishedExports.fileFor(file)
+            try {
+                temporary.writeText(contents, Charsets.UTF_8)
+                check(temporary.renameTo(file)) { "Could not publish the export." }
+            } finally {
+                temporary.delete()
+            }
+            return file.absolutePath
+        }
+        val displayName = uniqueMediaStoreExportName(relativePath, fileName)
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+            put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val resolver = applicationContext.contentResolver
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: throw IllegalStateException("Could not create the export file.")
+        try {
+            resolver.openOutputStream(uri, "w")?.use { stream ->
+                stream.write(contents.toByteArray(Charsets.UTF_8))
+            } ?: throw IllegalStateException("Could not open export output stream.")
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        } catch (error: Throwable) {
+            resolver.delete(uri, null, null)
+            throw error
+        }
+        return publishedExport(uri, relativePath, displayName).fileIn(sharedStorage()).absolutePath
+    }
+
+    /** The shared storage of the user who runs the app, not always the first. */
+    @Suppress("DEPRECATION")
+    private fun sharedStorage(): File = Environment.getExternalStorageDirectory()
+
+    /**
+     * Whether a file lies at [place] although nothing could be deleted there.
+     * Then it is not this app's: one from before the app was installed anew,
+     * whose routes came back out of a backup. Android 10 shows an app no file
+     * of another, so there the answer is always no.
+     */
+    private fun isStillThere(place: ExportPlace?): Boolean = try {
+        place?.fileIn(sharedStorage())?.exists() == true
+    } catch (_: Throwable) {
+        false
+    }
+
+    /**
+     * Where the system put an export, read back once it is published. A name
+     * that a file of another app has, or one of this app from before it was
+     * installed anew, gets a number from the system that nothing else tells.
+     */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun publishedExport(uri: Uri, relativePath: String, displayName: String): ExportPlace {
+        val asked = ExportPlace(relativePath, displayName)
+        return try {
+            applicationContext.contentResolver.query(
+                uri,
+                arrayOf(MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.DISPLAY_NAME),
+                null,
+                null,
+                null,
+            )?.use { row ->
+                if (row.moveToFirst()) ExportPlace.of(row.getString(0), row.getString(1)) else null
+            } ?: asked
+        } catch (_: Throwable) {
+            asked
+        }
+    }
+
+    /** Whether [uri] still is the export that was written to [place] in the time [writtenMs]. */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun isExport(uri: Uri, place: ExportPlace?, writtenMs: LongRange?): Boolean = try {
+        applicationContext.contentResolver.query(
+            uri,
+            arrayOf(
+                MediaStore.MediaColumns.RELATIVE_PATH,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.DATE_ADDED,
+            ),
+            null,
+            null,
+            null,
+        )?.use { row ->
+            !row.moveToFirst() || ExportPlace.isExport(
+                recorded = place,
+                found = ExportPlace.of(row.getString(0), row.getString(1)),
+                addedAtSeconds = if (row.isNull(2)) null else row.getLong(2),
+                writtenMs = writtenMs,
+            )
+        } ?: true
+    } catch (_: Throwable) {
+        true
     }
 
     private fun beginExportToDownloadsV2(call: MethodCall, result: MethodChannel.Result) {
@@ -418,6 +660,7 @@ class FlutterBackgroundLocationPlugin :
                             mimeType = mimeType,
                             displayPath = "$relativePath/$displayName",
                             userVisible = true,
+                            place = ExportPlace(relativePath, displayName),
                         )
                     } catch (error: Throwable) {
                         resolver.delete(uri, null, null)
@@ -432,10 +675,7 @@ class FlutterBackgroundLocationPlugin :
                         throw IllegalStateException("Could not create the export directory.")
                     }
                     val destination = uniqueExportFile(directory, fileName)
-                    val temporary = File(
-                        directory,
-                        ".${destination.name}.${UUID.randomUUID()}.tmp",
-                    )
+                    val temporary = UnfinishedExports.fileFor(destination)
                     ActiveExport(
                         handleId = handleId,
                         output = FileOutputStream(temporary),
@@ -508,6 +748,15 @@ class FlutterBackgroundLocationPlugin :
                     val values = ContentValues().apply {
                         put(MediaStore.MediaColumns.IS_PENDING, 0)
                     }
+                    active.place?.let { asked ->
+                        // Another export may have got the name meanwhile.
+                        val name = ExportPlace.freeName(asked.displayName) {
+                            isStillThere(ExportPlace(asked.relativePath, it))
+                        }
+                        if (name != asked.displayName) {
+                            values.put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                        }
+                    }
                     val updated = applicationContext.contentResolver.update(
                         contentUri,
                         values,
@@ -515,6 +764,9 @@ class FlutterBackgroundLocationPlugin :
                         null,
                     )
                     if (updated < 1) throw IllegalStateException("Could not publish the export.")
+                    active.place?.let { asked ->
+                        active.place = publishedExport(contentUri, asked.relativePath, asked.displayName)
+                    }
                 } else if (destinationFile != null) {
                     val temporary = active.temporaryFile
                         ?: throw IllegalStateException("The temporary export is missing.")
@@ -616,7 +868,19 @@ class FlutterBackgroundLocationPlugin :
                     if (!isManagedDownloadUri(contentUri)) {
                         throw SecurityException("Export URI is outside MediaStore Downloads.")
                     }
-                    applicationContext.contentResolver.delete(contentUri, null, null) > 0
+                    val place = ExportPlace.below(
+                        Environment.DIRECTORY_DOWNLOADS,
+                        arguments?.get("displayPath") as? String,
+                    )
+                    val from = (arguments?.get("writtenFromMs") as? Number)?.toLong()
+                    val to = (arguments?.get("writtenToMs") as? Number)?.toLong()
+                    val deleted =
+                        isExport(contentUri, place, if (from == null || to == null) null else from..to) &&
+                            applicationContext.contentResolver.delete(contentUri, null, null) > 0
+                    if (!deleted && isStillThere(place)) {
+                        throw IllegalStateException("The export is no longer this app's.")
+                    }
+                    deleted
                 } else {
                     val candidate = File(localFilePath!!).canonicalFile
                     val existed = candidate.exists()
@@ -628,6 +892,58 @@ class FlutterBackgroundLocationPlugin :
                 exportFailure(result, "delete_export_failed", error)
             }
         }
+    }
+
+    /** Deletes what exports of a killed app left behind; those that run stay. */
+    private fun deleteUnfinishedExports(call: MethodCall, result: MethodChannel.Result) {
+        val directoryName = safeExportPart(call.argument<String>("directoryName"))
+            ?: "flutter_background_location"
+        exportExecutor.execute {
+            try {
+                val running = activeExports.values
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val uris = running.mapNotNullTo(HashSet()) { it.contentUri }
+                    val resolver = applicationContext.contentResolver
+                    for (uri in unfinishedDownloads(directoryName) - uris) {
+                        resolver.delete(uri, null, null)
+                    }
+                } else if (hasLegacyPublicExportPermission()) {
+                    UnfinishedExports.delete(
+                        File(
+                            Environment.getExternalStoragePublicDirectory(
+                                Environment.DIRECTORY_DOWNLOADS,
+                            ),
+                            directoryName,
+                        ),
+                        except = running.mapNotNullTo(HashSet()) { it.temporaryFile },
+                    )
+                }
+                exportSuccess(result, true)
+            } catch (error: Throwable) {
+                exportFailure(result, "delete_export_failed", error)
+            }
+        }
+    }
+
+    /** The system shows an app only its own unfinished files. */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    @Suppress("DEPRECATION")
+    private fun unfinishedDownloads(directoryName: String): List<Uri> {
+        val downloads = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        val found = ArrayList<Uri>()
+        applicationContext.contentResolver.query(
+            // The newer way to ask needs API 30.
+            MediaStore.setIncludePending(downloads),
+            arrayOf(MediaStore.MediaColumns._ID),
+            "${MediaStore.MediaColumns.IS_PENDING} = 1 AND ${MediaStore.MediaColumns.RELATIVE_PATH} = ?",
+            arrayOf("${Environment.DIRECTORY_DOWNLOADS}/$directoryName/"),
+            null,
+        )?.use { rows ->
+            while (rows.moveToNext()) {
+                found.add(ContentUris.withAppendedId(downloads, rows.getLong(0)))
+            }
+        }
+        return found
     }
 
     private fun abortActiveExport(active: ActiveExport, deleteCommitted: Boolean) {
@@ -700,7 +1016,7 @@ class FlutterBackgroundLocationPlugin :
                 }
             },
         ) { store ->
-            store.deleteTrack(trackId)
+            store.deleteTrack(trackId).also { stateStore.clearSteps(trackId) }
         }
         if (!accepted) {
             result.error(
@@ -729,7 +1045,8 @@ class FlutterBackgroundLocationPlugin :
                     "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} = ?",
                     arrayOf(fileName, relativePath),
                 )
-                result.success(deleted > 0)
+                // False says that the file is still there, as on Android 9.
+                result.success(deleted > 0 || !isStillThere(ExportPlace.of(relativePath, fileName)))
             } else {
                 if (!hasLegacyPublicExportPermission()) {
                     result.error(
@@ -764,19 +1081,17 @@ class FlutterBackgroundLocationPlugin :
                 Manifest.permission.WRITE_EXTERNAL_STORAGE,
             ) == PackageManager.PERMISSION_GRANTED
 
+    /**
+     * MediaStore shows the app only its own files. For a name that any other
+     * file has the system would add a number of its own, on some phones behind
+     * the extension ("walk.gpx (1)"), so the folder is looked at as well.
+     */
     private fun uniqueMediaStoreExportName(relativePath: String, requestedName: String): String {
         val resolver = applicationContext.contentResolver
-        val relativePathWithSlash = "$relativePath/"
-        val dot = requestedName.lastIndexOf('.')
-        val base = if (dot > 0) requestedName.substring(0, dot) else requestedName
-        val extension = if (dot > 0) requestedName.substring(dot) else ""
-        var candidate = requestedName
-        var counter = 1
-        while (mediaStoreExportExists(resolver, relativePathWithSlash, candidate)) {
-            candidate = "${base}_${counter}${extension}"
-            counter += 1
+        return ExportPlace.freeName(requestedName) { name ->
+            mediaStoreExportExists(resolver, "$relativePath/", name) ||
+                isStillThere(ExportPlace.of(relativePath, name))
         }
-        return candidate
     }
 
     private fun mediaStoreExportExists(
@@ -803,24 +1118,19 @@ class FlutterBackgroundLocationPlugin :
         return name.replace(Regex("""[\\/:*?"<>|\u0000-\u001F]"""), "_")
     }
 
-    private fun uniqueExportFile(directory: File, requestedName: String): File {
-        var destination = File(directory, requestedName)
-        val dot = requestedName.lastIndexOf('.')
-        val base = if (dot > 0) requestedName.substring(0, dot) else requestedName
-        val extension = if (dot > 0) requestedName.substring(dot) else ""
-        var counter = 1
-        while (destination.exists()) {
-            destination = File(directory, "${base}_${counter}${extension}")
-            counter += 1
-        }
-        return destination
-    }
+    private fun uniqueExportFile(directory: File, requestedName: String): File =
+        File(directory, ExportPlace.freeName(requestedName) { File(directory, it).exists() })
 
     private fun initialize(call: MethodCall, result: MethodChannel.Result) {
         val arguments = call.arguments as? Map<*, *>
         DiagnosticsMode.apply(applicationContext, arguments?.get("recordingDetail"))
         val configuration = TrackingConfiguration.fromMap(arguments?.get("config") as? Map<*, *>)
         createNotificationChannel(configuration)
+        // Posted by a process that has ended, and nothing goes on by itself as
+        // it says. A service on its way posts it again while nobody looks.
+        if (!LocationTrackingService.isServiceAliveNow) {
+            RecordingAlert.clearWaiting(applicationContext)
+        }
         stateStore.emitCurrentStatus()
         result.success(stateStore.statusMap())
     }
@@ -832,7 +1142,7 @@ class FlutterBackgroundLocationPlugin :
             result.error("invalid_track_id", "startTracking requires a non-empty trackId.", null)
             return
         }
-        if (!hasForegroundLocationPermission()) {
+        if (!access.hasForegroundLocation) {
             result.error(
                 "location_permission_denied",
                 "Foreground location permission is required before tracking starts.",
@@ -848,7 +1158,7 @@ class FlutterBackgroundLocationPlugin :
             )
             return
         }
-        if (!TrackingStateStore.isLocationServiceEnabled(applicationContext)) {
+        if (!access.locationServicesEnabled) {
             result.error("location_services_disabled", "Location services are disabled.", null)
             return
         }
@@ -857,6 +1167,7 @@ class FlutterBackgroundLocationPlugin :
         val accepted = PendingLocationCoordinator.diagnose(
             applicationContext,
             performMaintenance = false,
+            repairDamaged = true,
         ) { diagnostic ->
             mainHandler.post {
                 if (diagnostic["healthy"] != true) {
@@ -934,6 +1245,16 @@ class FlutterBackgroundLocationPlugin :
             result.error("track_mismatch", "The requested track is not active.", redactedCommandState())
             return
         }
+        if (hasNoCapturingService()) {
+            runCatching { stateStore.endUnflushedSteps() }
+            stateStore.pause()
+            CaptureWatchdog.cancel(applicationContext, stateStore)
+            RecordingAlert.clearStopped(applicationContext)
+            RecordingAlert.clearWaiting(applicationContext)
+            stateStore.emitCurrentStatus()
+            result.success(stateStore.statusMap())
+            return
+        }
 
         stateStore.markState(TrackingStateStore.STATE_STOPPING, stateStore.profile)
         stateStore.emitCurrentStatus()
@@ -945,7 +1266,11 @@ class FlutterBackgroundLocationPlugin :
     }
 
     private fun resumeTracking(call: MethodCall, result: MethodChannel.Result) {
-        if (!hasForegroundLocationPermission()) {
+        // A route resumed without access waits for it in the service, which
+        // Android 14 does not start without any location permission.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            !access.hasForegroundLocation
+        ) {
             result.error(
                 "location_permission_denied",
                 "Foreground location permission is required before tracking resumes.",
@@ -959,10 +1284,6 @@ class FlutterBackgroundLocationPlugin :
                 "Notification permission is required for visible background tracking.",
                 permissionStatus(),
             )
-            return
-        }
-        if (!TrackingStateStore.isLocationServiceEnabled(applicationContext)) {
-            result.error("location_services_disabled", "Location services are disabled.", null)
             return
         }
 
@@ -1008,9 +1329,7 @@ class FlutterBackgroundLocationPlugin :
 
     private fun stopTracking(call: MethodCall, result: MethodChannel.Result) {
         if (stateStore.activeTrackId == null) {
-            stateStore.stop((call.arguments as? Map<*, *>)?.get("reason") as? String)
-            stateStore.emitCurrentStatus()
-            result.success(stateStore.statusMap())
+            stopWithoutService((call.arguments as? Map<*, *>)?.get("reason") as? String, result)
             return
         }
 
@@ -1026,10 +1345,9 @@ class FlutterBackgroundLocationPlugin :
         // A paused route has no running LocationTrackingService. Completing it
         // is a persisted state transition and must not start an idle foreground
         // service merely to stop it again.
-        if (stateStore.isPaused) {
-            stateStore.stop(reason)
-            stateStore.emitCurrentStatus()
-            result.success(stateStore.statusMap())
+        if (stateStore.isPaused || hasNoCapturingService()) {
+            runCatching { stateStore.endUnflushedSteps() }
+            stopWithoutService(reason, result)
             return
         }
 
@@ -1042,6 +1360,23 @@ class FlutterBackgroundLocationPlugin :
         if (!startForegroundService(intent, result)) return
         result.success(stateStore.statusMap())
     }
+
+    private fun stopWithoutService(reason: String?, result: MethodChannel.Result) {
+        stateStore.stop(reason)
+        CaptureWatchdog.cancel(applicationContext, stateStore)
+        RecordingAlert.clear(applicationContext)
+        stateStore.emitCurrentStatus()
+        result.success(stateStore.statusMap())
+    }
+
+    /**
+     * Whether no service is left to carry out a pause or stop: its process
+     * died, or Android refused to restart it. Starting a location service
+     * only to end it would be refused as well once location access is gone,
+     * and left the session failed and every later route blocked.
+     */
+    private fun hasNoCapturingService(): Boolean =
+        !LocationTrackingService.isServiceAliveNow && !stateStore.isActuallyTracking()
 
     private fun updateConfig(call: MethodCall, result: MethodChannel.Result) {
         val arguments = call.arguments as? Map<*, *>
@@ -1075,8 +1410,11 @@ class FlutterBackgroundLocationPlugin :
             ContextCompat.startForegroundService(applicationContext, intent)
             true
         } catch (error: Exception) {
+            // A service that records or waits takes the command all the same.
+            if (LocationTrackingService.deliver(intent)) return true
             val message = safeErrorMessage("Android rejected the foreground-service start.", error)
-            stateStore.fail(message)
+            // The route keeps a new configuration for the next time it records.
+            if (intent.action != LocationTrackingService.ACTION_UPDATE_CONFIG) stateStore.fail(message)
             stateStore.emitCurrentStatus()
             result.error("foreground_service_start_failed", message, permissionStatus())
             false
@@ -1164,6 +1502,37 @@ class FlutterBackgroundLocationPlugin :
         }
     }
 
+    /** How many fixes of a route the journal was given, per capture generation. */
+    private fun journaledFixCounts(call: MethodCall, result: MethodChannel.Result) {
+        val trackId = (call.arguments as? Map<*, *>)?.get("trackId") as? String
+        if (trackId.isNullOrBlank()) {
+            result.error("invalid_track_id", "getJournaledFixCounts requires a trackId.", null)
+            return
+        }
+        val accepted = PendingLocationCoordinator.executeForResult(
+            context = applicationContext,
+            onSuccess = { counts -> mainHandler.post { result.success(counts) } },
+            onFailure = { error ->
+                mainHandler.post {
+                    result.error(
+                        "pending_locations_unavailable",
+                        safeErrorMessage("The native fix counts could not be read.", error),
+                        null,
+                    )
+                }
+            },
+        ) { store ->
+            store.fixCounts(trackId)
+        }
+        if (!accepted) {
+            result.error(
+                "pending_location_backpressure",
+                "The native pending-location worker is overloaded.",
+                null,
+            )
+        }
+    }
+
     private fun acknowledgeLocations(call: MethodCall, result: MethodChannel.Result) {
         val values = (call.arguments as? Map<*, *>)?.get("eventIds") as? List<*>
         val eventIds = values?.filterIsInstance<String>().orEmpty()
@@ -1181,7 +1550,9 @@ class FlutterBackgroundLocationPlugin :
         ) { store ->
             val acknowledged = store.acknowledge(eventIds)
             val pendingCount = store.count()
+            val journalFill = store.fill()
             mainHandler.post {
+                RecordingAlert.onJournalFill(applicationContext, journalFill)
                 result.success(
                     mapOf(
                         "acknowledged" to acknowledged,
@@ -1246,7 +1617,9 @@ class FlutterBackgroundLocationPlugin :
         pendingPermissionOptions = options
 
         val permissions = mutableListOf<String>()
-        if (options.location && !hasForegroundLocationPermission()) {
+        // With an approximate location granted, Android offers the precise one,
+        // and only when both are asked for.
+        if (options.location && !access.hasFineLocation) {
             permissions += Manifest.permission.ACCESS_COARSE_LOCATION
             permissions += Manifest.permission.ACCESS_FINE_LOCATION
         }
@@ -1267,7 +1640,7 @@ class FlutterBackgroundLocationPlugin :
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && permissions.isNotEmpty()) {
             permissionRequestStage = PermissionRequestStage.INITIAL
-            ActivityCompat.requestPermissions(activity, permissions.distinct().toTypedArray(), PERMISSION_REQUEST_CODE)
+            ask(activity, permissions.distinct())
         } else {
             continuePermissionRequest()
         }
@@ -1279,6 +1652,13 @@ class FlutterBackgroundLocationPlugin :
         grantResults: IntArray,
     ): Boolean {
         if (requestCode != PERMISSION_REQUEST_CODE || pendingPermissionResult == null) return false
+        if (permissions.isEmpty()) {
+            // Android withdrew the dialog; the user answered nothing.
+            askedPermissions = emptyMap()
+            finishPermissionRequest()
+            return true
+        }
+        recordAnswers()
         if (permissionRequestStage == PermissionRequestStage.INITIAL) {
             continuePermissionRequest()
         } else {
@@ -1293,20 +1673,75 @@ class FlutterBackgroundLocationPlugin :
         if (
             activity != null &&
             options?.backgroundLocation == true &&
-            Build.VERSION.SDK_INT == Build.VERSION_CODES.Q &&
-            hasForegroundLocationPermission() &&
-            !backgroundLocationGranted()
+            canRequestBackgroundLocation() &&
+            (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q || !options.location)
         ) {
+            // Android 10 shows a dialog, later versions the app's location
+            // page in settings, with "Allow all the time". That page opens only
+            // for a request of its own, after the host explained it.
             permissionRequestStage = PermissionRequestStage.BACKGROUND
-            ActivityCompat.requestPermissions(
-                activity,
-                arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION),
-                PERMISSION_REQUEST_CODE,
-            )
+            ask(activity, listOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION))
             return
         }
         finishPermissionRequest()
     }
+
+    private fun ask(activity: Activity, permissions: List<String>) {
+        askedPermissions = permissions.associateWith {
+            ActivityCompat.shouldShowRequestPermissionRationale(activity, it)
+        }
+        askedAt = SystemClock.elapsedRealtime()
+        ActivityCompat.requestPermissions(
+            activity,
+            permissions.toTypedArray(),
+            PERMISSION_REQUEST_CODE,
+        )
+    }
+
+    private fun recordAnswers() {
+        val activity = activityBinding?.activity ?: return
+        val answeredAfterMs = SystemClock.elapsedRealtime() - askedAt
+        for ((permission, rationaleBefore) in askedPermissions) {
+            permissionDenials.record(
+                permission = permission,
+                granted = isGranted(permission),
+                rationaleBefore = rationaleBefore,
+                rationaleAfter =
+                    ActivityCompat.shouldShowRequestPermissionRationale(activity, permission),
+                answeredAfterMs = answeredAfterMs,
+            )
+        }
+        askedPermissions = emptyMap()
+    }
+
+    private fun isGranted(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(applicationContext, permission) ==
+            PackageManager.PERMISSION_GRANTED
+
+    /** Whether only system settings can still grant [permission]. */
+    private fun needsSettings(permission: String): Boolean {
+        if (isGranted(permission)) {
+            permissionDenials.forget(permission)
+            return false
+        }
+        val rationale = activityBinding?.activity?.let {
+            ActivityCompat.shouldShowRequestPermissionRationale(it, permission)
+        }
+        return permissionDenials.isFinal(permission, rationale)
+    }
+
+    private fun canRequestBackgroundLocation(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            access.hasForegroundLocation &&
+            !access.hasBackgroundLocation &&
+            !needsSettings(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+
+    /** Whether Android can still ask "Change to precise location?". */
+    private fun canRequestPreciseLocation(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            access.hasForegroundLocation &&
+            !access.hasFineLocation &&
+            !needsSettings(Manifest.permission.ACCESS_FINE_LOCATION)
 
     private fun finishPermissionRequest() {
         val result = pendingPermissionResult
@@ -1314,47 +1749,50 @@ class FlutterBackgroundLocationPlugin :
         pendingPermissionOptions = null
         permissionRequestStage = PermissionRequestStage.NONE
         result?.success(permissionStatus())
+        LocationTrackingService.reviewAccess()
     }
 
     private fun permissionStatus(): Map<String, Any?> {
-        val foregroundGranted = hasForegroundLocationPermission()
-        val backgroundGranted = backgroundLocationGranted()
-        val precise = ContextCompat.checkSelfPermission(
-            applicationContext,
-            Manifest.permission.ACCESS_FINE_LOCATION,
-        ) == PackageManager.PERMISSION_GRANTED
+        val foregroundGranted = access.hasForegroundLocation
+        val backgroundGranted = access.hasBackgroundLocation
+        val locationServicesEnabled = access.locationServicesEnabled
         val locationStatus = when {
             backgroundGranted -> "always"
             foregroundGranted -> "whileInUse"
+            needsSettings(Manifest.permission.ACCESS_FINE_LOCATION) -> "deniedForever"
             else -> "denied"
         }
+        val canRequestBackground = canRequestBackgroundLocation()
+        val backgroundNeedsSettings =
+            foregroundGranted && !backgroundGranted && !canRequestBackground
 
         return linkedMapOf(
             "platform" to "android",
             "location" to locationStatus,
             "foregroundLocation" to foregroundGranted,
             "backgroundLocation" to backgroundGranted,
-            "preciseLocation" to precise,
-            "locationServicesEnabled" to TrackingStateStore.isLocationServiceEnabled(applicationContext),
-            "locationServiceEnabled" to TrackingStateStore.isLocationServiceEnabled(applicationContext),
+            "preciseLocation" to access.hasFineLocation,
+            "canRequestPreciseLocation" to canRequestPreciseLocation(),
+            "locationServicesEnabled" to locationServicesEnabled,
+            "locationServiceEnabled" to locationServicesEnabled,
+            "backgroundRestricted" to access.isBackgroundRestricted,
+            "batterySaverStopsLocation" to access.batterySaverStopsLocation,
             "activityRecognition" to activityRecognitionGranted(),
             "activityRecognitionGranted" to activityRecognitionGranted(),
             "notifications" to notificationsGranted(),
             "notificationGranted" to notificationsGranted(),
-            "canRequestBackground" to (
-                Build.VERSION.SDK_INT == Build.VERSION_CODES.Q &&
-                    foregroundGranted &&
-                    !backgroundGranted
+            // A start without it is refused; the recording must stay visible.
+            "notificationRequired" to true,
+            "canRequestBackground" to canRequestBackground,
+            "backgroundSettingsRequired" to backgroundNeedsSettings,
+            "requiresSettings" to (backgroundNeedsSettings || locationStatus == "deniedForever"),
+            "notificationRequiresSettings" to (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    needsSettings(Manifest.permission.POST_NOTIFICATIONS)
                 ),
-            "backgroundSettingsRequired" to (
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-                    foregroundGranted &&
-                    !backgroundGranted
-                ),
-            "requiresSettings" to (
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-                    foregroundGranted &&
-                    !backgroundGranted
+            "activityRequiresSettings" to (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                    needsSettings(Manifest.permission.ACTIVITY_RECOGNITION)
                 ),
             "mockDetectionAvailable" to TrackingStateStore.MOCK_DETECTION_AVAILABLE,
         )
@@ -1428,9 +1866,61 @@ class FlutterBackgroundLocationPlugin :
             "profile_stamp_at_capture",
             // `samplingPolicyVersion` 2: an unfiltered 1 Hz moving stream, sampled.
             "fix_sampling_v2",
+            // `samplingPolicyVersion` 3: stops that need less energy.
+            "stop_sampling_v3",
             // `recordingDetail` with `initialize`: clean keeps no diagnostics.
             "recording_detail_mode",
+            // `prepareRouteDatabase` and `applyRouteDatabaseBackup`.
+            "route_backup_control",
+            // `prepareRouteDatabase` with `detailed`: where the file lies, and why.
+            "route_database_status",
+            // `checkRouteDatabase` and `setAsideRouteDatabase`; preparing it checks too.
+            "route_database_check",
+            // `routeDatabaseClosing`: a database deleted while Dart uses it is kept.
+            "route_database_closing",
+            // `getStorageReport`: what is free, and the size of the exports.
+            "storage_report",
+            // `captureBlocker` in status, `captureBlockedBy` on fixes: the
+            // route waits while the phone withholds location.
+            "capture_blocker",
+            // `getJournaledFixCounts`.
+            "journaled_fix_counts",
+            // `getDeviceReport`.
+            "device_report",
+            // `holdProcessor` and `releaseProcessor` around an upload.
+            "processor_hold",
+            // `clearRecordingDays`: the support report's days go with a person.
+            "recording_days_clear",
+            "unfinished_export_deletion",
         )
+
+    /** Keeps the phone awake for one upload while a route records; null when none does. */
+    private fun holdProcessor(): Int? {
+        val work = LocationTrackingService.beginUpload() ?: return null
+        lastUpload += 1
+        uploads[lastUpload] = work
+        return lastUpload
+    }
+
+    /** What a support report says about the phone. No identifiers. */
+    private fun deviceReport(): Map<String, Any?> {
+        val lastExit = ProcessExits.recent(applicationContext).firstOrNull()
+        val measured = applicationContext.getSharedPreferences(
+            CaptureMeter.PREFERENCES_NAME,
+            Context.MODE_PRIVATE,
+        )
+        return linkedMapOf(
+            "platform" to "android",
+            "osVersion" to Build.VERSION.RELEASE,
+            "apiLevel" to Build.VERSION.SDK_INT,
+            "manufacturer" to Build.MANUFACTURER,
+            "model" to Build.MODEL,
+            "lastExitReason" to lastExit?.let { ProcessExits.name(it.reason) },
+            "lastExitAt" to lastExit?.at,
+            "processorHeldBecause" to CaptureProcessor.foundOut(measured),
+            "recordingDays" to CaptureMeter.stored(measured).map { it.toMap() },
+        )
+    }
 
     private fun batteryOptimizationStatus(): Map<String, Any?> = linkedMapOf(
         "supported" to (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M),
@@ -1485,22 +1975,6 @@ class FlutterBackgroundLocationPlugin :
         )
     }
 
-    private fun hasForegroundLocationPermission(): Boolean =
-        ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.ACCESS_FINE_LOCATION) ==
-            PackageManager.PERMISSION_GRANTED ||
-            ContextCompat.checkSelfPermission(applicationContext, Manifest.permission.ACCESS_COARSE_LOCATION) ==
-            PackageManager.PERMISSION_GRANTED
-
-    private fun backgroundLocationGranted(): Boolean =
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            hasForegroundLocationPermission()
-        } else {
-            ContextCompat.checkSelfPermission(
-                applicationContext,
-                Manifest.permission.ACCESS_BACKGROUND_LOCATION,
-            ) == PackageManager.PERMISSION_GRANTED
-        }
-
     private fun activityRecognitionGranted(): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
             ContextCompat.checkSelfPermission(
@@ -1553,13 +2027,15 @@ class FlutterBackgroundLocationPlugin :
         val displayPath: String?,
         val userVisible: Boolean,
         var committed: Boolean = false,
+        /** Where the system keeps the file; the name it was asked for until then. */
+        var place: ExportPlace? = null,
     ) {
         fun destinationMap(): Map<String, Any?> = linkedMapOf(
-            "displayName" to displayName,
+            "displayName" to (place?.displayName ?: displayName),
             "mimeType" to mimeType,
             "contentUri" to contentUri?.toString(),
             "localFilePath" to destinationFile?.absolutePath,
-            "displayPath" to displayPath,
+            "displayPath" to (place?.displayPath ?: displayPath),
             "userVisible" to userVisible,
         )
     }
@@ -1686,6 +2162,11 @@ private class TrackingStreamHandler(
 
     override fun onCancel(arguments: Any?) {
         dispose()
+    }
+
+    /** Sends an error instead of an event. Main thread only. */
+    fun fail(code: String, message: String) {
+        eventSink?.error(code, message, null)
     }
 
     fun dispose() {

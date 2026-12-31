@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'generate_error_codes.dart' show errorCodesPage, errorCodesPagePath;
+
 const _path = 'tool/quality/requirements.yaml';
 const _errorCodePath = 'tool/quality/error_codes.yaml';
 const _ignoredMaintainerDocsPrefix = 'plugin_documents/';
@@ -185,7 +187,7 @@ RequirementsReport validateRequirements({String root = '.'}) {
   final lines = file.readAsLinesSync();
   final errors = <String>[];
   final ids = _validateWorkPackageIds(lines, errors);
-  _validateEvidencePaths(lines, errors);
+  _validateEvidencePaths(root, lines, errors);
   final compatibility = _validateSections(lines, errors);
   _validateCompatibilityAgainstCode(root, compatibility, errors);
   _validateReleaseMetadata(root, errors);
@@ -223,17 +225,28 @@ Set<String> _validateWorkPackageIds(List<String> lines, List<String> errors) {
   return ids;
 }
 
-void _validateEvidencePaths(List<String> lines, List<String> errors) {
+void _validateEvidencePaths(
+  String root,
+  List<String> lines,
+  List<String> errors,
+) {
   for (final line in lines) {
-    final trimmed = line.trim();
-    if (trimmed.startsWith('- $_ignoredMaintainerDocsPrefix')) {
+    final path = _evidencePath.firstMatch(line)?.group(1);
+    if (path == null) continue;
+    if (path.startsWith(_ignoredMaintainerDocsPrefix)) {
       errors.add(
         'Evidence must be available in a clean checkout; replace ignored '
-        '${trimmed.substring(2)} with a tracked package artifact.',
+        '$path with a tracked package artifact.',
       );
+    } else if (!File('$root/$path').existsSync() &&
+        !Directory('$root/$path').existsSync()) {
+      errors.add('Evidence does not exist: $path.');
     }
   }
 }
+
+/// A file or folder named in a list of the ledger.
+final _evidencePath = RegExp(r'^\s+- ([\w.-]+/[\w./-]+)$');
 
 Map<String, String> _validateSections(
   List<String> lines,
@@ -552,7 +565,142 @@ int _validateErrorCodes(String root, List<String> errors) {
   for (final source in _errorCodeSources) {
     errors.addAll(source.envelopeIssues(root));
   }
+  errors.addAll(_recoveryIssues(root, errorCodeFile.readAsLinesSync()));
+  final page = File('$root/$errorCodesPagePath');
+  try {
+    final expected = errorCodesPage(errorCodeFile.readAsStringSync());
+    if (!page.existsSync() || page.readAsStringSync() != expected) {
+      errors.add(
+        '$errorCodesPagePath is out of date. Run '
+        '`dart run tool/quality/generate_error_codes.dart`.',
+      );
+    }
+  } on FormatException catch (error) {
+    errors.add('$_errorCodePath: ${error.message}.');
+  }
   return codes.length;
+}
+
+/// Where the recovery action an exception carries differs from the one the
+/// registry promises for its code, as `code as Type`.
+///
+/// Each one is decided before 2.0.0 is published, in the code or in the
+/// registry. The list only gets shorter: a new difference fails, and so does
+/// an entry that no longer differs.
+const _knownRecoveryDifferences = <String>{
+  'capability_unsupported as TrackingNativeException',
+  'capability_unsupported as TrackingStorageException',
+  'destructive_action_not_confirmed as TrackingConflictException',
+  'export_cancelled as TrackingException',
+  'export_track_incomplete as TrackingStorageException',
+  'invalid_export_destination as TrackingStorageException',
+  'legacy_bundle_limit_exceeded as TrackingStorageException',
+  'managed_export_not_found as TrackingExportException',
+  'managed_export_not_found_in_owner_scope as TrackingOwnershipException',
+  'managed_exports_require_explicit_cleanup as TrackingConflictException',
+  'native_command_session_mismatch as TrackingNativeException',
+  'no_abortable_track as TrackingConflictException',
+  'no_active_track as TrackingConflictException',
+  'no_current_track as TrackingConflictException',
+  'owner_conflict_token_stale as TrackingConflictException',
+  'owner_scope_changed as TrackingOwnershipException',
+  'page_item_too_large as TrackingStorageException',
+  'privacy_operation_conflict as TrackingConflictException',
+  'privacy_operation_not_committed as TrackingConflictException',
+  'privacy_operation_not_found as TrackingStorageException',
+  'route_map_cancelled as TrackingException',
+  'segment_not_found as TrackingStorageException',
+  'track_not_abortable as TrackingConflictException',
+  'track_not_deletable as TrackingConflictException',
+  'track_not_deletable as TrackingStorageException',
+  'unsafe_export_path as TrackingExportException',
+  'unsafe_share_cache_path as TrackingExportException',
+};
+
+const _exceptionTypesPath = 'lib/src/domain/tracking_error.dart';
+
+/// Compares the recovery action of every `Tracking*Exception(code: ...)` in
+/// the Dart sources with `recovery:` of its code in the registry
+/// ([registry], its lines).
+///
+/// An exception carries the action it is given, or else the one its type
+/// has by default. One that chooses between several agrees when the
+/// registry names one of them.
+Iterable<String> _recoveryIssues(String root, List<String> registry) sync* {
+  final types = File('$root/$_exceptionTypesPath');
+  if (!types.existsSync()) return;
+  final typeSource = _withoutComments(types.readAsStringSync());
+  final actions = <String, String>{
+    for (final match in RegExp(
+      r'''static const (\w+) =\s*TrackingRecoveryAction\(\s*'(\w+)'\s*\)''',
+    ).allMatches(typeSource))
+      match.group(1)!: match.group(2)!,
+  };
+  final defaults = <String, String?>{};
+  final classes =
+      RegExp(r'\bclass (Tracking\w*Exception)\b').allMatches(typeSource);
+  for (final (index, type) in classes.indexed) {
+    final end = index + 1 < classes.length
+        ? classes.elementAt(index + 1).start
+        : typeSource.length;
+    final action = RegExp(r'recoveryAction = TrackingRecoveryActions\.(\w+)')
+        .firstMatch(typeSource.substring(type.end, end));
+    defaults[type.group(1)!] = actions[action?.group(1)];
+  }
+
+  final promised = <String, String>{};
+  String? code;
+  for (final line in registry) {
+    code =
+        RegExp(r'^\s*-\s+code:\s+(\w+)\s*$').firstMatch(line)?.group(1) ?? code;
+    final recovery = RegExp(r'^\s+recovery:\s+(\w+)\s*$').firstMatch(line);
+    if (code != null && recovery != null) promised[code] = recovery.group(1)!;
+  }
+
+  final differing = <String, String>{};
+  for (final (path, source) in _errorCodeSources.first._sources(root)) {
+    final calls = RegExp(r'\b(Tracking\w*Exception)\(').allMatches(source);
+    for (final call in calls) {
+      final type = call.group(1)!;
+      if (!defaults.containsKey(type)) continue;
+      final named = <String, String>{
+        for (final argument in _callArguments(source, call.end - 1))
+          if (_namedArgument.firstMatch(argument) case final match?)
+            match.group(1)!: match.group(2)!,
+      };
+      final given = named['recoveryAction'];
+      final carried = given == null
+          ? <String?>{defaults[type]}
+          : <String?>{
+              for (final match in RegExp(r'TrackingRecoveryActions\.(\w+)')
+                  .allMatches(given))
+                actions[match.group(1)],
+            };
+      for (final code in _literals(named['code'] ?? '')) {
+        final expected = promised[code];
+        if (expected == null || carried.contains(expected)) continue;
+        final line =
+            '\n'.allMatches(source.substring(0, call.start)).length + 1;
+        differing.putIfAbsent(
+          '$code as $type',
+          () => '$path:$line: `$code` is thrown as $type with the recovery '
+              'action ${carried.map((action) => action ?? 'none').join(' or ')}'
+              ', but $_errorCodePath says $expected.',
+        );
+      }
+    }
+  }
+  for (final MapEntry(key: site, value: message) in differing.entries) {
+    if (!_knownRecoveryDifferences.contains(site)) yield message;
+  }
+  for (final site in _knownRecoveryDifferences) {
+    final known = promised.containsKey(site.substring(0, site.indexOf(' ')));
+    if (known && !differing.containsKey(site)) {
+      yield '`$site` no longer differs from $_errorCodePath. Remove it from '
+          'the known recovery differences in '
+          'tool/quality/validate_requirements.dart.';
+    }
+  }
 }
 
 /// `Tracking*Exception(..., code: 'literal', ...)`.

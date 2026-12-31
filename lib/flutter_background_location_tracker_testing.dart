@@ -9,7 +9,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
-import 'flutter_background_location_tracker.dart';
+import 'flutter_background_location_tracker_advanced.dart';
 import 'package:path/path.dart' as path_util;
 import 'package:sqflite/sqflite.dart';
 
@@ -1008,6 +1008,7 @@ final class FakeTrackerAdapter
         TrackerAdapter,
         StagedPermissionAdapter,
         NativeProtocolAdapter,
+        TrackScopedNativeDataAdapter,
         StepCounterDiagnosticsAdapter {
   FakeTrackerAdapter({
     this.permissionState = fullyReadyPermissionState,
@@ -1035,6 +1036,11 @@ final class FakeTrackerAdapter
   );
 
   TrackingPermissionState permissionState;
+
+  /// Answers one permission dialog: returns the permissions after it, which
+  /// become [permissionState]. Without it a dialog changes nothing.
+  TrackingPermissionState Function(TrackingReadinessAction action)?
+      onPermissionStep;
   TrackingCapabilityReport capabilityReport;
   NativeTrackingProtocol protocol;
   final List<FakeTrackingCall> calls = <FakeTrackingCall>[];
@@ -1064,7 +1070,17 @@ final class FakeTrackerAdapter
   }
 
   void emitActivity(ActivitySnapshot activity) => _activities.add(activity);
-  void emitStatus(TrackerStatus status) => _statuses.add(status);
+
+  /// Reports [status] as the phone would. One that says the current route's
+  /// recording has ended, such as [TrackerLifecycle.interrupted], also ends
+  /// it here: [isRunning] answers false from then on.
+  void emitStatus(TrackerStatus status) {
+    final ended = status.lifecycle == TrackerLifecycle.interrupted ||
+        status.lifecycle == TrackerLifecycle.failed ||
+        status.lifecycle == TrackerLifecycle.idle;
+    if (ended && status.trackId == _trackId) _running = false;
+    _statuses.add(status);
+  }
 
   @override
   Future<void> initialize() async {
@@ -1095,7 +1111,7 @@ final class FakeTrackerAdapter
       'action': action.name,
       'expectedReadinessRevision': expectedReadinessRevision,
     }));
-    return permissionState;
+    return permissionState = onPermissionStep?.call(action) ?? permissionState;
   }
 
   @override
@@ -1199,6 +1215,17 @@ final class FakeTrackerAdapter
   }
 
   @override
+  Future<int> clearNativeTrackData(String trackId) async {
+    _throwIfScheduled('clearNativeTrackData');
+    calls.add(FakeTrackingCall('clearNativeTrackData', <String, Object?>{
+      'trackId': trackId,
+    }));
+    final before = pending.length;
+    pending.removeWhere((sample) => sample.trackId == trackId);
+    return before - pending.length;
+  }
+
+  @override
   Future<bool> openAppSettings() async {
     calls.add(const FakeTrackingCall('openAppSettings'));
     return true;
@@ -1226,10 +1253,28 @@ final class FakeTrackerAdapter
 /// It is intentionally deterministic and supports the complete lifecycle used
 /// by widget tests. Export data is represented by a fake path and route maps
 /// contain the points injected through [emitPoint].
+///
+/// It has every feature an opened controller has (`tracking.summaries`,
+/// `tracking.maps`, ...). What the package would measure is set by the test:
+/// [setRouteSummary], [setTrackStops], [setHealthIssues], [setStorageUse] and
+/// [setNotUploaded].
 final class FakeTrackingController
-    implements TrackingController, TrackingConfigurationController {
+    implements
+        TrackingController,
+        TrackingConfigurationController,
+        TrackingSummaryController,
+        TrackingMapController,
+        TrackingStopController,
+        TrackingExportController,
+        TrackingManagedExportController,
+        TrackingExportFilesController,
+        TrackingPrivacyController,
+        TrackingStorageController,
+        TrackingDiagnosticsController,
+        TrackingQualityController,
+        TrackingGeometryController {
   FakeTrackingController({
-    required TrackingOwner owner,
+    TrackingOwner owner = TrackingOwner.local,
     DateTime Function()? clock,
     TrackingReadiness? readiness,
   })  : _owner = owner,
@@ -1241,6 +1286,9 @@ final class FakeTrackingController
   TrackingReadiness _readiness;
   final Map<String, Track> _tracks = <String, Track>{};
   final Map<String, List<TrackPoint>> _points = <String, List<TrackPoint>>{};
+
+  /// The ID of every route, also a deleted one, in the order they started.
+  final List<String> _started = <String>[];
   final List<FakeTrackingCall> calls = <FakeTrackingCall>[];
   final StreamController<TrackingSessionSnapshot> _sessions =
       StreamController<TrackingSessionSnapshot>.broadcast();
@@ -1319,9 +1367,20 @@ final class FakeTrackingController
     return _readiness;
   }
 
+  /// The user's answers during setup: called with the step the app asked for,
+  /// it returns the readiness afterwards. Without it, a request changes
+  /// nothing, like a user who refuses.
+  TrackingReadiness Function(TrackingReadinessAction step)? onSetupStep;
+
+  void _answerSetupStep() {
+    final answer = onSetupStep?.call(_readiness.nextAction);
+    if (answer != null) setReadiness(answer);
+  }
+
   @override
   Future<TrackingReadiness> requestNextPermission() async {
     calls.add(const FakeTrackingCall('requestNextPermission'));
+    _answerSetupStep();
     return _readiness;
   }
 
@@ -1332,6 +1391,7 @@ final class FakeTrackingController
       'acknowledgeReadinessEducation',
       <String, Object?>{'issueCode': issueCode},
     ));
+    _answerSetupStep();
     return _readiness;
   }
 
@@ -1345,10 +1405,33 @@ final class FakeTrackingController
     _publish();
   }
 
+  String? _captureBlocker;
+  DateTime? _captureBlockedSince;
+  int _unsavedFixCount = 0;
+
+  /// Makes the phone wait for [code], one of [CaptureBlocker]'s, while a
+  /// route records, as when the user turns location off; null ends the wait.
+  void setCaptureBlocker(String? code) {
+    _captureBlocker = code;
+    _captureBlockedSince = code == null ? null : _clock().toUtc();
+    _publish();
+  }
+
+  /// Sets how many fixes recorded while the app was closed are still being
+  /// stored ([TrackingSessionSnapshot.unsavedFixCount]).
+  void setUnsavedFixCount(int count) {
+    _unsavedFixCount = count;
+    _publish();
+  }
+
+  /// Records a fix. One the route leaves out is not [accepted];
+  /// [qualityFlags], from [TrackPointQualityFlag], say why, such as
+  /// [TrackPointQualityFlag.duringStop] at a stop.
   TrackPoint emitPoint({
     required double latitude,
     required double longitude,
     bool accepted = true,
+    int qualityFlags = TrackPointQualityFlag.none,
   }) {
     final track = _currentTrack;
     if (track == null || track.status != TrackStatus.active) {
@@ -1371,7 +1454,7 @@ final class FakeTrackingController
       isMocked: false,
       mockDetectionAvailable: true,
       accepted: accepted,
-      qualityFlags: TrackPointQualityFlag.none,
+      qualityFlags: qualityFlags,
     );
     values.add(point);
     _tracks[track.id] = _copyTrack(
@@ -1412,6 +1495,7 @@ final class FakeTrackingController
     );
     _tracks[trackId] = track;
     _points[trackId] = <TrackPoint>[];
+    _started.add(trackId);
     calls.add(FakeTrackingCall(
       'seedInterruptedTrack',
       <String, Object?>{'trackId': trackId},
@@ -1423,27 +1507,36 @@ final class FakeTrackingController
   @override
   Future<TrackStartResult> startNewTrack(TrackStartRequest request) async {
     _requireOwner(request.owner);
-    if (_currentTrack?.isResumable == true ||
-        _currentTrack?.status == TrackStatus.active) {
+    _requireReady();
+    if (_currentTrack != null) {
       throw const TrackingConflictException(
         code: 'active_track_conflict',
         message: 'A fake route is already active or resumable.',
       );
     }
-    if (!_readiness.canStart) {
-      throw const TrackingNotReadyException(
-        code: 'tracking_not_ready',
-        message: 'Fake readiness blocks Start.',
-      );
-    }
+    return _start(request);
+  }
+
+  void _requireReady() {
+    if (_readiness.canStart) return;
+    throw const TrackingNotReadyException(
+      code: 'not_ready',
+      message: 'Fake readiness blocks recording.',
+    );
+  }
+
+  /// Starts a route; [routeId] continues an existing one's.
+  TrackStartResult _start(TrackStartRequest request, {String? routeId}) {
     final now = _clock().toUtc();
     final id = request.requestedTrackId ?? 'fake-track-${_nextTrack++}';
     final track = Track(
       id: id,
       userId: _owner.userId,
       organizationId: _owner.organizationId,
-      routeId:
-          request.routeId == null ? null : createRouteId(request.routeId!, now),
+      routeId: routeId ??
+          (request.routeId == null
+              ? null
+              : createRouteId(request.routeId!, now)),
       status: TrackStatus.active,
       startedAt: now,
       totalDistanceMeters: 0,
@@ -1456,6 +1549,7 @@ final class FakeTrackingController
     );
     _tracks[id] = track;
     _points[id] = <TrackPoint>[];
+    _started.add(id);
     calls.add(
         FakeTrackingCall('startNewTrack', <String, Object?>{'trackId': id}));
     _history.add(
@@ -1473,21 +1567,14 @@ final class FakeTrackingController
       TrackStartRequest request) async {
     _requireOwner(request.owner);
     final current = _currentTrack;
-    if (current == null || current.isTerminal) return startNewTrack(request);
-    if (current.status == TrackStatus.active) {
-      return TrackStartResult(
-        track: current,
-        disposition: TrackStartDisposition.reusedActive,
-        readiness: _readiness,
-      );
-    }
-    return _resume(current);
+    return current == null ? startNewTrack(request) : _resume(current);
   }
 
   @override
   Future<TrackStartResult> resumeCurrentTrack() async {
+    _requireReady();
     final track = _currentTrack;
-    if (track == null || !track.isResumable) {
+    if (track == null) {
       throw const TrackingConflictException(
         code: 'no_resumable_track',
         message: 'There is no resumable fake route.',
@@ -1496,7 +1583,16 @@ final class FakeTrackingController
     return _resume(track);
   }
 
-  Future<TrackStartResult> _resume(Track track) async {
+  /// Goes on with the open route [track].
+  TrackStartResult _resume(Track track) {
+    _requireReady();
+    if (track.status == TrackStatus.active) {
+      return TrackStartResult(
+        track: track,
+        disposition: TrackStartDisposition.reusedActive,
+        readiness: _readiness,
+      );
+    }
     final updated = _copyTrack(
       track,
       status: TrackStatus.active,
@@ -1508,6 +1604,7 @@ final class FakeTrackingController
     calls.add(
         FakeTrackingCall('resume', <String, Object?>{'trackId': track.id}));
     _publish();
+    _announceUpdate(track.id);
     return TrackStartResult(
       track: updated,
       disposition: track.status == TrackStatus.interrupted
@@ -1516,6 +1613,13 @@ final class FakeTrackingController
       readiness: _readiness,
     );
   }
+
+  void _announceUpdate(String trackId) => _history.add(
+        TrackHistoryEvent(
+          kind: TrackHistoryChangeKind.updated,
+          trackId: trackId,
+        ),
+      );
 
   @override
   Future<TrackLifecycleResult> pauseCurrentTrack({
@@ -1533,14 +1637,17 @@ final class FakeTrackingController
     calls
         .add(FakeTrackingCall('pause', <String, Object?>{'trackId': track.id}));
     _publish();
+    _announceUpdate(track.id);
     return TrackLifecycleResult(track: updated, status: currentStatus);
   }
 
   @override
   Future<TrackLifecycleResult> completeCurrentTrack({
     String reason = 'user_completed',
-  }) async {
-    final track = _requireCurrent();
+  }) async =>
+      _complete(_requireCurrent(), reason);
+
+  TrackLifecycleResult _complete(Track track, String reason) {
     final updated = _copyTrack(
       track,
       status: TrackStatus.completed,
@@ -1553,6 +1660,7 @@ final class FakeTrackingController
     calls.add(
         FakeTrackingCall('complete', <String, Object?>{'trackId': track.id}));
     _publish();
+    _announceUpdate(track.id);
     return TrackLifecycleResult(track: updated, status: currentStatus);
   }
 
@@ -1598,14 +1706,17 @@ final class FakeTrackingController
     String? routeId,
     String? requestedTrackId,
     TrackingConfig? config,
-  }) async =>
-      (await startOrRecoverTrack(TrackStartRequest(
-        owner: TrackingOwner(userId: userId, organizationId: organizationId),
-        routeId: routeId,
-        requestedTrackId: requestedTrackId,
-        config: config,
-      )))
-          .trackId;
+  }) async {
+    final owner = TrackingOwner(userId: userId, organizationId: organizationId);
+    _requireOwner(owner, orNone: false);
+    return (await startOrRecoverTrack(TrackStartRequest(
+      owner: owner,
+      routeId: routeId,
+      requestedTrackId: requestedTrackId,
+      config: config,
+    )))
+        .trackId;
+  }
 
   @override
   Future<void> pauseTrack(
@@ -1639,11 +1750,47 @@ final class FakeTrackingController
 
   @override
   Future<TrackPage> listTrackPage(TrackQuery query) async {
-    final values = _tracks.values.where(_owner.owns).toList()
-      ..sort((a, b) => b.startedAt.compareTo(a.startedAt));
-    return TrackPage(
-      items: List<Track>.unmodifiable(values.take(query.limit)),
-      hasMore: values.length > query.limit,
+    RangeError.checkValueInInterval(query.limit, 1, 200, 'limit');
+    final (items, next) = _page(
+      _tracks.values.where((track) =>
+          _owner.owns(track) &&
+          (query.statuses.isEmpty || query.statuses.contains(track.status)) &&
+          !(query.startedAfter?.isAfter(track.startedAt) ?? false) &&
+          (query.startedBefore?.isAfter(track.startedAt) ?? true) &&
+          (query.routeId ?? track.routeId) == track.routeId &&
+          (query.userId ?? track.userId) == track.userId &&
+          (query.organizationId ?? track.organizationId) ==
+              track.organizationId),
+      (track) => (track.startedAt, track.id),
+      limit: query.limit,
+      cursor: query.cursor,
+    );
+    return TrackPage(items: items, hasMore: next != null, nextCursor: next);
+  }
+
+  /// The first [limit] of [items] after [cursor], newest first, and the
+  /// cursor of the rest. [keyOf] is when an item started and its route.
+  (List<T>, String?) _page<T>(
+    Iterable<T> items,
+    (DateTime, String) Function(T item) keyOf, {
+    required int limit,
+    String? cursor,
+  }) {
+    // Sorts like the start time, and the order of starts at the same time.
+    String place(T item) {
+      final (startedAt, trackId) = keyOf(item);
+      return '${'${startedAt.microsecondsSinceEpoch}'.padLeft(20, '0')}:'
+          '${'${_started.indexOf(trackId)}'.padLeft(9, '0')}';
+    }
+
+    final rest = <(String, T)>[
+      for (final item in items)
+        if (cursor == null || place(item).compareTo(cursor) < 0)
+          (place(item), item),
+    ]..sort((a, b) => b.$1.compareTo(a.$1));
+    return (
+      List<T>.unmodifiable(rest.take(limit).map((entry) => entry.$2)),
+      rest.length > limit ? rest[limit - 1].$1 : null,
     );
   }
 
@@ -1693,8 +1840,8 @@ final class FakeTrackingController
     TrackExportOptions options = const TrackExportOptions(),
     String? fileName,
   }) async {
-    final track = await getTrack(trackId);
-    if (track == null) throw StateError('Unknown fake route.');
+    final track = await _requireOwned(trackId);
+    _requireExportable(track, options);
     final extension = switch (format) {
       TrackExportFormat.geoJson => 'geojson',
       TrackExportFormat.kml => 'kml',
@@ -1719,8 +1866,7 @@ final class FakeTrackingController
     final track = await getTrack(trackId);
     if (track == null) throw StateError('Unknown fake route.');
     if (!track.isTerminal) throw StateError('Complete the fake route first.');
-    _tracks.remove(trackId);
-    _points.remove(trackId);
+    _erase(trackId);
     _history.add(TrackHistoryEvent(
         kind: TrackHistoryChangeKind.deleted, trackId: trackId));
     _publish();
@@ -1797,13 +1943,15 @@ final class FakeTrackingController
     );
   }
 
+  /// The route that records, else the one paused or interrupted last.
   Track? get _currentTrack {
-    final candidates = _tracks.values.where(
-      (track) =>
-          _owner.owns(track) &&
-          (track.status == TrackStatus.active || track.isResumable),
-    );
-    return candidates.isEmpty ? null : candidates.last;
+    final own = _tracks.values.where(_owner.owns);
+    final resting = own.where((track) => track.isResumable).toList()
+      ..sort((a, b) => a.pausedAt!.compareTo(b.pausedAt!));
+    return own
+            .where((track) => track.status == TrackStatus.active)
+            .firstOrNull ??
+        resting.lastOrNull;
   }
 
   Track _requireCurrent() {
@@ -1819,14 +1967,17 @@ final class FakeTrackingController
     _requireCurrent();
   }
 
-  void _requireOwner(TrackingOwner owner) {
-    if (owner.userId != _owner.userId ||
-        owner.organizationId != _owner.organizationId) {
-      throw const TrackingOwnershipException(
-        code: 'owner_scope_conflict',
-        message: 'The fake request owner does not match the bound owner.',
-      );
-    }
+  /// As the real controller: a request without an owner ([orNone]) carries
+  /// [TrackingOwner.local] and means its own.
+  void _requireOwner(TrackingOwner owner, {bool orNone = true}) {
+    bool same(TrackingOwner other) =>
+        owner.userId == other.userId &&
+        owner.organizationId == other.organizationId;
+    if (same(_owner) || orNone && same(TrackingOwner.local)) return;
+    throw const TrackingOwnershipException(
+      code: 'owner_scope_conflict',
+      message: 'The fake request owner does not match the bound owner.',
+    );
   }
 
   TrackingSessionSnapshot _buildSnapshot() {
@@ -1837,24 +1988,40 @@ final class FakeTrackingController
       TrackStatus.interrupted => TrackerLifecycle.interrupted,
       _ => TrackerLifecycle.idle,
     };
-    final status = TrackerStatus(lifecycle: lifecycle, trackId: track?.id);
+    final recording = lifecycle == TrackerLifecycle.tracking;
+    final status = TrackerStatus(
+      lifecycle: lifecycle,
+      trackId: track?.id,
+      captureBlocker: recording ? _captureBlocker : null,
+      captureBlockedSince: recording ? _captureBlockedSince : null,
+    );
+    final points = _points[track?.id] ?? const <TrackPoint>[];
+    final trip = _tripShownWith(track);
     return TrackingSessionSnapshot(
       revision: ++_revision,
       observedAt: _clock().toUtc(),
       status: status,
       currentTrack: track,
+      currentTrip: trip,
       activity: _activity,
-      lastPoint: track == null || (_points[track.id]?.isEmpty ?? true)
-          ? null
-          : _points[track.id]!.last,
+      lastPoint: points.lastOrNull,
+      lastAcceptedAt: points.reversed
+          .where((point) => point.accepted)
+          .firstOrNull
+          ?.capturedAt,
+      unsavedFixCount: _unsavedFixCount,
       readiness: _readiness,
       allowedActions: TrackingLifecycleActions.fromState(
         status: status,
         currentTrack: track,
+        currentTrip: trip,
         readiness: _readiness,
       ),
     );
   }
+
+  /// The Trip of the session whose current route is [track].
+  CurrentTrip? _tripShownWith(Track? track) => null;
 
   void _publish() {
     _snapshot = _buildSnapshot();
@@ -1875,6 +2042,7 @@ final class FakeTrackingController
     bool clearCurrentSegment = false,
     DateTime? lastPointAt,
     String? completionReason,
+    String? terminalReasonCode,
   }) =>
       Track(
         id: source.id,
@@ -1896,10 +2064,767 @@ final class FakeTrackingController
             : (currentSegmentId ?? source.currentSegmentId),
         lastPointAt: lastPointAt ?? source.lastPointAt,
         completionReason: completionReason ?? source.completionReason,
-        terminalReasonCode: source.terminalReasonCode,
+        terminalReasonCode: terminalReasonCode ?? source.terminalReasonCode,
         sessionControlToken: source.sessionControlToken,
         config: source.config,
       );
+
+  final Map<String, RouteSummary> _summaries = <String, RouteSummary>{};
+  final Map<String, List<TrackStop>> _stops = <String, List<TrackStop>>{};
+  final Map<String, List<DerivedGeometryRun>> _runs =
+      <String, List<DerivedGeometryRun>>{};
+  final Map<String, ManagedTrackExport> _exports =
+      <String, ManagedTrackExport>{};
+  final StreamController<TrackingHealthSnapshot> _health =
+      StreamController<TrackingHealthSnapshot>.broadcast();
+  List<TrackingHealthIssue> _healthIssues = const <TrackingHealthIssue>[];
+  int _nextOperation = 1;
+
+  /// Answers [batteryOptimizationState].
+  BatteryOptimizationState batteryOptimization =
+      const BatteryOptimizationState.unsupported();
+
+  /// Sets what [routeSummary] returns for its route, such as a distance,
+  /// stops and steps to show in a list. Without it the summary holds what
+  /// the emitted points give, with a distance of 0.
+  void setRouteSummary(RouteSummary summary) {
+    _summaries[summary.trackId] = summary;
+    _announceUpdate(summary.trackId);
+  }
+
+  /// Sets the stops of [trackId], for lists and maps.
+  void setTrackStops(String trackId, Iterable<TrackStop> stops) {
+    _stops[trackId] = List<TrackStop>.unmodifiable(stops);
+    _announceUpdate(trackId);
+  }
+
+  /// Sets the problems [currentHealth] reports.
+  void setHealthIssues(Iterable<TrackingHealthIssue> issues) {
+    _healthIssues = List<TrackingHealthIssue>.unmodifiable(issues);
+    if (!_health.isClosed) _health.add(currentHealth);
+  }
+
+  /// The owner's route [trackId]. The real client answers with one of two
+  /// codes for an unknown one, depending on the feature.
+  Future<Track> _requireOwned(
+    String trackId, {
+    String code = 'owner_scope_conflict',
+  }) async =>
+      await getTrack(trackId) ??
+      (throw TrackingOwnershipException(
+        code: code,
+        message: 'The route is not available in the current owner scope.',
+      ));
+
+  static const _notFound = 'track_not_found_in_owner_scope';
+
+  /// Refuses an unfinished route, unless [options] ask for a snapshot.
+  void _requireExportable(Track track, TrackExportOptions options) {
+    if (track.status == TrackStatus.completed ||
+        options.allowIncompleteTrackSnapshot) {
+      return;
+    }
+    throw TrackingStorageException(
+      code: 'export_track_incomplete',
+      message: 'Only completed routes can be exported by default.',
+      trackId: track.id,
+    );
+  }
+
+  @override
+  Future<RouteSummary> routeSummary(String trackId) async =>
+      _summaryOf(await _requireOwned(trackId));
+
+  RouteSummary _summaryOf(Track track) {
+    final set = _summaries[track.id];
+    if (set != null) return set;
+    final accepted = <TrackPoint>[
+      for (final point in _points[track.id] ?? const <TrackPoint>[])
+        if (point.accepted) point,
+    ];
+    final stops = _stops[track.id] ?? const <TrackStop>[];
+    final until = track.endedAt ?? track.lastPointAt ?? track.startedAt;
+    final recording = until.difference(track.startedAt);
+    final stopped = stops.fold(
+      Duration.zero,
+      (sum, stop) => sum + stop.duration,
+    );
+    return RouteSummary(
+      trackId: track.id,
+      startedAt: track.startedAt,
+      endedAt: track.endedAt,
+      firstFixAt: accepted.firstOrNull?.capturedAt,
+      lastFixAt: accepted.lastOrNull?.capturedAt,
+      distanceMeters: track.totalDistanceMeters,
+      acceptedPointCount: track.acceptedPointCount,
+      rejectedPointCount: track.rejectedPointCount,
+      segmentCount: track.segmentCount,
+      recording: recording,
+      moving: recording > stopped ? recording - stopped : Duration.zero,
+      stopped: stopped,
+      stopCount: stops.length,
+      qualityEventCount: 0,
+      visibleGapCount: 0,
+      stopEvidenceRunCount: 0,
+      stopsSource: TrackStopSource.recorded,
+      updatedAt: until,
+    );
+  }
+
+  static Never _noTrip([String code = 'owner_scope_conflict']) =>
+      throw TrackingOwnershipException(
+        code: code,
+        message: 'The Trip is not available in this owner scope.',
+      );
+
+  @override
+  Future<TripSummary> tripSummary(String tripId) async => _noTrip();
+
+  @override
+  Future<DerivedGeometryRun> currentCleanedGeometry(String trackId) =>
+      deriveGeometry(
+        trackId,
+        request: const DerivedGeometryRequest(
+          name: 'cleaned',
+          algorithm: DerivedGeometryAlgorithm.stopAwareRouteCleaning,
+          algorithmVersion:
+              DerivedGeometryAlgorithm.stopAwareRouteCleaningVersion,
+        ),
+      );
+
+  static void _checkCancelled(bool Function()? isCancelled) {
+    if (!(isCancelled?.call() ?? false)) return;
+    throw const TrackingException(
+      code: 'route_map_cancelled',
+      message: 'The route map load was cancelled.',
+    );
+  }
+
+  /// The views the real client offers: a cleaned one once a route has ended.
+  /// Both draw the emitted points here.
+  static List<RouteGeometryView> _viewsOf(Iterable<Track> tracks) =>
+      <RouteGeometryView>[
+        if (tracks.any((track) => track.isTerminal)) RouteGeometryView.cleaned,
+        RouteGeometryView.raw,
+      ];
+
+  @override
+  Future<RouteMap> loadTrackMap(
+    String trackId, {
+    RouteGeometryView? view,
+    RouteGeometryContinuity continuity =
+        RouteGeometryContinuity.mergeAutomaticCallbackGaps,
+    bool Function()? isCancelled,
+  }) async {
+    _checkCancelled(isCancelled);
+    final track = await _requireOwned(trackId);
+    final views = _viewsOf(<Track>[track]);
+    return RouteMap(
+      geometry:
+          await assembleTrackRouteGeometry(trackId, continuity: continuity),
+      view: views.contains(view) ? view! : views.first,
+      views: views,
+      stops: _stops[trackId] ?? const <TrackStop>[],
+      routeSummary: _summaryOf(track),
+    );
+  }
+
+  @override
+  Future<RouteMap> loadTripMap(
+    String tripId, {
+    RouteGeometryView? view,
+    RouteGeometryContinuity? continuity,
+    bool Function()? isCancelled,
+  }) async {
+    _checkCancelled(isCancelled);
+    return _noTrip();
+  }
+
+  @override
+  Future<List<TrackStop>> listTrackStops(String trackId) async {
+    await _requireOwned(trackId);
+    return _stops[trackId] ?? const <TrackStop>[];
+  }
+
+  @override
+  Future<List<TrackStop>> listTripStops(String tripId) async => _noTrip();
+
+  @override
+  Future<TrackExportOperation> exportTrackV2(TrackExportRequest request) async {
+    try {
+      _requireExportable(
+        await _requireOwned(request.trackId, code: _notFound),
+        request.options,
+      );
+    } on TrackingException catch (error) {
+      // Like the real client: what goes wrong is in the operation's result.
+      return _FakeExportOperation.failed(error);
+    }
+    final exported = await exportTrack(
+      trackId: request.trackId,
+      format: request.format,
+      options: request.options,
+      fileName: request.fileName,
+    );
+    final export = ManagedTrackExport(
+      id: 'fake-export-${_nextOperation++}',
+      trackId: request.trackId,
+      format: request.format,
+      state: 'committed',
+      destination: TrackExportDestination(
+        displayName: exported.fileName,
+        mimeType: exported.mimeType,
+        localFilePath: exported.path,
+        displayPath: exported.path,
+        userVisible: true,
+      ),
+      createdAt: _clock().toUtc(),
+    );
+    _exports[export.id] = export;
+    return _FakeExportOperation(
+      TrackExportResultV2(
+        managedExportId: export.id,
+        trackId: export.trackId,
+        format: export.format,
+        destination: export.destination!,
+        byteLength: exported.pointCount,
+        pointCount: exported.pointCount,
+        segmentCount: exported.segmentCount,
+      ),
+    );
+  }
+
+  @override
+  Future<PreparedTrackShareFile> prepareExportForSharing(
+    TrackExportResultV2 result,
+  ) async {
+    await _requireOwned(result.trackId, code: _notFound);
+    if (_exports[result.managedExportId]?.state != 'committed') {
+      throw const TrackingExportException(
+        code: 'managed_export_not_found',
+        message: 'The export is not present in the current owner inventory.',
+      );
+    }
+    calls.add(FakeTrackingCall(
+      'prepareExportForSharing',
+      <String, Object?>{'exportId': result.managedExportId},
+    ));
+    return _FakeShareFile.of(
+      result.destination.displayName,
+      result.destination.mimeType,
+    );
+  }
+
+  @override
+  Future<PreparedTrackShareFile> prepareTrackForSharing({
+    required String trackId,
+    required TrackExportFormat format,
+    TrackExportOptions options = const TrackExportOptions(),
+    String? fileName,
+  }) async {
+    await _requireOwned(trackId);
+    final result = await exportTrack(
+      trackId: trackId,
+      format: format,
+      options: options,
+      fileName: fileName,
+    );
+    return _FakeShareFile.of(result.fileName, result.mimeType);
+  }
+
+  @override
+  Future<PreparedTrackShareFile> prepareTripForSharing({
+    required String tripId,
+    required TrackExportFormat format,
+    TrackExportOptions options = const TrackExportOptions(),
+    String? fileName,
+    MultiDayRoutePresentation? routePresentationOverride,
+  }) async =>
+      _noTrip();
+
+  @override
+  Future<void> deleteExport(TrackExportResult result) async {
+    await _requireNotForeign(result.trackId);
+    calls.add(
+      FakeTrackingCall(
+        'deleteExport',
+        <String, Object?>{'trackId': result.trackId},
+      ),
+    );
+  }
+
+  /// Refuses a route of another account; one that is gone is fine.
+  Future<void> _requireNotForeign(String trackId) async {
+    if (_tracks.containsKey(trackId)) await _requireOwned(trackId);
+  }
+
+  @override
+  Future<void> deleteTripExport(TripExportResult result) async {
+    await _requireNotForeign(result.tripId);
+    calls.add(
+      FakeTrackingCall(
+        'deleteTripExport',
+        <String, Object?>{'tripId': result.tripId},
+      ),
+    );
+  }
+
+  @override
+  Future<List<ManagedTrackExport>> listManagedExports(String trackId) async {
+    await _requireOwned(trackId, code: _notFound);
+    return List<ManagedTrackExport>.unmodifiable(
+      _exports.values.where((export) => export.trackId == trackId),
+    );
+  }
+
+  @override
+  Future<ManagedExportDeletionReport> deleteManagedExport(
+    String exportId,
+  ) async {
+    final export = _exports[exportId];
+    if (export == null || await getTrack(export.trackId) == null) {
+      throw const TrackingOwnershipException(
+        code: 'managed_export_not_found_in_owner_scope',
+        message: 'The export is not available in this owner scope.',
+      );
+    }
+    final deleted = export.state == 'deleted';
+    if (!deleted) {
+      _exports[exportId] = ManagedTrackExport(
+        id: export.id,
+        trackId: export.trackId,
+        format: export.format,
+        state: 'deleted',
+        destination: export.destination,
+        createdAt: export.createdAt,
+        deletedAt: _clock().toUtc(),
+      );
+    }
+    return ManagedExportDeletionReport(
+      exportId: exportId,
+      status: deleted ? 'already_deleted' : 'deleted',
+      artifactRemoved: !deleted,
+    );
+  }
+
+  @override
+  TrackingPrivacyActions privacyActionsFor(Track? selectedTrack) {
+    final owned = selectedTrack != null && _owner.owns(selectedTrack);
+    return TrackingPrivacyActions(
+      canAbortCurrent: owned && !selectedTrack.isTerminal,
+      canDeleteSelected: owned && selectedTrack.isTerminal,
+      canEraseSelected: owned,
+    );
+  }
+
+  static List<TrackArtifactActionResult> _artifacts(String routeStatus) =>
+      <TrackArtifactActionResult>[
+        TrackArtifactActionResult(
+          artifact: TrackArtifactKinds.canonicalRoute,
+          status: routeStatus,
+        ),
+        const TrackArtifactActionResult(
+          artifact: TrackArtifactKinds.nativeJournal,
+          status: TrackArtifactActionStatuses.removed,
+        ),
+      ];
+
+  @override
+  Future<TrackTerminalActionReport> abortCurrentTrack(
+    AbortTrackRequest request,
+  ) async {
+    final track = _currentTrack;
+    if (track == null) {
+      throw const TrackingConflictException(
+        code: 'no_abortable_track',
+        message: 'There is no current route to abort.',
+      );
+    }
+    _tracks[track.id] = _copyTrack(
+      track,
+      status: TrackStatus.failed,
+      endedAt: _clock().toUtc(),
+      completionReason: request.reason,
+      terminalReasonCode: 'cancelled_by_host',
+      clearCurrentSegment: true,
+    );
+    calls
+        .add(FakeTrackingCall('abort', <String, Object?>{'trackId': track.id}));
+    _publish();
+    _announceUpdate(track.id);
+    return TrackTerminalActionReport(
+      operationId: request.operationId ?? 'fake-operation-${_nextOperation++}',
+      status: 'completed',
+      artifacts: _artifacts(TrackArtifactActionStatuses.retained),
+    );
+  }
+
+  static void _requireConfirmed(bool confirmed) {
+    if (confirmed) return;
+    throw const TrackingConflictException(
+      code: 'destructive_action_not_confirmed',
+      message: 'Deleting a route requires explicit confirmation.',
+    );
+  }
+
+  @override
+  Future<TrackDeletionReport> deleteRecordedTrack(
+    DeleteTrackRequest request,
+  ) async {
+    _requireConfirmed(request.confirmed);
+    final track = await _requireOwned(request.trackId, code: _notFound);
+    if (!track.isTerminal) {
+      throw TrackingConflictException(
+        code: 'track_not_deletable',
+        message: 'Only a terminal route can be deleted.',
+        trackId: track.id,
+      );
+    }
+    if (!request.deleteManagedExports &&
+        _exports.values.any((export) =>
+            export.trackId == track.id && export.state == 'committed')) {
+      throw const TrackingConflictException(
+        code: 'managed_exports_require_explicit_cleanup',
+        message: 'This route has managed exports; choose whether to delete '
+            'them.',
+      );
+    }
+    await deleteTrack(track.id);
+    return TrackDeletionReport(
+      operationId: request.operationId ?? 'fake-operation-${_nextOperation++}',
+      status: 'completed',
+      artifacts: _artifacts(TrackArtifactActionStatuses.removed),
+    );
+  }
+
+  @override
+  Future<TrackErasureReport> eraseTrackEverywhere(
+    EraseTrackRequest request,
+  ) async {
+    _requireConfirmed(request.confirmed);
+    final track = await _requireOwned(request.trackId, code: _notFound);
+    _erase(track.id);
+    calls
+        .add(FakeTrackingCall('erase', <String, Object?>{'trackId': track.id}));
+    _history.add(TrackHistoryEvent(
+        kind: TrackHistoryChangeKind.deleted, trackId: track.id));
+    _publish();
+    return TrackErasureReport(
+      operationId: request.operationId ?? 'fake-operation-${_nextOperation++}',
+      status: 'completed',
+      artifacts: <TrackArtifactActionResult>[
+        ..._artifacts(TrackArtifactActionStatuses.removed),
+        const TrackArtifactActionResult(
+          artifact: TrackArtifactKinds.externalCopies,
+          status: TrackArtifactActionStatuses.unmanaged,
+        ),
+      ],
+    );
+  }
+
+  RouteStorageUse _storageUse =
+      const RouteStorageUse(databaseBytes: 0, damagedCopyBytes: 0);
+  final Set<String> _notUploaded = <String>{};
+
+  /// Sets the answer of [storageUse].
+  void setStorageUse(RouteStorageUse use) => _storageUse = use;
+
+  /// Sets whether [trackId] still waits for its upload, so that
+  /// [deleteRoutesBefore] keeps it.
+  void setNotUploaded(String trackId, {bool waiting = true}) =>
+      waiting ? _notUploaded.add(trackId) : _notUploaded.remove(trackId);
+
+  @override
+  Future<RouteStorageUse> storageUse() async => _storageUse;
+
+  @override
+  Future<RouteCleanup> previewRoutesBefore(DateTime date) async => RouteCleanup(
+        before: date,
+        deleted: false,
+        items: _cleanupItems(date),
+      );
+
+  @override
+  Future<RouteCleanup> deleteRoutesBefore(
+    DateTime date, {
+    bool confirmed = false,
+  }) async {
+    _requireConfirmed(confirmed);
+    final cleanup =
+        RouteCleanup(before: date, deleted: true, items: _cleanupItems(date));
+    calls.add(FakeTrackingCall('deleteRoutesBefore', <String, Object?>{
+      'date': date,
+    }));
+    if (cleanup.routes.isNotEmpty) {
+      cleanup.routes.expand((item) => item.trackIds).forEach(_erase);
+      _history
+          .add(const TrackHistoryEvent(kind: TrackHistoryChangeKind.deleted));
+      _publish();
+    }
+    return cleanup;
+  }
+
+  @override
+  Future<TrackErasureReport> eraseEverything({bool confirmed = false}) async {
+    _requireConfirmed(confirmed);
+    calls.add(const FakeTrackingCall('eraseEverything'));
+    final owned = <String>[
+      for (final track in _tracks.values)
+        if (_owner.owns(track)) track.id,
+    ];
+    owned.forEach(_erase);
+    _history.add(const TrackHistoryEvent(kind: TrackHistoryChangeKind.deleted));
+    _publish();
+    return TrackErasureReport(
+      operationId: 'fake-operation-${_nextOperation++}',
+      status: 'completed',
+      artifacts: <TrackArtifactActionResult>[
+        for (final artifact in const <String>[
+          TrackArtifactKinds.canonicalRoute,
+          TrackArtifactKinds.nativeJournal,
+          TrackArtifactKinds.uploadOutbox,
+          TrackArtifactKinds.managedExport,
+          TrackArtifactKinds.damagedCopy,
+        ])
+          TrackArtifactActionResult(
+            artifact: artifact,
+            status: TrackArtifactActionStatuses.removed,
+          ),
+        const TrackArtifactActionResult(
+          artifact: TrackArtifactKinds.externalCopies,
+          status: TrackArtifactActionStatuses.unmanaged,
+        ),
+      ],
+    );
+  }
+
+  Iterable<_FakeTrip> get _storedTrips =>
+      _tracks.keys.map((trackId) => _FakeTrip(trackId));
+
+  List<RouteCleanupItem> _cleanupItems(DateTime date) {
+    final items = <RouteCleanupItem>[];
+    for (final fake in _storedTrips) {
+      final last = _tracks[fake.legs.last]!;
+      if (!_owner.owns(last)) continue;
+      final trip = _tripOf(fake);
+      final ended = trip.status == TripStatus.completed ||
+          trip.status == TripStatus.failed;
+      final until = ended ? last.endedAt ?? trip.updatedAt : trip.startedAt;
+      if (!until.isBefore(date)) continue;
+      items.add(
+        RouteCleanupItem(
+          trip: trip,
+          trackIds: fake.legs,
+          keptBecause: !ended
+              ? RouteKeptReasons.notEnded
+              : _exports.values.any((export) =>
+                      fake.legs.contains(export.trackId) &&
+                      export.state == 'committed')
+                  ? RouteKeptReasons.hasExports
+                  : fake.legs.any(_notUploaded.contains)
+                      ? RouteKeptReasons.notUploaded
+                      : null,
+        ),
+      );
+    }
+    return items..sort((a, b) => a.trip.startedAt.compareTo(b.trip.startedAt));
+  }
+
+  TripStatus _statusOf(_FakeTrip trip) =>
+      switch (_tracks[trip.legs.last]!.status) {
+        TrackStatus.completed =>
+          trip.dayEnded ? TripStatus.suspended : TripStatus.completed,
+        // Aborting a day keeps the Trip and its earlier days.
+        TrackStatus.failed => trip.legs.length == 1
+            ? TripStatus.failed
+            : trip.completed
+                ? TripStatus.completed
+                : TripStatus.suspended,
+        TrackStatus.paused || TrackStatus.interrupted => TripStatus.suspended,
+        _ => TripStatus.active,
+      };
+
+  Trip _tripOf(_FakeTrip trip) {
+    final legs = <Track>[for (final id in trip.legs) _tracks[id]!];
+    final last = legs.last;
+    final status = _statusOf(trip);
+    return Trip(
+      id: trip.id,
+      organizationId: last.organizationId,
+      userId: last.userId,
+      routeId: last.routeId,
+      status: status,
+      startedAt: legs.first.startedAt,
+      suspendedAt:
+          status == TripStatus.suspended ? last.endedAt ?? last.pausedAt : null,
+      endedAt: status == TripStatus.completed ? last.endedAt : null,
+      currentLegTrackId: last.id,
+      legCount: legs.length,
+      acceptedPointCount:
+          legs.fold(0, (sum, leg) => sum + leg.acceptedPointCount),
+      rejectedPointCount:
+          legs.fold(0, (sum, leg) => sum + leg.rejectedPointCount),
+      measuredDistanceMeters:
+          legs.fold(0, (sum, leg) => sum + leg.totalDistanceMeters),
+      lifecycleRevision: trip.revision,
+      createdAt: legs.first.startedAt,
+      updatedAt: last.lastPointAt ?? last.startedAt,
+      routePresentation: trip.presentation,
+      captureIntent: last.config.captureIntent,
+      qualityPolicyVersion: TrackingPolicyVersions.qualityPolicy,
+    );
+  }
+
+  /// Forgets a route and everything kept for it.
+  void _erase(String trackId) {
+    _tracks.remove(trackId);
+    _notUploaded.remove(trackId);
+    _points.remove(trackId);
+    _summaries.remove(trackId);
+    _stops.remove(trackId);
+    _runs.remove(trackId);
+    _exports.removeWhere((_, export) => export.trackId == trackId);
+  }
+
+  @override
+  TrackingHealthSnapshot get currentHealth {
+    final session = currentSession;
+    return TrackingHealthSnapshot(
+      observedAt: session.observedAt,
+      status: session.status,
+      readiness: _readiness,
+      nativeProtocol: NativeTrackingProtocol.legacy(),
+      fixState: session.fixState,
+      lastAcceptedAt: session.lastAcceptedAt,
+      issues: _healthIssues,
+    );
+  }
+
+  @override
+  Stream<TrackingHealthSnapshot> get healthStream => _health.stream;
+
+  @override
+  Future<TrackingDoctorReport> runSetupDoctor() async => TrackingDoctorReport(
+        observedAt: _clock().toUtc(),
+        findings: <TrackingDoctorFinding>[
+          for (final issue in _readiness.issues)
+            TrackingDoctorFinding(
+              code: issue.code,
+              severity: issue.blocking
+                  ? TrackingDoctorFindingSeverity.error
+                  : TrackingDoctorFindingSeverity.warning,
+              applicable: true,
+              passed: false,
+            ),
+        ],
+      );
+
+  @override
+  Future<TrackingSupportReport> createSupportReport() async =>
+      TrackingSupportReport(
+        createdAt: _clock().toUtc(),
+        protocolVersion: NativeTrackingProtocol.legacy().version,
+        capabilities: const <String>[],
+        health: currentHealth,
+        batteryOptimization: batteryOptimization,
+      );
+
+  @override
+  Future<BatteryOptimizationState> batteryOptimizationState() async =>
+      batteryOptimization;
+
+  @override
+  Future<TrackingQualitySummary> trackQualitySummary(String trackId) async =>
+      _qualityOf(<Track>[await _requireOwned(trackId, code: _notFound)]);
+
+  static TrackingQualitySummary _qualityOf(Iterable<Track> tracks) {
+    final accepted =
+        tracks.fold(0, (sum, track) => sum + track.acceptedPointCount);
+    final rejected =
+        tracks.fold(0, (sum, track) => sum + track.rejectedPointCount);
+    return TrackingQualitySummary(
+      rawCallbackCount: accepted + rejected,
+      acceptedPointCount: accepted,
+      rejectedPointCount: rejected,
+      qualityRunCount: 0,
+      visibleQualityRunCount: 0,
+      continuityGapCount: 0,
+      lifecycleBoundaryCount: 0,
+      staleActivityCount: 0,
+    );
+  }
+
+  @override
+  Future<TrackingQualitySummary> tripQualitySummary(String tripId) async =>
+      _noTrip('trip_not_found_in_owner_scope');
+
+  @override
+  Future<DerivedGeometryRun> deriveGeometry(
+    String trackId, {
+    DerivedGeometryRequest request = const DerivedGeometryRequest(),
+  }) async {
+    final track = await _requireOwned(trackId);
+    final now = _clock().toUtc();
+    final run = DerivedGeometryRun(
+      id: 'fake-run-${_nextOperation++}',
+      trackId: trackId,
+      name: request.name,
+      algorithm: request.algorithm,
+      algorithmVersion: request.algorithmVersion,
+      configuration: request.processorConfiguration,
+      sourceMaximumSequence: track.nextSequence - 1,
+      status: DerivedGeometryRunStatus.completed,
+      createdAt: now,
+      completedAt: now,
+      pointCount: track.acceptedPointCount,
+    );
+    _runs.putIfAbsent(trackId, () => <DerivedGeometryRun>[]).add(run);
+    return run;
+  }
+
+  @override
+  Future<List<DerivedGeometryRun>> listDerivedGeometry(String trackId) async {
+    await _requireOwned(trackId);
+    return List<DerivedGeometryRun>.unmodifiable(
+      _runs[trackId] ?? const <DerivedGeometryRun>[],
+    );
+  }
+
+  @override
+  Future<TrackBundle> loadTrackGeometry(
+    String trackId, {
+    TrackGeometrySelection geometry = const TrackGeometrySelection.raw(),
+  }) async {
+    await _requireOwned(trackId);
+    return loadTrackBundle(trackId);
+  }
+
+  @override
+  Future<RouteGeometryReport> assembleTrackRouteGeometry(
+    String trackId, {
+    RouteGeometryContinuity continuity =
+        RouteGeometryContinuity.mergeAutomaticCallbackGaps,
+  }) async {
+    await _requireOwned(trackId);
+    return const RouteGeometryAssembler().assemble(
+      sourceParts: <RouteGeometrySourcePart>[
+        for (final source in (await loadTrackBundle(trackId)).segments)
+          RouteGeometrySourcePart(
+            legNumber: 1,
+            segment: source.segment,
+            points: source.points,
+          ),
+      ],
+      gaps: const <TrackingContinuityGap>[],
+      continuity: continuity,
+    );
+  }
+
+  @override
+  Future<void> deleteDerivedGeometry(String trackId, String runId) async {
+    await _requireOwned(trackId);
+    _runs[trackId]?.removeWhere((run) => run.id == runId);
+  }
 
   @override
   Future<void> dispose() async {
@@ -1908,5 +2833,551 @@ final class FakeTrackingController
     await _sessions.close();
     await _history.close();
     await _pointStream.close();
+    await _health.close();
   }
+}
+
+final class _FakeExportOperation implements TrackExportOperation {
+  _FakeExportOperation(TrackExportResultV2 result)
+      : _result = result,
+        _error = null;
+
+  _FakeExportOperation.failed(TrackingException error)
+      : _result = null,
+        _error = error;
+
+  final TrackExportResultV2? _result;
+  final TrackingException? _error;
+
+  @override
+  Stream<TrackExportProgress> get progress => switch (_result) {
+        final result? => Stream<TrackExportProgress>.value(
+            TrackExportProgress(
+              pointsWritten: result.pointCount,
+              bytesWritten: result.byteLength,
+            ),
+          ),
+        null => const Stream<TrackExportProgress>.empty(),
+      };
+
+  @override
+  Future<TrackExportResultV2> get result async => _result ?? (throw _error!);
+
+  @override
+  Future<void> cancel() async {}
+}
+
+final class _FakeShareFile implements PreparedTrackShareFile {
+  const _FakeShareFile.of(this.displayName, this.mimeType);
+
+  @override
+  final String displayName;
+
+  @override
+  final String mimeType;
+
+  @override
+  String get path => '/fake/share/$displayName';
+
+  @override
+  Future<void> delete() async {}
+}
+
+/// [FakeTrackingController] with multi-day Trips, for screens that offer
+/// End day, Continue Trip and Complete Trip.
+///
+/// Every route belongs to a Trip, as in the real controller. Trips refuse
+/// what the real one refuses, with the same error codes.
+final class FakeTrackingTripController extends FakeTrackingController
+    implements TrackingTripController {
+  FakeTrackingTripController({
+    super.owner,
+    super.clock,
+    super.readiness,
+  });
+
+  final Map<String, _FakeTrip> _trips = <String, _FakeTrip>{};
+
+  @override
+  Iterable<_FakeTrip> get _storedTrips => _trips.values;
+
+  @override
+  Future<TrackStartResult> startNewTrack(TrackStartRequest request) async {
+    final result = await super.startNewTrack(request);
+    _trips[result.trackId] = _FakeTrip(result.trackId);
+    return result;
+  }
+
+  @override
+  Track seedInterruptedTrack({
+    String trackId = 'fake-interrupted-track',
+    String? routeId,
+    TrackingConfig config = const TrackingConfig(),
+  }) {
+    final track = super.seedInterruptedTrack(
+      trackId: trackId,
+      routeId: routeId,
+      config: config,
+    );
+    _trips[trackId] = _FakeTrip(trackId)..hasDays = true;
+    _publish();
+    return track;
+  }
+
+  @override
+  Future<TripStartResult> startTrip(TripStartRequest request) async {
+    final started = await startNewTrack(TrackStartRequest(
+      owner: _owner,
+      routeId: request.routeId,
+      requestedTrackId: request.requestedTripId,
+      config: request.config,
+    ));
+    final trip = _trips[started.trackId]!
+      ..hasDays = true
+      ..presentation = request.routePresentation
+      ..dayLabels[started.trackId] = request.dayLabel;
+    _publish();
+    calls.add(FakeTrackingCall('startTrip', <String, Object?>{
+      'tripId': trip.id,
+    }));
+    return TripStartResult(trip: _tripOf(trip), leg: _legsOf(trip).last);
+  }
+
+  @override
+  Future<TripLifecycleResult> endCurrentDay({
+    String reason = 'day_completed',
+    String? operationId,
+  }) async {
+    final track = _currentTrack;
+    final trip = track == null ? null : _tripWith(track.id);
+    if (trip == null) {
+      throw const TrackingTripException(
+        code: 'trip_not_active',
+        message: 'There is no active Trip to end for the day.',
+      );
+    }
+    calls.add(FakeTrackingCall('endCurrentDay', <String, Object?>{
+      'tripId': trip.id,
+    }));
+    trip.dayEnded = true;
+    await completeCurrentTrack(reason: reason);
+    return _lifecycle(trip);
+  }
+
+  @override
+  Future<TripContinueResult> continueTrip(
+    String tripId, {
+    TrackingConfig? config,
+    String? operationId,
+    bool confirmCompletedTripContinuation = false,
+  }) async {
+    final trip = _requireTrip(tripId);
+    _requireReady();
+    final status = _statusOf(trip);
+    if (status == TripStatus.failed) {
+      throw TrackingTripException(
+        code: 'trip_not_continuable',
+        message: 'A failed Trip cannot be continued.',
+        tripId: tripId,
+      );
+    }
+    if (status == TripStatus.completed && !confirmCompletedTripContinuation) {
+      throw TrackingTripException(
+        code: 'completed_trip_confirmation_required',
+        message:
+            'Explicit confirmation is required to continue a completed Trip.',
+        tripId: tripId,
+      );
+    }
+    _requireNoOtherRecording(trip);
+    calls.add(FakeTrackingCall('continueTrip', <String, Object?>{
+      'tripId': tripId,
+    }));
+    final last = _tracks[trip.legs.last]!;
+    final TripContinueDisposition disposition;
+    if (last.status == TrackStatus.active) {
+      disposition = TripContinueDisposition.reusedActiveLeg;
+    } else if (last.isResumable) {
+      _resume(last);
+      disposition = TripContinueDisposition.resumedInterruptedLeg;
+    } else {
+      final started = _start(
+        TrackStartRequest(owner: _owner, config: config ?? last.config),
+        routeId: last.routeId,
+      );
+      trip
+        ..legs.add(started.trackId)
+        ..hasDays = true
+        ..dayEnded = false
+        ..completed = false
+        ..revision += 1;
+      _publish();
+      disposition = TripContinueDisposition.createdLeg;
+    }
+    return TripContinueResult(
+      trip: _tripOf(trip),
+      leg: _legsOf(trip).last,
+      disposition: disposition,
+    );
+  }
+
+  @override
+  Future<TripLifecycleResult> completeTrip(
+    String tripId, {
+    String reason = 'trip_completed',
+    String? operationId,
+  }) async {
+    final trip = _requireTrip(tripId);
+    if (_statusOf(trip) == TripStatus.failed) {
+      throw TrackingTripException(
+        code: 'trip_not_completable',
+        message: 'A failed Trip leg cannot be completed.',
+        tripId: tripId,
+      );
+    }
+    final last = _tracks[trip.legs.last]!;
+    if (!last.isTerminal) _requireNoOtherRecording(trip);
+    calls.add(FakeTrackingCall('completeTrip', <String, Object?>{
+      'tripId': tripId,
+    }));
+    trip
+      ..dayEnded = false
+      ..completed = true
+      ..revision += 1;
+    if (!last.isTerminal) _complete(last, reason);
+    _publish();
+    return _lifecycle(trip);
+  }
+
+  @override
+  CurrentTrip? _tripShownWith(Track? track) {
+    final Trip? trip;
+    if (track == null) {
+      trip = (_trips.values
+              .where(_owns)
+              .map(_tripOf)
+              .where((trip) => trip.status == TripStatus.suspended)
+              .toList()
+            ..sort((a, b) => a.startedAt.compareTo(b.startedAt)))
+          .lastOrNull;
+    } else {
+      final day = _tripWith(track.id);
+      trip = day == null || !day.hasDays ? null : _tripOf(day);
+    }
+    return trip == null
+        ? null
+        : CurrentTrip(
+            id: trip.id,
+            routeId: trip.routeId,
+            startedAt: trip.startedAt,
+            dayNumber: trip.legCount,
+            isBetweenDays: track == null,
+          );
+  }
+
+  void _requireNoOtherRecording(_FakeTrip trip) {
+    final current = _currentTrack;
+    if (current?.status != TrackStatus.active ||
+        trip.legs.contains(current!.id)) {
+      return;
+    }
+    throw TrackingTripException(
+      code: 'active_trip_conflict',
+      message: 'Another Trip records.',
+      tripId: trip.id,
+    );
+  }
+
+  @override
+  Future<Trip?> getTrip(String tripId) async {
+    final trip = _trips[tripId];
+    return trip == null || !_owns(trip) ? null : _tripOf(trip);
+  }
+
+  @override
+  Future<TripPage> listTripPage(TripQuery query) async {
+    _requireOwner(query.owner);
+    final trips = _trips.values.where(_owns).map(_tripOf).where((trip) =>
+        query.statuses.isEmpty || query.statuses.contains(trip.status));
+    final (items, next) = _page(
+      trips,
+      (trip) => (trip.startedAt, trip.id),
+      limit: query.limit,
+      cursor: query.cursor,
+    );
+    return TripPage(items: items, nextCursor: next);
+  }
+
+  @override
+  Future<TripBundle> loadTripBundle(String tripId) async {
+    final trip = _requireTrip(tripId);
+    return TripBundle(
+      trip: _tripOf(trip),
+      legs: _legsOf(trip),
+      gaps: const <TrackingContinuityGap>[],
+    );
+  }
+
+  @override
+  Future<RouteGeometryReport> assembleTripRouteGeometry(
+    String tripId, {
+    RouteGeometryContinuity? continuity,
+  }) async {
+    final trip = _requireTrip(tripId);
+    final parts = <RouteGeometrySourcePart>[
+      for (final leg in _legsOf(trip))
+        for (final source in (await loadTrackBundle(leg.trackId)).segments)
+          RouteGeometrySourcePart(
+            legNumber: leg.legNumber,
+            segment: source.segment,
+            points: source.points,
+          ),
+    ];
+    return const RouteGeometryAssembler().assemble(
+      sourceParts: parts,
+      gaps: const <TrackingContinuityGap>[],
+      continuity: continuity ?? trip.presentation.geometryContinuity,
+    );
+  }
+
+  @override
+  Future<TripExportResult> exportTrip({
+    required String tripId,
+    required TrackExportFormat format,
+    TrackExportOptions options = const TrackExportOptions(),
+    String? fileName,
+    MultiDayRoutePresentation? routePresentationOverride,
+  }) async {
+    if (options.geometry is! RawTrackGeometry) {
+      throw const TrackingStorageException(
+        code: 'trip_derived_geometry_unsupported',
+        message: 'Combined Trip export currently requires raw geometry.',
+      );
+    }
+    final fake = _requireTrip(tripId);
+    final trip = _tripOf(fake);
+    if (trip.status != TripStatus.completed &&
+        !options.allowIncompleteTrackSnapshot) {
+      throw const TrackingStorageException(
+        code: 'export_trip_incomplete',
+        message: 'Only completed Trips can be exported by default.',
+      );
+    }
+    final continuity =
+        (routePresentationOverride ?? fake.presentation).geometryContinuity;
+    final report =
+        await assembleTripRouteGeometry(tripId, continuity: continuity);
+    final extension = switch (format) {
+      TrackExportFormat.geoJson => 'geojson',
+      TrackExportFormat.kml => 'kml',
+      TrackExportFormat.gpx => 'gpx',
+    };
+    final name = fileName ?? '${trip.routeId ?? trip.id}.$extension';
+    calls.add(FakeTrackingCall('exportTrip', <String, Object?>{
+      'tripId': tripId,
+    }));
+    return TripExportResult(
+      tripId: tripId,
+      lifecycleRevision: trip.lifecycleRevision,
+      format: format,
+      fileName: name,
+      mimeType: 'application/octet-stream',
+      path: '/fake/$name',
+      pointCount: trip.acceptedPointCount,
+      sourceSegmentCount: report.sourceSegmentCount,
+      geometryPartCount: report.geometryPartCount,
+      gapCount: 0,
+      inferredConnectorCount: report.inferredConnectorCount,
+      geometryContinuity: continuity,
+    );
+  }
+
+  @override
+  Future<PreparedTrackShareFile> prepareTripForSharing({
+    required String tripId,
+    required TrackExportFormat format,
+    TrackExportOptions options = const TrackExportOptions(),
+    String? fileName,
+    MultiDayRoutePresentation? routePresentationOverride,
+  }) async {
+    final result = await exportTrip(
+      tripId: tripId,
+      format: format,
+      options: options,
+      fileName: fileName,
+      routePresentationOverride: routePresentationOverride,
+    );
+    return _FakeShareFile.of(result.fileName, result.mimeType);
+  }
+
+  @override
+  Future<void> deleteTrip(String tripId) async {
+    final trip = _requireTrip(tripId);
+    final status = _statusOf(trip);
+    if (status == TripStatus.active || status == TripStatus.suspended) {
+      throw TrackingTripException(
+        code: 'trip_not_terminal',
+        message: 'Only a terminal Trip can be deleted.',
+        tripId: tripId,
+      );
+    }
+    calls.add(FakeTrackingCall('deleteTrip', <String, Object?>{
+      'tripId': tripId,
+    }));
+    _trips.remove(tripId);
+    trip.legs.forEach(_erase);
+    _history.add(const TrackHistoryEvent(kind: TrackHistoryChangeKind.deleted));
+    _publish();
+  }
+
+  Iterable<Track> _tracksOf(String tripId) =>
+      _requireTrip(tripId).legs.map((id) => _tracks[id]!);
+
+  @override
+  Future<TripSummary> tripSummary(String tripId) async {
+    final trip = _tripOf(_requireTrip(tripId));
+    final legs = _tracksOf(tripId).map(_summaryOf).toList();
+    int count(int Function(RouteSummary leg) of) =>
+        legs.fold(0, (sum, leg) => sum + of(leg));
+    Duration time(Duration Function(RouteSummary leg) of) =>
+        legs.fold(Duration.zero, (sum, leg) => sum + of(leg));
+    final steps = legs.map((leg) => leg.stepCount).nonNulls;
+    return TripSummary(
+      tripId: tripId,
+      startedAt: trip.startedAt,
+      endedAt: trip.endedAt,
+      firstFixAt: legs.map((leg) => leg.firstFixAt).nonNulls.firstOrNull,
+      lastFixAt: legs.map((leg) => leg.lastFixAt).nonNulls.lastOrNull,
+      legCount: legs.length,
+      distanceMeters: legs.fold(0, (sum, leg) => sum + leg.distanceMeters),
+      acceptedPointCount: count((leg) => leg.acceptedPointCount),
+      rejectedPointCount: count((leg) => leg.rejectedPointCount),
+      segmentCount: count((leg) => leg.segmentCount),
+      recording: time((leg) => leg.recording),
+      moving: time((leg) => leg.moving),
+      stopped: time((leg) => leg.stopped),
+      stopCount: count((leg) => leg.stopCount),
+      stepCount: steps.isEmpty ? null : steps.fold<int>(0, (a, b) => a + b),
+      qualityEventCount: count((leg) => leg.qualityEventCount),
+      visibleGapCount: count((leg) => leg.visibleGapCount),
+      stopEvidenceRunCount: count((leg) => leg.stopEvidenceRunCount),
+      updatedAt: legs.last.updatedAt,
+    );
+  }
+
+  @override
+  Future<RouteMap> loadTripMap(
+    String tripId, {
+    RouteGeometryView? view,
+    RouteGeometryContinuity? continuity,
+    bool Function()? isCancelled,
+  }) async {
+    FakeTrackingController._checkCancelled(isCancelled);
+    final views = FakeTrackingController._viewsOf(_tracksOf(tripId));
+    return RouteMap(
+      geometry: await assembleTripRouteGeometry(tripId, continuity: continuity),
+      view: views.contains(view) ? view! : views.first,
+      views: views,
+      stops: await listTripStops(tripId),
+      tripSummary: await tripSummary(tripId),
+    );
+  }
+
+  @override
+  Future<List<TrackStop>> listTripStops(String tripId) async =>
+      List<TrackStop>.unmodifiable(<TrackStop>[
+        for (final track in _tracksOf(tripId)) ...?_stops[track.id],
+      ]);
+
+  @override
+  Future<TrackingQualitySummary> tripQualitySummary(String tripId) async =>
+      await getTrip(tripId) == null
+          ? FakeTrackingController._noTrip('trip_not_found_in_owner_scope')
+          : FakeTrackingController._qualityOf(_tracksOf(tripId));
+
+  @override
+  Future<void> deleteTrack(String trackId) async {
+    _requireOnlyLeg(trackId);
+    await super.deleteTrack(trackId);
+  }
+
+  @override
+  Future<TrackErasureReport> eraseTrackEverywhere(
+    EraseTrackRequest request,
+  ) async {
+    if (request.confirmed) _requireOnlyLeg(request.trackId);
+    return super.eraseTrackEverywhere(request);
+  }
+
+  @override
+  void _erase(String trackId) {
+    _trips.remove(_tripWith(trackId)?.id);
+    super._erase(trackId);
+  }
+
+  /// One day of several can't go alone.
+  void _requireOnlyLeg(String trackId) {
+    if ((_tripWith(trackId)?.legs.length ?? 0) > 1) {
+      throw TrackingStorageException(
+        code: 'track_is_trip_leg',
+        message: 'Delete the containing Trip instead of one internal leg.',
+        trackId: trackId,
+      );
+    }
+  }
+
+  _FakeTrip? _tripWith(String trackId) =>
+      _trips.values.where((trip) => trip.legs.contains(trackId)).firstOrNull;
+
+  bool _owns(_FakeTrip trip) => _owner.owns(_tracks[trip.id]!);
+
+  _FakeTrip _requireTrip(String tripId) {
+    final trip = _trips[tripId];
+    if (trip == null || !_owns(trip)) {
+      throw const TrackingOwnershipException(
+        code: 'owner_scope_conflict',
+        message: 'The Trip is not available in this owner scope.',
+      );
+    }
+    return trip;
+  }
+
+  List<TripLeg> _legsOf(_FakeTrip trip) => <TripLeg>[
+        for (final (index, id) in trip.legs.indexed)
+          TripLeg(
+            tripId: trip.id,
+            trackId: id,
+            legNumber: index + 1,
+            startedAt: _tracks[id]!.startedAt,
+            endedAt: _tracks[id]!.endedAt,
+            dayLabel: trip.dayLabels[id],
+            routePresentation: trip.presentation,
+            trackStatus: _tracks[id]!.status,
+          ),
+      ];
+
+  TripLifecycleResult _lifecycle(_FakeTrip trip) => TripLifecycleResult(
+        trip: _tripOf(trip),
+        leg: _legsOf(trip).last,
+        status: currentStatus,
+      );
+}
+
+/// One Trip of a [FakeTrackingTripController]; its first route names it.
+final class _FakeTrip {
+  _FakeTrip(this.id) : legs = <String>[id];
+
+  final String id;
+  final List<String> legs;
+  final Map<String, String?> dayLabels = <String, String?>{};
+  MultiDayRoutePresentation presentation =
+      MultiDayRoutePresentation.separateRecordedParts;
+  bool dayEnded = false;
+
+  /// Whether it was completed, also after its last day was aborted.
+  bool completed = false;
+
+  /// Whether it is a Trip, and not the one every single route has.
+  bool hasDays = false;
+  int revision = 1;
 }

@@ -37,6 +37,7 @@ void main() {
     await configureTrackDatabase(database);
 
     expect(database.executedSql, <String>[
+      'PRAGMA auto_vacuum = 1',
       'PRAGMA foreign_keys = ON',
       'PRAGMA synchronous = FULL',
       'PRAGMA cache_size = -8192',
@@ -45,6 +46,7 @@ void main() {
     expect(
       database.queriedSql,
       <String>[
+        'PRAGMA secure_delete = ON',
         'PRAGMA busy_timeout = 5000',
         'PRAGMA journal_mode = WAL',
         'PRAGMA journal_size_limit = 4194304',
@@ -95,7 +97,7 @@ void main() {
       databasePath,
       options: OpenDatabaseOptions(singleInstance: false),
     );
-    expect(await inspected.getVersion(), 20);
+    expect(await inspected.getVersion(), 21);
     final tables = await inspected.rawQuery(
       "SELECT name FROM sqlite_master WHERE type = 'table'",
     );
@@ -198,7 +200,7 @@ void main() {
       databasePath,
       options: OpenDatabaseOptions(singleInstance: false),
     );
-    expect(await inspected.getVersion(), 20);
+    expect(await inspected.getVersion(), 21);
     final tripRows = await inspected.query(
       'trips',
       columns: const <String>['measured_distance_m'],
@@ -1366,7 +1368,7 @@ void main() {
     await inspected.close();
     await directory.delete(recursive: true);
 
-    expect(version, 20);
+    expect(version, 21);
     expect(
       tables.map((row) => row['name']),
       containsAll(<String>[
@@ -1524,7 +1526,7 @@ void main() {
     await inspected.close();
     await directory.delete(recursive: true);
 
-    expect(version, 20);
+    expect(version, 21);
     final preservedPoint = rows.singleWhere(
       (row) => row['id'] == 'preserved-point',
     );
@@ -1544,7 +1546,7 @@ void main() {
     expect(
       pointIndexes.map((row) => row['name']),
       containsAll(<String>[
-        'idx_track_points_track_accepted_sequence',
+        'idx_track_points_accepted',
         'idx_track_points_segment_accepted_sequence',
       ]),
     );
@@ -1554,7 +1556,7 @@ void main() {
     );
     expect(
       acceptedPointPlan.map((row) => row['detail']).join(' '),
-      contains('idx_track_points_track_accepted_sequence'),
+      contains('idx_track_points_accepted'),
     );
     expect(
       segmentPlan.map((row) => row['detail']).join(' '),
@@ -1626,7 +1628,7 @@ void main() {
     await inspected.close();
     await directory.delete(recursive: true);
 
-    expect(version, 20);
+    expect(version, 21);
     expect(epoch['track_id'], 'v4-track');
     expect(point['id'], 'v4-point');
     expect(point['configuration_epoch_id'], epoch['id']);

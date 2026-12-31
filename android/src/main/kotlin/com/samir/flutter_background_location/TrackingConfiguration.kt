@@ -23,6 +23,9 @@ internal data class TrackingConfiguration(
     val sensorProbeCooldownMs: Long = 20_000L,
     val sensorProbeMaximumDurationPerHourMs: Long = 180_000L,
     val desiredAccuracy: String = "precised",
+    // The host's preset. Medium asks the provider for `high`, so the two
+    // differ; empty for a configuration persisted before the key was kept.
+    val accuracy: String = "",
     val maximumAcceptedAccuracyMeters: Double = 20.0,
     // A configuration without the key predates turn capture and keeps
     // sampling without it; 0 is off.
@@ -41,6 +44,12 @@ internal data class TrackingConfiguration(
         "Shown while an active location track is being recorded.",
     val notificationTitle: String = "Location tracking active",
     val notificationText: String = "Recording location in the background",
+    val notificationPauseLabel: String = "Pause",
+    // Null when the host named none: the button then says what it does.
+    val notificationStopLabel: String? = null,
+    // Whether the notification's Stop ends a day of a Trip instead of the
+    // route. Dart knows and says so with the settings.
+    val notificationStopEndsDay: Boolean = false,
 ) {
     fun toJson(): String = JSONObject().apply {
         put(KEY_MOVING_INTERVAL, movingIntervalMs)
@@ -63,6 +72,7 @@ internal data class TrackingConfiguration(
         put(KEY_SENSOR_PROBE_COOLDOWN, sensorProbeCooldownMs)
         put(KEY_SENSOR_PROBE_MAXIMUM_PER_HOUR, sensorProbeMaximumDurationPerHourMs)
         put(KEY_DESIRED_ACCURACY, desiredAccuracy)
+        if (accuracy.isNotEmpty()) put(KEY_ACCURACY, accuracy)
         put(KEY_MAXIMUM_ACCEPTED_ACCURACY, maximumAcceptedAccuracyMeters)
         put(KEY_TURN_CAPTURE_DEGREES, turnCaptureDegrees.toDouble())
         put(KEY_MOTION_POLICY_VERSION, motionPolicyVersion)
@@ -72,6 +82,9 @@ internal data class TrackingConfiguration(
         put(KEY_NOTIFICATION_CHANNEL_DESCRIPTION, notificationChannelDescription)
         put(KEY_NOTIFICATION_TITLE, notificationTitle)
         put(KEY_NOTIFICATION_TEXT, notificationText)
+        put(KEY_NOTIFICATION_PAUSE_LABEL, notificationPauseLabel)
+        notificationStopLabel?.let { put(KEY_NOTIFICATION_STOP_LABEL, it) }
+        put(KEY_NOTIFICATION_STOP_ENDS_DAY, notificationStopEndsDay)
     }.toString()
 
     /** Whether the moving profile records a fix at sharp turns. */
@@ -82,12 +95,25 @@ internal data class TrackingConfiguration(
     val usesStationaryPolicyV2: Boolean
         get() = motionPolicyVersion >= 2 && captureIntent == "adaptive"
 
+    /** Whether the phone's motion sensors are read, which the app has to ask for. */
+    val usesMotionSensors: Boolean
+        get() = motionFusionMode != "platformActivityOnly"
+
     /**
-     * Whether sampling policy 2 applies: the high-accuracy moving profile
-     * samples an unfiltered 1 Hz stream, one fix per interval or a turn.
+     * Whether sampling policy 2 applies: the moving profile of the High and
+     * Precised presets samples an unfiltered 1 Hz stream, one fix per
+     * interval or a turn. Medium and Low keep their distance filter.
      */
     val usesSamplingPolicyV2: Boolean
-        get() = samplingPolicyVersion >= 2
+        get() = samplingPolicyVersion >= 2 && accuracy in UNFILTERED_PRESETS
+
+    /**
+     * Whether sampling policy 3 applies: policy 2 with stops that need less
+     * energy ([StopSamplingPolicy]).
+     */
+    val usesSamplingPolicyV3: Boolean
+        get() = samplingPolicyVersion >= StopSamplingPolicy.SAMPLING_POLICY_VERSION &&
+            usesSamplingPolicyV2
 
     companion object {
         const val LEGACY_MOTION_POLICY_VERSION = 1
@@ -98,7 +124,7 @@ internal data class TrackingConfiguration(
         const val LEGACY_SAMPLING_POLICY_VERSION = 1
 
         /** Newest sampling policy this build applies; newer values fall back to it. */
-        const val CURRENT_SAMPLING_POLICY_VERSION = 2
+        const val CURRENT_SAMPLING_POLICY_VERSION = 3
 
         private const val KEY_MOVING_INTERVAL = "movingIntervalMs"
         private const val KEY_MOVING_DISTANCE = "movingDistanceFilterMeters"
@@ -121,6 +147,10 @@ internal data class TrackingConfiguration(
         private const val KEY_SENSOR_PROBE_COOLDOWN = "sensorProbeCooldownMs"
         private const val KEY_SENSOR_PROBE_MAXIMUM_PER_HOUR =
             "sensorProbeMaximumDurationPerHourMs"
+        /** Presets sampling policy 2 changes; empty means an unknown one. */
+        private val UNFILTERED_PRESETS = setOf("", "high", "precised")
+
+        private const val KEY_ACCURACY = "accuracy"
         private const val KEY_DESIRED_ACCURACY = "desiredAccuracy"
         private const val KEY_MAXIMUM_ACCEPTED_ACCURACY = "maximumAcceptedAccuracyMeters"
         private const val KEY_TURN_CAPTURE_DEGREES = "turnCaptureDegrees"
@@ -131,6 +161,9 @@ internal data class TrackingConfiguration(
         private const val KEY_NOTIFICATION_CHANNEL_DESCRIPTION = "notificationChannelDescription"
         private const val KEY_NOTIFICATION_TITLE = "notificationTitle"
         private const val KEY_NOTIFICATION_TEXT = "notificationText"
+        private const val KEY_NOTIFICATION_PAUSE_LABEL = "notificationPauseLabel"
+        private const val KEY_NOTIFICATION_STOP_LABEL = "notificationStopLabel"
+        private const val KEY_NOTIFICATION_STOP_ENDS_DAY = "notificationStopEndsDay"
 
         fun fromMap(values: Map<*, *>?): TrackingConfiguration {
             if (values == null) return TrackingConfiguration()
@@ -198,6 +231,7 @@ internal data class TrackingConfiguration(
                         defaults.sensorProbeMaximumDurationPerHourMs,
                     ).coerceIn(1_000L, 3_600_000L),
                 desiredAccuracy = values.string(KEY_DESIRED_ACCURACY, defaults.desiredAccuracy),
+                accuracy = values.string(KEY_ACCURACY, defaults.accuracy).lowercase(),
                 maximumAcceptedAccuracyMeters = values.double(
                     KEY_MAXIMUM_ACCEPTED_ACCURACY,
                     defaults.maximumAcceptedAccuracyMeters,
@@ -238,6 +272,12 @@ internal data class TrackingConfiguration(
                 notificationText =
                     values.string(KEY_NOTIFICATION_TEXT, defaults.notificationText)
                         .ifBlank { defaults.notificationText },
+                notificationPauseLabel =
+                    values.string(KEY_NOTIFICATION_PAUSE_LABEL, defaults.notificationPauseLabel)
+                        .ifBlank { defaults.notificationPauseLabel },
+                notificationStopLabel =
+                    values.string(KEY_NOTIFICATION_STOP_LABEL, "").ifBlank { null },
+                notificationStopEndsDay = values[KEY_NOTIFICATION_STOP_ENDS_DAY] == true,
             )
         }
 

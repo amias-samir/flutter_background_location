@@ -339,10 +339,8 @@ void main() {
 
       final raw = await recorded.raw();
       addTearDown(raw.close);
-      expect(
-        await _count(raw, 'track_points', 'activity_readings_json IS NULL'),
-        7,
-      );
+      expect(await _count(raw, 'track_points'), 7);
+      expect(await _count(raw, 'track_point_readings'), 0);
       expect(await _count(raw, 'track_motion_evidence'), 0);
       expect(
         (await raw.query('tracking_health_events')).map((row) => row['type']),
@@ -393,8 +391,8 @@ void main() {
       expect(
         await _count(
           raw,
-          'track_points',
-          "track_id = 'full-route' AND activity_readings_json IS NOT NULL",
+          'track_point_readings',
+          "track_id = 'full-route'",
         ),
         7,
       );

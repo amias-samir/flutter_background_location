@@ -47,10 +47,52 @@ internal class JournalCounters(
     /** Whether the row or payload bound is already reached. */
     fun isFull(): Boolean = rows >= maximumRows || payloadLength >= maximumPayloadLength
 
+    /** The share of the row or payload bound in use, whichever is larger. */
+    val fill: Double
+        get() = maxOf(
+            rows.toDouble() / maximumRows,
+            payloadLength.toDouble() / maximumPayloadLength,
+        )
+
     /**
-     * Whether page counts are worth reading. Payload text dominates the file,
-     * so the page bound cannot be reached while payloads use less than half
-     * of it.
+     * Whether page counts are worth reading. A fix takes up to twice its
+     * payload in the file, where two of them seldom fit one page, so the page
+     * bound is far away while payloads use less than a third of it.
      */
-    fun needsPageCheck(): Boolean = payloadLength >= maximumPayloadLength / 2
+    fun needsPageCheck(): Boolean = payloadLength >= maximumPayloadLength / 3
+}
+
+/**
+ * Tells once when fixes the app has not saved have almost filled the journal,
+ * which stops capture when it is full.
+ */
+internal class JournalPressure {
+    enum class Change {
+        /** The journal is nearly full. */
+        WARN,
+
+        /** The app has saved enough of them again. */
+        CLEAR,
+    }
+
+    // Null until the first answer: a process that ended may have left its
+    // warning on the screen.
+    private var warned: Boolean? = null
+
+    /** What a journal filled to [fill] (0 to 1) changes, or null. */
+    fun onFill(fill: Double): Change? = when {
+        warned != true && fill >= WARN_AT -> Change.WARN.also { warned = true }
+        warned != false && fill < CLEAR_BELOW -> Change.CLEAR.also { warned = false }
+        else -> null
+    }
+
+    /** The warning was taken off the screen; a journal still full warns again. */
+    fun reset() {
+        warned = false
+    }
+
+    companion object {
+        const val WARN_AT = 0.8
+        const val CLEAR_BELOW = 0.5
+    }
 }

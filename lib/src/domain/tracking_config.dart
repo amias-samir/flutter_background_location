@@ -71,13 +71,19 @@ enum UnknownMotionFallback {
   preserveCurrentProfile,
 }
 
-/// iOS behavior after operating-system process termination.
+/// What an iPhone does after iOS ended the app, for example to free memory.
 ///
-/// [interrupted] keeps normal continuous tracking and requires an explicit
-/// Resume after a terminated process is relaunched. [significantChange] opts
-/// into Core Location significant-change monitoring, which has reduced and
-/// OS-controlled sampling but can request relaunch. User force-quit remains a
-/// non-recoverable boundary until the app is opened again.
+/// With [significantChange] iOS starts the app again in the background once
+/// the phone has moved about 500 m, and the route goes on in a new segment.
+/// That takes the Always permission and Background App Refresh, and after a
+/// restart of the phone its first unlock. The blue location indicator stays on
+/// while the app is hidden, because iOS may otherwise suspend it. With
+/// [interrupted] the route waits for an explicit Resume the next time the app
+/// is opened.
+///
+/// Swiping the app away stops the recording. iOS usually starts nothing again
+/// until the user opens the app; some versions do after about 500 m. Only
+/// Pause or Complete ends a recording for certain.
 enum IosTerminationRecoveryMode { interrupted, significantChange }
 
 /// A predefined sampling and native location-accuracy profile.
@@ -88,11 +94,11 @@ enum IosTerminationRecoveryMode { interrupted, significantChange }
 /// override the native provider accuracy without changing the intervals or
 /// distance filters.
 ///
-/// A non-adaptive [TrackingConfig.captureIntent] requests a denser 3-second,
-/// 3-metre moving profile. Vehicle capture also uses a wider acceptance
+/// A non-adaptive [TrackingConfig.captureIntent] requests a denser moving
+/// profile: a fix every 3 seconds, with [low] and [medium] also 3 metres
+/// apart. Vehicle capture also uses a wider acceptance
 /// envelope (35 metres for [high], 25 metres for [precised]) so usable urban
-/// fixes are not discarded while the native provider still requests
-/// navigation-grade accuracy.
+/// fixes are not discarded while the phone still aims for its best accuracy.
 enum TrackingAccuracy {
   /// Uses balanced native accuracy and accepts fixes accurate to 100 metres.
   low,
@@ -100,7 +106,7 @@ enum TrackingAccuracy {
   /// Uses high native accuracy and accepts fixes accurate to 60 metres.
   medium,
 
-  /// Uses navigation-grade native accuracy and accepts up to 20 metres.
+  /// Uses the phone's best accuracy and accepts up to 20 metres.
   high,
 
   /// Requests the densest navigation updates and accepts up to 15 metres.
@@ -256,8 +262,10 @@ final class TrackingConfig {
     Duration? firstFixTimeout,
     String androidNotificationTitle = 'Location tracking active',
     String androidNotificationText = 'Recording your route',
+    String? androidNotificationPauseLabel,
+    String? androidNotificationStopLabel,
     IosTerminationRecoveryMode iosTerminationRecoveryMode =
-        IosTerminationRecoveryMode.interrupted,
+        IosTerminationRecoveryMode.significantChange,
   }) : this._resolve(
           accuracy: accuracy,
           locationAccuracy: locationAccuracy,
@@ -297,6 +305,8 @@ final class TrackingConfig {
           firstFixTimeout: firstFixTimeout,
           androidNotificationTitle: androidNotificationTitle,
           androidNotificationText: androidNotificationText,
+          androidNotificationPauseLabel: androidNotificationPauseLabel,
+          androidNotificationStopLabel: androidNotificationStopLabel,
           iosTerminationRecoveryMode: iosTerminationRecoveryMode,
           motionPolicyVersion: TrackingPolicyVersions.motionPolicy,
           samplingPolicyVersion: TrackingPolicyVersions.samplingPolicy,
@@ -340,6 +350,8 @@ final class TrackingConfig {
     required Duration? firstFixTimeout,
     required this.androidNotificationTitle,
     required this.androidNotificationText,
+    required this.androidNotificationPauseLabel,
+    required this.androidNotificationStopLabel,
     required this.iosTerminationRecoveryMode,
     required this.motionPolicyVersion,
     required this.samplingPolicyVersion,
@@ -393,17 +405,13 @@ final class TrackingConfig {
                 ? 75
                 : accuracy == TrackingAccuracy.medium
                     ? 50
-                    : accuracy == TrackingAccuracy.precised
-                        ? 10
-                        : 20),
+                    : 10),
         stationaryInterval = stationaryInterval ??
             (accuracy == TrackingAccuracy.low
                 ? const Duration(minutes: 2)
                 : accuracy == TrackingAccuracy.medium
                     ? const Duration(minutes: 1)
-                    : accuracy == TrackingAccuracy.precised
-                        ? const Duration(seconds: 15)
-                        : const Duration(seconds: 20)),
+                    : const Duration(seconds: 15)),
         maximumAcceptedAccuracyMeters = maximumAcceptedAccuracyMeters ??
             (captureIntent == RouteCaptureIntent.vehicle
                 ? (accuracy == TrackingAccuracy.low
@@ -460,7 +468,13 @@ final class TrackingConfig {
   /// does not silently request fixes looser than its acceptance policy.
   final TrackingAccuracy stationaryLocationAccuracy;
 
-  /// Minimum displacement requested while the route is moving.
+  /// How far a moving route goes before [TrackingAccuracy.low] and
+  /// [TrackingAccuracy.medium] record the next fix.
+  ///
+  /// [TrackingAccuracy.high] and [TrackingAccuracy.precised] record one fix
+  /// per [movingInterval], whatever the distance: set a longer interval there
+  /// to get fewer points. For them this is only how far a turn must lie from
+  /// the last fix ([turnCaptureDegrees]).
   final int movingDistanceFilterMeters;
 
   /// Requested provider interval while the route is moving.
@@ -480,7 +494,10 @@ final class TrackingConfig {
   /// retain useful pocket/urban fixes and reduce visible gaps.
   final double maximumAcceptedAccuracyMeters;
 
-  /// Largest plausible route speed before a fix is rejected as an outlier.
+  /// Point-to-point speed above which a fix is flagged
+  /// [TrackPointQualityFlag.implausibleSpeed] and left out of the route's
+  /// maximum speed. It never rejects a fix: the quality policy judges outliers
+  /// from the fix's own speed, accuracy and the route before it.
   final double maximumPlausibleSpeedMetersPerSecond;
 
   /// Time a route must look stationary before adaptive mode relaxes sampling.
@@ -494,11 +511,10 @@ final class TrackingConfig {
   ///
   /// A fix moving at least 3 m/s with a reliable course that has turned this
   /// far since the last recorded fix is recorded at once. The High and
-  /// Precised presets use 45°; Medium and Low leave it off. On Android the
-  /// moving high-accuracy profile then requests 1-second fixes, batched up to
-  /// [movingInterval] where the device supports it, and records only the
-  /// regular and turning ones. iOS already records every fix that moved
-  /// [movingDistanceFilterMeters].
+  /// Precised presets use 45°; Medium and Low leave it off. The phone then
+  /// delivers a fix every second while moving, on Android batched up to
+  /// [movingInterval] where the device supports it, and only the regular and
+  /// turning ones are recorded.
   final double turnCaptureDegrees;
 
   /// Minimum stationary or confined-dwell duration required to record a stop.
@@ -583,7 +599,23 @@ final class TrackingConfig {
   /// Android foreground-service notification body text.
   final String androidNotificationText;
 
-  /// iOS recovery behavior after operating-system process termination.
+  /// Text of the Android notification's Pause button; null shows "Pause".
+  final String? androidNotificationPauseLabel;
+
+  /// Text of the Android notification's Stop button. Null names it by what
+  /// it does: "Finish" for a route started on its own, which it completes,
+  /// and "End day" during a multi-day Trip, where it ends the day and leaves
+  /// the Trip open. A text of your own is shown for both.
+  ///
+  /// To translate the two names, declare the Android strings
+  /// `flutter_background_location_finish` and
+  /// `flutter_background_location_end_day` in your app. On a locked phone
+  /// the button asks for the unlock first (Android 12 and later).
+  final String? androidNotificationStopLabel;
+
+  /// What an iPhone does after iOS ended the app. A configuration this
+  /// package stored before 2.0.0 without a value keeps
+  /// [IosTerminationRecoveryMode.interrupted].
   final IosTerminationRecoveryMode iosTerminationRecoveryMode;
 
   /// Version of the moving/stationary state machine native code applies.
@@ -602,7 +634,9 @@ final class TrackingConfig {
   /// unfiltered 1 Hz stream in the High and Precised moving profile, whatever
   /// the distance moved, so walking, standing and driving record at the same
   /// cadence on Android and iOS. Version 1 also waited for
-  /// [movingDistanceFilterMeters] of movement.
+  /// [movingDistanceFilterMeters] of movement. Version 3 records moving
+  /// stretches like version 2 and uses less energy at stops
+  /// ([TrackingPolicyVersions.samplingPolicy]).
   ///
   /// The package sets this like [motionPolicyVersion]: new configurations use
   /// [TrackingPolicyVersions.samplingPolicy], and a configuration persisted
@@ -657,6 +691,8 @@ final class TrackingConfig {
     Duration? firstFixTimeout,
     String? androidNotificationTitle,
     String? androidNotificationText,
+    String? androidNotificationPauseLabel,
+    String? androidNotificationStopLabel,
     IosTerminationRecoveryMode? iosTerminationRecoveryMode,
   }) =>
       TrackingConfig._resolve(
@@ -720,6 +756,10 @@ final class TrackingConfig {
             androidNotificationTitle ?? this.androidNotificationTitle,
         androidNotificationText:
             androidNotificationText ?? this.androidNotificationText,
+        androidNotificationPauseLabel:
+            androidNotificationPauseLabel ?? this.androidNotificationPauseLabel,
+        androidNotificationStopLabel:
+            androidNotificationStopLabel ?? this.androidNotificationStopLabel,
         iosTerminationRecoveryMode:
             iosTerminationRecoveryMode ?? this.iosTerminationRecoveryMode,
         motionPolicyVersion: motionPolicyVersion,
@@ -843,6 +883,12 @@ final class TrackingConfig {
     if (androidNotificationText.trim().isEmpty) {
       errors.add('androidNotificationText must not be empty');
     }
+    if (androidNotificationPauseLabel?.trim().isEmpty ?? false) {
+      errors.add('androidNotificationPauseLabel must not be empty');
+    }
+    if (androidNotificationStopLabel?.trim().isEmpty ?? false) {
+      errors.add('androidNotificationStopLabel must not be empty');
+    }
     if (errors.isEmpty) return;
     throw TrackingConfigurationException(
       code: 'invalid_configuration',
@@ -897,9 +943,11 @@ final class TrackingConfig {
         'firstFixTimeoutMs': firstFixTimeout.inMilliseconds,
         'notificationTitle': androidNotificationTitle,
         'notificationText': androidNotificationText,
-        if (iosTerminationRecoveryMode !=
-            IosTerminationRecoveryMode.interrupted)
-          'iosTerminationRecoveryMode': iosTerminationRecoveryMode.name,
+        if (androidNotificationPauseLabel case final label?)
+          'notificationPauseLabel': label,
+        if (androidNotificationStopLabel case final label?)
+          'notificationStopLabel': label,
+        'iosTerminationRecoveryMode': iosTerminationRecoveryMode.name,
         'motionPolicyVersion': motionPolicyVersion,
         'samplingPolicyVersion': samplingPolicyVersion,
       };
@@ -1017,9 +1065,11 @@ final class TrackingConfig {
           map['notificationTitle'] as String? ?? 'Location tracking active',
       androidNotificationText:
           map['notificationText'] as String? ?? 'Recording your route',
+      androidNotificationPauseLabel: map['notificationPauseLabel'] as String?,
+      androidNotificationStopLabel: map['notificationStopLabel'] as String?,
       iosTerminationRecoveryMode: IosTerminationRecoveryMode.values.firstWhere(
         (mode) => mode.name == map['iosTerminationRecoveryMode'],
-        orElse: () => IosTerminationRecoveryMode.interrupted,
+        orElse: () => IosTerminationRecoveryMode.significantChange,
       ),
       // Like every other key, a missing version resolves like the
       // constructor. Configurations the package persisted before the key
@@ -1053,8 +1103,11 @@ final class TrackingConfiguration {
     this.uploadMaximumBackoff = const Duration(minutes: 15),
     this.uploadRecoveryInterval = const Duration(seconds: 30),
     this.recordingDetail = RouteRecordingDetail.automatic,
+    this.includeRoutesInBackup = false,
+    this.storageWarningBytes,
   })  : assert(maximumUploadBatchPointCount > 0),
-        assert(maximumUploadBatchBytes > 0);
+        assert(maximumUploadBatchBytes > 0),
+        assert(storageWarningBytes == null || storageWarningBytes > 0);
 
   final String databaseName;
   final String exportDirectoryName;
@@ -1083,6 +1136,29 @@ final class TrackingConfiguration {
   /// distance, stops, steps and uploads are the same in every mode.
   final RouteRecordingDetail recordingDetail;
 
+  /// Whether the phone's own backup includes the recorded routes.
+  ///
+  /// Off by default, because routes show where somebody has been: they stay
+  /// on this phone, out of Google's backup and transfer to a new phone, and
+  /// out of iCloud and computer backups. A lost or replaced phone then loses
+  /// the routes that were not uploaded or exported.
+  ///
+  /// On Android the backup of the whole app is limited to 25 MB, which a few
+  /// weeks of routes can exceed; it then stops for all of the app's data.
+  ///
+  /// The choice can change between app versions. Android then moves the
+  /// database once when it opens. A repository passed to
+  /// `TrackingClient.open` is not affected.
+  final bool includeRoutesInBackup;
+
+  /// Size of the route database from which the health report says
+  /// `route_storage_large`; null, the default, for never.
+  ///
+  /// The package never deletes routes by itself. Offer it to the user with
+  /// `tracking.storage.deleteRoutesBefore`. An hour on the move takes about
+  /// half a megabyte in a release build.
+  final int? storageWarningBytes;
+
   TrackingConfiguration copyWith({
     String? databaseName,
     String? exportDirectoryName,
@@ -1095,6 +1171,8 @@ final class TrackingConfiguration {
     Duration? uploadMaximumBackoff,
     Duration? uploadRecoveryInterval,
     RouteRecordingDetail? recordingDetail,
+    bool? includeRoutesInBackup,
+    int? storageWarningBytes,
   }) =>
       TrackingConfiguration(
         databaseName: databaseName ?? this.databaseName,
@@ -1113,6 +1191,9 @@ final class TrackingConfiguration {
         uploadRecoveryInterval:
             uploadRecoveryInterval ?? this.uploadRecoveryInterval,
         recordingDetail: recordingDetail ?? this.recordingDetail,
+        includeRoutesInBackup:
+            includeRoutesInBackup ?? this.includeRoutesInBackup,
+        storageWarningBytes: storageWarningBytes ?? this.storageWarningBytes,
       );
 
   void validate({String context = 'TrackingConfiguration'}) {
@@ -1128,6 +1209,9 @@ final class TrackingConfiguration {
     }
     if (maximumUploadBatchBytes <= 0) {
       errors.add('maximumUploadBatchBytes must be greater than zero');
+    }
+    if ((storageWarningBytes ?? 1) <= 0) {
+      errors.add('storageWarningBytes must be greater than zero');
     }
     _positiveDuration(errors, 'uploadLeaseDuration', uploadLeaseDuration);
     _positiveDuration(errors, 'uploadInitialBackoff', uploadInitialBackoff);

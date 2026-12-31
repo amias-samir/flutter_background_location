@@ -53,5 +53,13 @@ final class TrackingReadiness {
   final TrackingReadinessAction nextAction;
   final String? rawNextActionCode;
 
+  /// Whether nothing stops a recording from starting.
   bool get canStart => issues.every((issue) => !issue.blocking);
+
+  /// Whether the next step can only be done in system settings: no request
+  /// would show a dialog.
+  bool get needsSettings =>
+      nextAction == TrackingReadinessAction.openAppSettings ||
+      nextAction == TrackingReadinessAction.enableLocationServices ||
+      nextAction == TrackingReadinessAction.enablePreciseLocation;
 }

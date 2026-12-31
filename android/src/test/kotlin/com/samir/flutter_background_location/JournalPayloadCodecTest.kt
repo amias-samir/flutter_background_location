@@ -70,6 +70,31 @@ class JournalPayloadCodecTest {
     }
 
     @Test
+    fun numbersThatAreNotFiniteAreStoredAsAbsent() {
+        // JSON has no NaN; one such value from a chipset used to end the route.
+        val decoded = JournalPayloadCodec.decode(
+            JournalPayloadCodec.encode(
+                linkedMapOf(
+                    "eventId" to "event-3",
+                    "speedAccuracy" to Double.NaN,
+                    "verticalAccuracy" to Float.POSITIVE_INFINITY,
+                    "accuracy" to 4.5,
+                    "motionEvidence" to mapOf("score" to Double.NEGATIVE_INFINITY, "steps" to 3),
+                ),
+            ),
+        )
+
+        assertTrue(decoded.containsKey("speedAccuracy"))
+        assertNull(decoded["speedAccuracy"])
+        assertNull(decoded["verticalAccuracy"])
+        assertEquals(4.5, decoded["accuracy"])
+        assertEquals(
+            mapOf("score" to null, "steps" to 3L),
+            normalized(decoded["motionEvidence"]),
+        )
+    }
+
+    @Test
     fun scalarOnlyEventsCarryNoMarker() {
         val stored = JSONObject(JournalPayloadCodec.encode(mapOf("eventId" to "event-2")))
 

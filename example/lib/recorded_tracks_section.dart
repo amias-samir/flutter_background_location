@@ -78,7 +78,7 @@ class RecordedTracksSection extends StatelessWidget {
     final canView = actions.canView && onViewMap != null;
     final stored = totals[track.id];
     return RouteHistoryCard(
-      title: track.routeId ?? track.id,
+      title: routeName(track.routeId) ?? track.id,
       statusLabel: _statusLabel(track.status),
       statusColor: statusColor,
       when: recordedPeriod(track.startedAt, track.endedAt),

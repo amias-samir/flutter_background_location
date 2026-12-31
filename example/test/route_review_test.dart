@@ -229,8 +229,8 @@ void main() {
 
       expect(
         find.text(
-          '3 points • 2 stop(s) • 1 drawable part(s) • 0 quality event(s) • '
-          '0 visible gap(s)',
+          '3 points • 2 stops • 1 part • 0 quality events • '
+          '0 visible gaps',
         ),
         findsOneWidget,
         reason: 'the point count and the stored stop count',
@@ -282,7 +282,7 @@ void main() {
         ),
       );
 
-      expect(find.text('2 stop(s)'), findsOneWidget);
+      expect(find.text('2 stops'), findsOneWidget);
       expect(find.textContaining('quality event'), findsNothing);
       expect(find.textContaining('visible gap'), findsNothing);
       expect(find.byType(SegmentedButton<RouteView>), findsNothing);
@@ -395,8 +395,8 @@ void main() {
         );
         expect(
           routeHeadline(reviewed.route),
-          '5 points • 1 stop(s) • 1 drawable part(s) • 0 quality event(s) • '
-          '1 visible gap(s)',
+          '5 points • 1 stop • 1 part • 0 quality events • '
+          '1 visible gap',
         );
         expect(
           routeStats(reviewed.route.totals, cleaned: false),

@@ -1,8 +1,12 @@
 package com.samir.flutter_background_location
 
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.google.android.gms.location.ActivityRecognitionResult
@@ -49,6 +53,107 @@ internal object ActivityMapper {
     }
 }
 
+/** The intents Play services answers with the activity readings of a generation. */
+internal object ActivityIntents {
+    private const val REQUEST_UPDATES = 45_004
+    private const val REQUEST_TRANSITIONS = 55_004
+    private const val REQUEST_CODE_SPAN = 10_000L
+    private const val SCHEME = "flutter-background-location"
+
+    fun updates(context: Context, trackId: String, generation: Long): PendingIntent =
+        checkNotNull(
+            intent(context, false, generation, PendingIntent.FLAG_UPDATE_CURRENT, trackId),
+        )
+
+    fun transitions(context: Context, trackId: String, generation: Long): PendingIntent =
+        checkNotNull(
+            intent(context, true, generation, PendingIntent.FLAG_UPDATE_CURRENT, trackId),
+        )
+
+    /**
+     * For the periodic readings that may not start the app's process. Whether
+     * they may can change while a route is recorded, so the service always
+     * listens for them.
+     */
+    fun registerForReadings(context: Context, receiver: ActivityRecognitionReceiver) {
+        val filter = IntentFilter(ActivityRecognitionReceiver.ACTION_ACTIVITY_RECOGNITION)
+        filter.addDataScheme(SCHEME)
+        ContextCompat.registerReceiver(
+            context,
+            receiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+    }
+
+    /**
+     * Ends the readings of a generation nobody records any more, as after its
+     * process died; Play services would go on sending them until the phone
+     * restarts. Also those that version 1.0.0 asked for, which start the app
+     * on every phone.
+     */
+    fun cancel(context: Context, generation: Long) {
+        for (transitions in listOf(false, true)) {
+            for (startsApp in listOf(false, true)) {
+                intent(
+                    context,
+                    transitions,
+                    generation,
+                    PendingIntent.FLAG_NO_CREATE,
+                    startsApp = startsApp,
+                )?.cancel()
+            }
+        }
+    }
+
+    private fun intent(
+        context: Context,
+        transitions: Boolean,
+        generation: Long,
+        flag: Int,
+        trackId: String? = null,
+        startsApp: Boolean = transitions ||
+            TrackingServiceLifecycle.readingMayStartApp(
+                Build.VERSION.SDK_INT,
+                TrackingStateStore.isBatteryOptimizationIgnored(context),
+            ),
+    ): PendingIntent? {
+        val requestCode = if (transitions) REQUEST_TRANSITIONS else REQUEST_UPDATES
+        val path = if (transitions) "activity-transition" else "activity"
+        val target = if (startsApp) {
+            Intent(context, ActivityRecognitionReceiver::class.java)
+        } else {
+            // Reaches only what the running service registers.
+            Intent().setPackage(context.packageName)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            (requestCode + generation % REQUEST_CODE_SPAN).toInt(),
+            target.apply {
+                action = if (transitions) {
+                    ActivityRecognitionReceiver.ACTION_ACTIVITY_TRANSITION
+                } else {
+                    ActivityRecognitionReceiver.ACTION_ACTIVITY_RECOGNITION
+                }
+                data = Uri.parse("$SCHEME://$path/$generation")
+                putExtra(LocationTrackingService.EXTRA_TRACK_ID, trackId)
+                putExtra(LocationTrackingService.EXTRA_ACTIVITY_GENERATION, generation)
+            },
+            // Play services adds the reading to the intent.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                flag or PendingIntent.FLAG_MUTABLE
+            } else {
+                flag
+            },
+        )
+    }
+}
+
+/**
+ * Receives transitions and the periodic readings that may start the app's
+ * process ([TrackingServiceLifecycle.readingMayStartApp]). The running service
+ * registers a second one for the others.
+ */
 class ActivityRecognitionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == ACTION_ACTIVITY_TRANSITION &&
@@ -76,12 +181,16 @@ class ActivityRecognitionReceiver : BroadcastReceiver() {
             LocationTrackingService.EXTRA_ACTIVITY_GENERATION,
             0L,
         )
-        if (!store.acceptsActivityRecognitionEvent(trackId, generation)) return
+        if (!store.acceptsActivityRecognitionEvent(trackId, generation)) {
+            ActivityIntents.cancel(context, generation)
+            return
+        }
 
         deliver(
             context = context,
             trackId = trackId,
             generation = generation,
+            store = store,
             activityType = activity.type,
             confidence = activity.confidence,
             timestamp = result.time.takeIf { it > 0L } ?: System.currentTimeMillis(),
@@ -107,7 +216,10 @@ class ActivityRecognitionReceiver : BroadcastReceiver() {
             LocationTrackingService.EXTRA_ACTIVITY_GENERATION,
             0L,
         )
-        if (!store.acceptsActivityRecognitionEvent(trackId, generation)) return
+        if (!store.acceptsActivityRecognitionEvent(trackId, generation)) {
+            ActivityIntents.cancel(context, generation)
+            return
+        }
         val receivedAt = System.currentTimeMillis()
         val nowElapsedNanos = SystemClock.elapsedRealtimeNanos()
         for (event in result.transitionEvents.sortedBy { it.elapsedRealTimeNanos }) {
@@ -117,6 +229,7 @@ class ActivityRecognitionReceiver : BroadcastReceiver() {
                 context = context,
                 trackId = trackId,
                 generation = generation,
+                store = store,
                 activityType = event.activityType,
                 confidence = if (isEnter) 100 else 0,
                 timestamp = receivedAt,
@@ -129,12 +242,14 @@ class ActivityRecognitionReceiver : BroadcastReceiver() {
 
     /**
      * Hands a result to the running service in process; starts the service
-     * only when capture is not running.
+     * only when capture is not running. Not after the user stopped the app:
+     * only they continue the route then.
      */
     private fun deliver(
         context: Context,
         trackId: String?,
         generation: Long,
+        store: TrackingStateStore,
         activityType: Int,
         confidence: Int,
         timestamp: Long,
@@ -153,6 +268,13 @@ class ActivityRecognitionReceiver : BroadcastReceiver() {
             episodeStartedAt = episodeStartedAt,
         ) == true
         if (handled) return
+        if (!LocationTrackingService.isServiceAliveNow && ProcessExits.stoppedByUser(context, store)) {
+            // Of several transitions in one result, only the first tells.
+            if (store.acceptsActivityRecognitionEvent(trackId, generation)) {
+                CaptureRestart.leaveToUser(context, store, CaptureRestart.STOPPED_WITH_APP)
+            }
+            return
+        }
         val serviceIntent = Intent(context, LocationTrackingService::class.java).apply {
             action = LocationTrackingService.ACTION_ACTIVITY_UPDATE
             putExtra(LocationTrackingService.EXTRA_TRACK_ID, trackId)

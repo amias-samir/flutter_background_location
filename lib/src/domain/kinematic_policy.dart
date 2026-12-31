@@ -47,6 +47,10 @@ abstract final class KinematicPolicy {
   /// Largest speed accuracy, in m/s, of a precise Doppler speed.
   static const double preciseSpeedAccuracy = 1.5;
 
+  /// Largest speed accuracy, in m/s, of a Doppler speed that tells a walk
+  /// from standing still.
+  static const double walkingSpeedAccuracy = 0.6;
+
   /// Speed accuracies at or above this, in m/s, are degraded.
   static const double usableSpeedAccuracy = 3.0;
 
@@ -67,12 +71,27 @@ abstract final class KinematicPolicy {
   /// Ceiling of every speed bound, in m/s.
   static const double maximumSpeedMetersPerSecond = 70;
 
+  /// Speed, in m/s, nothing a phone travels in reaches; airliners stay below
+  /// 370. A confirmed position further away than this allows was not travelled
+  /// to: one of the two places was never real, as after a jammed or simulated
+  /// position.
+  static const double impossibleSpeedMetersPerSecond = 400;
+
   /// Shortest silence after which the next far fix must prove itself.
   static const minimumReacquisitionSilence = Duration(seconds: 20);
 
   /// Moving intervals of silence after which the next far fix must prove
   /// itself, when that is longer than [minimumReacquisitionSilence].
   static const int reacquisitionIntervals = 4;
+
+  /// Stationary intervals of silence after which a far fix must prove itself
+  /// during a stay, when that is longer.
+  ///
+  /// At the High preset the stationary interval, 20 s, is also the limit while
+  /// moving, so a second decided which of two phones at one stop asked for
+  /// proof. Real stationary intervals keep clear of one and a half: they
+  /// cluster at one, two and three.
+  static const double stayReacquisitionIntervals = 1.5;
 
   /// A fix at least this far from the reference, in metres (or the combined
   /// uncertainty when larger), is far after a silence.
@@ -134,6 +153,17 @@ abstract final class KinematicPolicy {
         : minimumReacquisitionSilence;
   }
 
+  /// The same during a stay, where fixes come once per [stationaryInterval]:
+  /// at least [stayReacquisitionIntervals] of those.
+  static Duration stayReacquisitionSilence({
+    required Duration movingInterval,
+    required Duration stationaryInterval,
+  }) {
+    final moving = reacquisitionSilence(movingInterval);
+    final still = stationaryInterval * stayReacquisitionIntervals;
+    return still > moving ? still : moving;
+  }
+
   /// Effective per-axis uncertainty (`R3`): reported accuracy can only widen
   /// it, never narrow it below what the fixes themselves show.
   static double effectiveSigma({
@@ -159,6 +189,16 @@ abstract final class KinematicPolicy {
                   secondSigmaMeters * secondSigmaMeters,
             ),
       );
+
+  /// Whether [distanceMeters] in [elapsed] can't have been travelled at all.
+  static bool impossible({
+    required double distanceMeters,
+    required double uncertainty,
+    required Duration elapsed,
+  }) =>
+      distanceMeters - uncertainty >
+      impossibleSpeedMetersPerSecond *
+          math.max(1, elapsed.inMilliseconds / 1000);
 
   /// Speed bound, in m/s, a precise Doppler speed vouches for; null when the
   /// speed is not precise.

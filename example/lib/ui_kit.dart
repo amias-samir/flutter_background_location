@@ -1,6 +1,15 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/semantics.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'route_totals.dart';
+
+/// Whether the user reads with text so large that side-by-side layouts no
+/// longer fit a phone.
+bool usesLargeText(BuildContext context) =>
+    MediaQuery.textScalerOf(context).scale(10) > 13;
 
 /// A figure over its label: "1.49 km" over "Distance", with an optional
 /// [note] below ("recorded 1.78 km").
@@ -29,50 +38,56 @@ class StatTile extends StatelessWidget {
     final muted = theme.textTheme.labelSmall?.copyWith(
       color: colors.onSurfaceVariant,
     );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        Text(
-          value,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style:
-              (large ? theme.textTheme.titleLarge : theme.textTheme.titleSmall)
-                  ?.copyWith(
-                    fontWeight: large ? FontWeight.w600 : FontWeight.w500,
-                  ),
-        ),
-        const SizedBox(height: 2),
-        Row(
-          children: <Widget>[
-            if (icon != null) ...<Widget>[
-              Icon(icon, size: 12, color: colors.onSurfaceVariant),
-              const SizedBox(width: 3),
-            ],
-            Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: muted,
-              ),
-            ),
-          ],
-        ),
-        if (note != null)
+    // A screen reader reads the figure and its label as one.
+    return MergeSemantics(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
           Text(
-            note!,
-            maxLines: 2,
+            value,
+            maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: muted,
+            style:
+                (large
+                        ? theme.textTheme.titleLarge
+                        : theme.textTheme.titleSmall)
+                    ?.copyWith(
+                      fontWeight: large ? FontWeight.w600 : FontWeight.w500,
+                    ),
           ),
-      ],
+          const SizedBox(height: 2),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              if (icon != null) ...<Widget>[
+                Icon(icon, size: 12, color: colors.onSurfaceVariant),
+                const SizedBox(width: 3),
+              ],
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: usesLargeText(context) ? 2 : 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: muted,
+                ),
+              ),
+            ],
+          ),
+          if (note != null)
+            Text(
+              note!,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: muted,
+            ),
+        ],
+      ),
     );
   }
 }
 
-/// [children] in rows of [columns] equal cells.
+/// [children] in rows of [columns] equal cells, fewer with large text.
 class StatGrid extends StatelessWidget {
   const StatGrid({
     super.key,
@@ -93,6 +108,9 @@ class StatGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final columns = usesLargeText(context)
+        ? math.max(1, math.min(2, this.columns - 1))
+        : this.columns;
     final rows = <Widget>[];
     for (var start = 0; start < children.length; start += columns) {
       final cells = children.skip(start).take(columns).toList();
@@ -150,7 +168,7 @@ class StatusPill extends StatelessWidget {
         Flexible(
           child: Text(
             label,
-            maxLines: 1,
+            maxLines: usesLargeText(context) ? 2 : 1,
             overflow: TextOverflow.ellipsis,
             style: Theme.of(context).textTheme.labelMedium?.copyWith(
               color: color,
@@ -163,7 +181,43 @@ class StatusPill extends StatelessWidget {
   );
 }
 
-/// A small uppercase heading, with an optional [trailing] widget.
+/// A [StatusPill] whose changes a screen reader says aloud, so nobody has to
+/// look for the word "Paused" or "Not recording".
+class AnnouncedStatus extends StatefulWidget {
+  const AnnouncedStatus({super.key, required this.label, required this.color});
+
+  final String label;
+  final Color color;
+
+  @override
+  State<AnnouncedStatus> createState() => _AnnouncedStatusState();
+}
+
+class _AnnouncedStatusState extends State<AnnouncedStatus> {
+  @override
+  void didUpdateWidget(AnnouncedStatus oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Android reads a live region by itself; an iPhone has to be told.
+    if (oldWidget.label != widget.label &&
+        MediaQuery.supportsAnnounceOf(context)) {
+      unawaited(
+        SemanticsService.sendAnnouncement(
+          View.of(context),
+          widget.label,
+          Directionality.of(context),
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    liveRegion: !MediaQuery.supportsAnnounceOf(context),
+    child: StatusPill(label: widget.label, color: widget.color),
+  );
+}
+
+/// A small heading, with an optional [trailing] widget.
 class SectionLabel extends StatelessWidget {
   const SectionLabel(this.text, {super.key, this.trailing});
 
@@ -193,9 +247,10 @@ class SectionLabel extends StatelessWidget {
   }
 }
 
-/// A preference showing its current [value]; tapping it changes it.
-class PreferenceTile extends StatelessWidget {
-  const PreferenceTile({
+/// A preference with its current [value]; tapping it changes it. With large
+/// text the value stands below the label, so neither is cut.
+class PreferenceRow extends StatelessWidget {
+  const PreferenceRow({
     super.key,
     required this.icon,
     required this.label,
@@ -207,67 +262,38 @@ class PreferenceTile extends StatelessWidget {
   final String label;
   final String value;
 
-  /// Null while the preference is locked.
+  /// Null while a command runs.
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final enabled = onTap != null;
-    return Material(
-      color: colors.surfaceContainerLow,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: BorderSide(color: colors.outlineVariant.withValues(alpha: 0.5)),
+    final large = usesLargeText(context);
+    final shown = Text(
+      value,
+      style: theme.textTheme.bodyMedium?.copyWith(
+        color: colors.onSurfaceVariant,
       ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
-          child: Row(
-            children: <Widget>[
-              Icon(
-                icon,
-                size: 20,
-                color: enabled ? colors.primary : colors.onSurfaceVariant,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: colors.onSurfaceVariant,
-                      ),
-                    ),
-                    Text(
-                      value,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w500,
-                        color: enabled ? null : colors.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Icon(
-                enabled ? Icons.expand_more_rounded : Icons.lock_outline,
-                size: 18,
-                color: colors.onSurfaceVariant,
-              ),
-            ],
+    );
+    return ListTile(
+      visualDensity: VisualDensity.compact,
+      contentPadding: const EdgeInsets.only(left: 16, right: 8),
+      leading: Icon(icon, size: 20, color: colors.primary),
+      title: Text(label, style: theme.textTheme.bodyLarge),
+      subtitle: large ? shown : null,
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          if (!large) ...<Widget>[shown, const SizedBox(width: 4)],
+          Icon(
+            Icons.chevron_right_rounded,
+            size: 20,
+            color: colors.onSurfaceVariant,
           ),
-        ),
+        ],
       ),
+      onTap: onTap,
     );
   }
 }
@@ -456,16 +482,18 @@ List<Widget> routeHistoryStats(double distanceMeters, RouteTotals? totals) =>
       ],
     ];
 
-/// A history card's quieter lines: the steps and, with [showDiagnostics],
-/// the quality events and visible gaps.
+/// A history card's quieter lines: that its numbers of an older version are
+/// being worked out again, the steps and, with [showDiagnostics], the quality
+/// events and visible gaps.
 List<String> routeHistoryDetails(
   RouteTotals? totals, {
   required bool showDiagnostics,
 }) => <String>[
+  if (totals?.isPending ?? false) 'Updating…',
   ?totals?.stepsText,
   if (totals != null && showDiagnostics)
-    '${totals.qualityEventCount} quality event(s) • '
-        '${totals.visibleGapCount} visible gap(s)',
+    '${countOf(totals.qualityEventCount, 'quality event')} • '
+        '${countOf(totals.visibleGapCount, 'visible gap')}',
 ];
 
 /// A history overflow-menu entry; [destructive] ones are drawn in red.
@@ -480,14 +508,14 @@ PopupMenuItem<T> historyMenuItem<T>(
   enabled: enabled,
   child: Row(
     children: <Widget>[
-      Icon(icon, color: destructive ? Colors.red : null),
+      Icon(icon, color: destructive ? const Color(0xFFB3261E) : null),
       const SizedBox(width: 12),
       Flexible(
         child: Text(
           label,
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
-          style: destructive ? const TextStyle(color: Colors.red) : null,
+          style: destructive ? const TextStyle(color: Color(0xFFB3261E)) : null,
         ),
       ),
     ],

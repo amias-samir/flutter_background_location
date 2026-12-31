@@ -9,9 +9,15 @@ import java.util.UUID
 import org.json.JSONException
 import org.json.JSONObject
 
-internal class TrackingStateStore(context: Context) {
-    private val appContext = context.applicationContext
-    private val preferences = appContext.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+internal class TrackingStateStore internal constructor(
+    private val appContext: Context,
+    private val preferences: SharedPreferences,
+) {
+    constructor(context: Context) : this(
+        context.applicationContext,
+        context.applicationContext.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE),
+    )
+
     @Volatile
     private var latestProviderCallbackAt =
         preferences.getLong(KEY_LAST_PROVIDER_CALLBACK_AT, 0L).takeIf { it > 0L }
@@ -76,11 +82,45 @@ internal class TrackingStateStore(context: Context) {
         get() = preferences.getString(KEY_STATIONARY_EXIT_FLUSH_OUTCOME, null)
             ?.takeIf { it.isNotBlank() }
 
+    /** The [CaptureBlocker] that keeps the active route from recording, or null. */
+    val captureBlocker: String?
+        get() = preferences.getString(KEY_CAPTURE_BLOCKER, null)
+            ?.takeIf { it.isNotBlank() }
+
+    /** When the uninterrupted blockage began, also when its cause changed since. */
+    val captureBlockedSince: Long?
+        get() = preferences.getLong(KEY_CAPTURE_BLOCKED_SINCE, 0L).takeIf { it > 0L }
+
+    /** The blocker the next journaled fix names; see [takeCaptureBlockedBy]. */
+    private val captureBlockedBy: String?
+        get() = preferences.getString(KEY_CAPTURE_BLOCKED_BY, null)
+            ?.takeIf { it.isNotBlank() }
+
+    /** The last sign of life of the process that records the active route. */
+    val lastSeenAliveAt: Long?
+        get() = listOfNotNull(serviceHeartbeatAt, lastProviderCallbackAt).maxOrNull()
+
+    /**
+     * Whether the user has to hear that the route ended by itself: it had been
+     * recording. A start that fails at once tells the app that asked for it.
+     */
+    fun hadRecorded(now: Long = System.currentTimeMillis()): Boolean {
+        val startedAt = nativeSessionStartedAt ?: return false
+        return captureStartReason != CaptureSessionEvidence.REASON_NEW_TRACK ||
+            lastProviderCallbackAt != null ||
+            now - startedAt >= FAILED_START_MS
+    }
+
     val configuration: TrackingConfiguration
         get() = TrackingConfiguration.fromJson(preferences.getString(KEY_CONFIGURATION, null))
 
     val activityRecognitionGeneration: Long?
         get() = preferences.getLong(KEY_ACTIVITY_RECOGNITION_GENERATION, 0L)
+            .takeIf { it > 0L }
+
+    /** Kept when the route ends, so that its readings can still be ended. */
+    val newestActivityRecognitionGeneration: Long?
+        get() = preferences.getLong(KEY_ACTIVITY_RECOGNITION_GENERATION_COUNTER, 0L)
             .takeIf { it > 0L }
 
     val sessionControlToken: String?
@@ -121,6 +161,9 @@ internal class TrackingStateStore(context: Context) {
 
     fun begin(trackId: String, configuration: TrackingConfiguration) {
         val now = System.currentTimeMillis()
+        // The app continues an interrupted route by starting it again; its next
+        // fix still says what kept the phone from recording.
+        val continues = activeTrackId == trackId
         preferences.edit()
             .clearActiveCaptureEvidence()
             .putString(KEY_TRACK_ID, trackId)
@@ -132,6 +175,8 @@ internal class TrackingStateStore(context: Context) {
             .putLong(KEY_SERVICE_STARTED_AT, now)
             .putLong(KEY_LAST_PROFILE_TRANSITION_AT, now)
             .putBoolean(KEY_HEARTBEAT_CAPTURE_ACTIVE, false)
+            .clearCaptureBlock()
+            .apply { if (!continues) forgetCaptureBlockedBy() }
             .remove(KEY_SERVICE_HEARTBEAT_AT)
             .remove(KEY_MESSAGE)
             .commitOrThrow("begin tracking")
@@ -150,6 +195,7 @@ internal class TrackingStateStore(context: Context) {
             .putLong(KEY_SERVICE_STARTED_AT, now)
             .putLong(KEY_LAST_PROFILE_TRANSITION_AT, now)
             .putBoolean(KEY_HEARTBEAT_CAPTURE_ACTIVE, false)
+            .clearCaptureBlock()
             .remove(KEY_SERVICE_HEARTBEAT_AT)
             .remove(KEY_MESSAGE)
             .commitOrThrow("resume tracking")
@@ -181,7 +227,7 @@ internal class TrackingStateStore(context: Context) {
             .apply {
                 if (message == null) remove(KEY_MESSAGE) else putString(KEY_MESSAGE, message)
             }
-            .commitOrThrow("mark tracking state")
+            .persistWhenPossible()
     }
 
     /** Commits a new capture boundary before the first native request is installed. */
@@ -238,28 +284,44 @@ internal class TrackingStateStore(context: Context) {
      * The running generation's steps, saved every heartbeat so a process
      * death leaves them behind. Asynchronous, like the heartbeat.
      */
-    fun checkpointSteps(snapshot: StepSnapshot) {
+    fun checkpointSteps(snapshot: StepSnapshot, trackId: String? = activeTrackId) {
         preferences.edit()
-            .putString(KEY_STEP_CHECKPOINT, StepRecordCodec.encode(snapshot))
+            .putString(KEY_STEP_CHECKPOINT, StepRecordCodec.encode(StepRecord(trackId, snapshot)))
             .apply()
     }
 
-    /** An ended generation's final steps, durable before capture stops. */
-    fun finalizeSteps(snapshot: StepSnapshot) {
+    /**
+     * An ended generation's final steps, durable before capture stops.
+     * [trackId] is the route it recorded.
+     */
+    fun finalizeSteps(snapshot: StepSnapshot, trackId: String? = activeTrackId) {
         preferences.edit()
-            .putString(KEY_STEP_FINAL, StepRecordCodec.encode(snapshot))
+            .putString(KEY_STEP_FINAL, StepRecordCodec.encode(StepRecord(trackId, snapshot)))
             .remove(KEY_STEP_CHECKPOINT)
             .commitOrThrow("persist final steps")
     }
 
     /**
-     * `{captureGenerationId, stepCount, stepCoverage}` of the newest ended
-     * generation: its final flush, or the checkpoint its process left behind
-     * (`ended_unflushed`). Kept until a newer generation ends.
+     * `{trackId, captureGenerationId, stepCount, stepCoverage}` of the newest
+     * ended generation: its final flush, or the checkpoint its process left
+     * behind (`ended_unflushed`). Kept until a newer generation ends, so it
+     * names the route it belongs to: another one can be active by then.
      */
-    fun stepFinal(): Map<String, Any?>? =
-        StepRecordCodec.decode(preferences.getString(KEY_STEP_FINAL, null))
-            ?.let(StepRecordCodec::toStatusMap)
+    fun stepFinal(
+        serviceAlive: Boolean = LocationTrackingService.isServiceAliveNow,
+    ): Map<String, Any?>? {
+        // Without a service, the generation behind the checkpoint has ended.
+        val record = unflushedSteps()?.takeUnless { serviceAlive }
+            ?: StepRecordCodec.decode(preferences.getString(KEY_STEP_FINAL, null))
+        return record?.let(StepRecordCodec::toStatusMap)
+    }
+
+    /** The newest checkpoint, as the final of a generation whose process died. */
+    private fun unflushedSteps(): StepRecord? =
+        StepRecordCodec.decode(preferences.getString(KEY_STEP_CHECKPOINT, null))?.let {
+            val coverage = it.snapshot.coverage.copy(state = StepCoverage.STATE_ENDED_UNFLUSHED)
+            it.copy(snapshot = it.snapshot.copy(coverage = coverage))
+        }
 
     /**
      * Capture ends with no live step count: a checkpoint left behind belongs
@@ -272,6 +334,19 @@ internal class TrackingStateStore(context: Context) {
             .commitOrThrow("end unflushed steps")
     }
 
+    /** Forgets the steps of a route whose native data is erased. */
+    fun clearSteps(trackId: String) {
+        val editor = preferences.edit()
+        var found = false
+        for (key in listOf(KEY_STEP_FINAL, KEY_STEP_CHECKPOINT)) {
+            if (StepRecordCodec.decode(preferences.getString(key, null))?.trackId == trackId) {
+                editor.remove(key)
+                found = true
+            }
+        }
+        if (found) editor.commitOrThrow("clear steps")
+    }
+
     fun markLocationRequestFailure(
         message: String,
         timestamp: Long = System.currentTimeMillis(),
@@ -279,7 +354,7 @@ internal class TrackingStateStore(context: Context) {
         preferences.edit()
             .putLong(KEY_LAST_LOCATION_REQUEST_FAILURE_AT, timestamp)
             .putString(KEY_LAST_LOCATION_REQUEST_FAILURE, message)
-            .commitOrThrow("record location request failure")
+            .persistWhenPossible()
     }
 
     fun markStationaryExitProbeRequested(timestamp: Long = System.currentTimeMillis()) {
@@ -288,14 +363,14 @@ internal class TrackingStateStore(context: Context) {
             .remove(KEY_STATIONARY_EXIT_PROBE_COMPLETED_AT)
             .putString(KEY_STATIONARY_EXIT_PROBE_OUTCOME, PROBE_OUTCOME_PENDING)
             .remove(KEY_STATIONARY_EXIT_FLUSH_OUTCOME)
-            .commitOrThrow("record stationary-exit probe request")
+            .persistWhenPossible()
     }
 
     fun markStationaryExitFlushOutcome(outcome: String) {
         require(outcome.isNotBlank())
         preferences.edit()
             .putString(KEY_STATIONARY_EXIT_FLUSH_OUTCOME, outcome)
-            .commitOrThrow("record stationary-exit flush outcome")
+            .persistWhenPossible()
     }
 
     fun markStationaryExitProbeCompleted(
@@ -306,7 +381,7 @@ internal class TrackingStateStore(context: Context) {
         preferences.edit()
             .putLong(KEY_STATIONARY_EXIT_PROBE_COMPLETED_AT, timestamp)
             .putString(KEY_STATIONARY_EXIT_PROBE_OUTCOME, outcome)
-            .commitOrThrow("record stationary-exit probe outcome")
+            .persistWhenPossible()
     }
 
     fun updateConfiguration(configuration: TrackingConfiguration) {
@@ -324,6 +399,7 @@ internal class TrackingStateStore(context: Context) {
             .putBoolean(KEY_HEARTBEAT_CAPTURE_ACTIVE, false)
             .remove(KEY_SERVICE_HEARTBEAT_AT)
             .remove(KEY_ACTIVITY_RECOGNITION_GENERATION)
+            .clearCaptureBlock()
             .remove(KEY_MESSAGE)
             .commitOrThrow("pause tracking")
     }
@@ -342,6 +418,8 @@ internal class TrackingStateStore(context: Context) {
             .putBoolean(KEY_HEARTBEAT_CAPTURE_ACTIVE, false)
             .remove(KEY_SERVICE_HEARTBEAT_AT)
             .remove(KEY_ACTIVITY_RECOGNITION_GENERATION)
+            .clearCaptureBlock()
+            .forgetCaptureBlockedBy()
             .commitOrThrow("stop tracking")
         latestProviderCallbackAt = null
         persistedProviderCallbackAt = null
@@ -357,6 +435,7 @@ internal class TrackingStateStore(context: Context) {
             .putBoolean(KEY_HEARTBEAT_CAPTURE_ACTIVE, false)
             .remove(KEY_SERVICE_HEARTBEAT_AT)
             .remove(KEY_ACTIVITY_RECOGNITION_GENERATION)
+            .clearCaptureBlock()
             .commitOrThrow("fail tracking")
     }
 
@@ -370,7 +449,61 @@ internal class TrackingStateStore(context: Context) {
             .putBoolean(KEY_HEARTBEAT_CAPTURE_ACTIVE, false)
             .remove(KEY_SERVICE_HEARTBEAT_AT)
             .remove(KEY_ACTIVITY_RECOGNITION_GENERATION)
+            .clearCaptureBlock()
             .commitOrThrow("interrupt tracking")
+    }
+
+    /**
+     * Names why the active route cannot record. Kept on disk, so the first fix
+     * after it can say so even when the process was killed meanwhile
+     * ([takeCaptureBlockedBy]).
+     */
+    @Synchronized
+    fun beginCaptureBlock(code: String, timestamp: Long = System.currentTimeMillis()) {
+        val editor = preferences.edit()
+            .putString(KEY_CAPTURE_BLOCKER, code)
+            // One blockage, also when its cause changes on the way.
+            .putLong(KEY_CAPTURE_BLOCKED_SINCE, captureBlockedSince ?: timestamp)
+        val blockedBy = captureBlockedBy
+        if (blockedBy == null) {
+            editor.putString(KEY_CAPTURE_BLOCKED_BY, code)
+                .putLong(KEY_CAPTURE_BLOCKED_FROM, timestamp)
+        } else if (CaptureBlocker.waits(code) || !CaptureBlocker.waits(blockedBy)) {
+            // Missing access explains a silence better than Battery Saver does.
+            editor.putString(KEY_CAPTURE_BLOCKED_BY, code)
+        }
+        editor.persistWhenPossible()
+    }
+
+    /** Nothing keeps the route from recording any more. */
+    @Synchronized
+    fun endCaptureBlock() {
+        if (captureBlocker == null) return
+        preferences.edit().clearCaptureBlock().persistWhenPossible()
+    }
+
+    /**
+     * The blocker in effect at some time since the previous journaled fix, for
+     * a fix captured at [capturedAt] that is being journaled now. A fix from
+     * before the blockage, delivered late, leaves it to the first one after.
+     * While the blocker lasts, every fix names it: under Battery Saver single
+     * ones still arrive.
+     */
+    @Synchronized
+    fun takeCaptureBlockedBy(capturedAt: Long): String? {
+        val code = captureBlockedBy ?: return null
+        if (capturedAt < preferences.getLong(KEY_CAPTURE_BLOCKED_FROM, 0L)) return null
+        if (captureBlocker == null) {
+            preferences.edit().forgetCaptureBlockedBy().persistWhenPossible()
+        }
+        return code
+    }
+
+    /** The fix that named [code] was not journaled; the next one names it. */
+    @Synchronized
+    fun returnCaptureBlockedBy(code: String) {
+        if (captureBlockedBy != null) return
+        preferences.edit().putString(KEY_CAPTURE_BLOCKED_BY, code).persistWhenPossible()
     }
 
     fun nextActivityRecognitionGeneration(): Long {
@@ -380,20 +513,21 @@ internal class TrackingStateStore(context: Context) {
         preferences.edit()
             .putLong(KEY_ACTIVITY_RECOGNITION_GENERATION_COUNTER, generation)
             .putLong(KEY_ACTIVITY_RECOGNITION_GENERATION, generation)
-            .commitOrThrow("register activity recognition generation")
+            .persistWhenPossible()
         return generation
     }
 
     fun clearActivityRecognitionGeneration() {
         preferences.edit()
             .remove(KEY_ACTIVITY_RECOGNITION_GENERATION)
-            .commitOrThrow("clear activity recognition generation")
+            .persistWhenPossible()
     }
 
     fun acceptsActivityRecognitionEvent(trackId: String?, generation: Long): Boolean {
         if (trackId.isNullOrBlank() || generation <= 0L) return false
         return trackingEnabled &&
             !isPaused &&
+            TrackingServiceLifecycle.goesOnByItself(state) &&
             activeTrackId == trackId &&
             activityRecognitionGeneration == generation
     }
@@ -423,7 +557,7 @@ internal class TrackingStateStore(context: Context) {
         preferences.edit()
             .putBoolean(KEY_HEARTBEAT_CAPTURE_ACTIVE, false)
             .remove(KEY_SERVICE_HEARTBEAT_AT)
-            .commitOrThrow("mark service stopped")
+            .persistWhenPossible()
     }
 
     /**
@@ -494,22 +628,27 @@ internal class TrackingStateStore(context: Context) {
     }
 
     /**
-     * Legacy/API running signal. A freshly-dispatched STARTING request counts
-     * during its bounded launch grace so callers can immediately pause/stop it;
-     * unlike the old persisted flag, it becomes false if the producer never
-     * starts or is killed.
+     * Whether the route records, waits for access, or was started moments ago,
+     * so callers can pause or stop it at once. False once the producer never
+     * came or was killed.
      */
-    fun isActuallyTracking(now: Long = System.currentTimeMillis()): Boolean {
-        if (LocationTrackingService.isServiceAliveNow && LocationTrackingService.isCaptureAliveNow) {
-            return true
-        }
-        val startedAt = serviceStartedAt ?: return false
-        return trackingEnabled &&
-            !isPaused &&
-            activeTrackId != null &&
-            state == STATE_STARTING &&
-            now >= startedAt &&
-            now - startedAt <= SERVICE_START_GRACE_MS
+    fun isActuallyTracking(now: Long = System.currentTimeMillis()): Boolean =
+        nativeStatus(now).isTracking
+
+    internal fun nativeStatus(now: Long = System.currentTimeMillis()): NativeStatus {
+        val serviceAlive = LocationTrackingService.isServiceAliveNow
+        return NativeStatus.of(
+            captureAlive = serviceAlive && LocationTrackingService.isCaptureAliveNow,
+            waitingForAccess = CaptureBlocker.waits(captureBlocker),
+            serviceAlive = serviceAlive,
+            trackingEnabled = trackingEnabled,
+            isPaused = isPaused,
+            hasTrackId = activeTrackId != null,
+            state = state,
+            startFresh = serviceStartedAt?.let {
+                now >= it && now - it <= SERVICE_START_GRACE_MS
+            } == true,
+        )
     }
 
     fun statusMap(): Map<String, Any?> {
@@ -518,31 +657,15 @@ internal class TrackingStateStore(context: Context) {
         val trackingRequested = trackingEnabled && !isPaused && activeTrackId != null
         val serviceAlive = LocationTrackingService.isServiceAliveNow
         val captureAlive = serviceAlive && LocationTrackingService.isCaptureAliveNow
+        val status = nativeStatus(now)
+        // Without a service nothing records, whatever the phone allows.
+        val blocker = captureBlocker.takeIf { serviceAlive && trackingRequested }
         val heartbeatAt = serviceHeartbeatAt
         val heartbeatFresh = heartbeatAt != null &&
             now >= heartbeatAt &&
             now - heartbeatAt <= SERVICE_HEARTBEAT_STALE_AFTER_MS
         val heartbeatCaptureActive =
             preferences.getBoolean(KEY_HEARTBEAT_CAPTURE_ACTIVE, false)
-        val startFresh = serviceStartedAt?.let {
-            now >= it && now - it <= SERVICE_START_GRACE_MS
-        } == true
-        val apiTracking = captureAlive ||
-            (trackingRequested && state == STATE_STARTING && startFresh)
-        val actualState = when {
-            captureAlive -> ACTUAL_STATE_LIVE
-            isPaused -> STATE_PAUSED
-            state == STATE_FAILED -> STATE_FAILED
-            !trackingRequested -> ACTUAL_STATE_STOPPED
-            serviceAlive -> STATE_STARTING
-            state == STATE_STARTING && startFresh -> STATE_STARTING
-            else -> STATE_INTERRUPTED
-        }
-        val lifecycle = when (actualState) {
-            ACTUAL_STATE_LIVE -> STATE_TRACKING
-            ACTUAL_STATE_STOPPED -> STATE_IDLE
-            else -> actualState
-        }
         val motionState = when (profile) {
             PROFILE_STATIONARY -> "stationary"
             PROFILE_MOVING -> "moving"
@@ -550,18 +673,20 @@ internal class TrackingStateStore(context: Context) {
         }
         return linkedMapOf(
             "platform" to "android",
-            "lifecycle" to lifecycle,
-            "nativeLifecycle" to lifecycle,
+            "lifecycle" to status.lifecycle,
+            "nativeLifecycle" to status.lifecycle,
             "state" to state,
-            "actualState" to actualState,
-            "isTracking" to apiTracking,
+            "actualState" to status.actualState,
+            "isTracking" to status.isTracking,
             "trackingRequested" to trackingRequested,
             "serviceAlive" to serviceAlive,
             "captureAlive" to captureAlive,
+            "captureBlocker" to blocker,
+            "captureBlockedSince" to blocker?.let { captureBlockedSince },
             "captureGenerationId" to captureGenerationId,
             "stepCount" to LocationTrackingService.stepCount(captureGenerationId),
             "stepCoverage" to LocationTrackingService.stepCoverage(captureGenerationId),
-            "stepFinal" to stepFinal(),
+            "stepFinal" to stepFinal(serviceAlive),
             "nativeSessionStartedAt" to nativeSessionStartedAt,
             "captureStartReason" to captureStartReason,
             "serviceHeartbeatAt" to heartbeatAt,
@@ -595,7 +720,9 @@ internal class TrackingStateStore(context: Context) {
             "motionEvidence" to TrackingEventBus.lastMotionEvidence,
             "lastPointAt" to TrackingEventBus.lastLocation?.get("timestamp"),
             "serviceStartedAt" to serviceStartedAt,
-            "pendingUserAction" to pendingUserAction(),
+            "pendingUserAction" to pendingUserAction().takeIf {
+                TrackingServiceLifecycle.userActionIsDone(state, status.isTracking)
+            },
             "commandRevision" to commandRevision,
             "message" to preferences.getString(KEY_MESSAGE, null),
             "mockDetectionAvailable" to MOCK_DETECTION_AVAILABLE,
@@ -610,6 +737,14 @@ internal class TrackingStateStore(context: Context) {
         TrackingEventBus.emitStatus(statusMap())
     }
 
+    /**
+     * For evidence and profile state that capture does not depend on. The
+     * value is current in memory at once and reaches disk when it can, so a
+     * full disk never throws into a capture callback.
+     */
+    private fun SharedPreferences.Editor.persistWhenPossible() = apply()
+
+    /** For lifecycle state that a restart acts on. */
     private fun SharedPreferences.Editor.commitOrThrow(operation: String) {
         if (!commit()) {
             throw IllegalStateException("Could not durably persist $operation.")
@@ -623,15 +758,20 @@ internal class TrackingStateStore(context: Context) {
     private fun SharedPreferences.Editor.endUnflushedStepCheckpoint(
         newGenerationId: String?,
     ): SharedPreferences.Editor {
-        val checkpoint = preferences.getString(KEY_STEP_CHECKPOINT, null) ?: return this
-        val snapshot = StepRecordCodec.decode(checkpoint) ?: return remove(KEY_STEP_CHECKPOINT)
-        if (snapshot.generationId == newGenerationId) return this
-        val ended = snapshot.copy(
-            coverage = snapshot.coverage.copy(state = StepCoverage.STATE_ENDED_UNFLUSHED),
-        )
+        if (!preferences.contains(KEY_STEP_CHECKPOINT)) return this
+        val ended = unflushedSteps() ?: return remove(KEY_STEP_CHECKPOINT)
+        if (ended.snapshot.generationId == newGenerationId) return this
+        // It names its own route: another one may be starting right now.
         return putString(KEY_STEP_FINAL, StepRecordCodec.encode(ended))
             .remove(KEY_STEP_CHECKPOINT)
     }
+
+    /** The next journaled fix still names the blocker ([takeCaptureBlockedBy]). */
+    private fun SharedPreferences.Editor.clearCaptureBlock(): SharedPreferences.Editor =
+        remove(KEY_CAPTURE_BLOCKER).remove(KEY_CAPTURE_BLOCKED_SINCE)
+
+    private fun SharedPreferences.Editor.forgetCaptureBlockedBy(): SharedPreferences.Editor =
+        remove(KEY_CAPTURE_BLOCKED_BY).remove(KEY_CAPTURE_BLOCKED_FROM)
 
     private fun SharedPreferences.Editor.clearActiveCaptureEvidence(): SharedPreferences.Editor =
         remove(KEY_CAPTURE_GENERATION_ID)
@@ -656,9 +796,6 @@ internal class TrackingStateStore(context: Context) {
         const val STATE_STOPPING = "stopping"
         const val STATE_FAILED = "failed"
         const val STATE_INTERRUPTED = "interrupted"
-
-        const val ACTUAL_STATE_LIVE = "live"
-        const val ACTUAL_STATE_STOPPED = "stopped"
 
         const val PROFILE_IDLE = "idle"
         const val PROFILE_MOVING = "moving"
@@ -711,11 +848,18 @@ internal class TrackingStateStore(context: Context) {
         private const val KEY_SESSION_CONTROL_TOKEN = "session_control_token"
         private const val KEY_COMMAND_REVISION = "command_revision"
         private const val KEY_LAST_COMMAND_ID = "last_command_id"
+        private const val KEY_CAPTURE_BLOCKER = "capture_blocker"
+        private const val KEY_CAPTURE_BLOCKED_SINCE = "capture_blocked_since"
+        private const val KEY_CAPTURE_BLOCKED_BY = "capture_blocked_by"
+        private const val KEY_CAPTURE_BLOCKED_FROM = "capture_blocked_from"
         private const val KEY_STEP_CHECKPOINT = "step_checkpoint"
         private const val KEY_STEP_FINAL = "step_final"
         private const val SERVICE_START_GRACE_MS = 90_000L
         private const val SERVICE_HEARTBEAT_STALE_AFTER_MS = 180_000L
         private const val PROVIDER_CALLBACK_PERSIST_INTERVAL_MS = 15_000L
+
+        /** A capture that ended this soon, without a location, never recorded. */
+        private const val FAILED_START_MS = 30_000L
         private const val PROBE_OUTCOME_PENDING = "pending"
 
         fun isLocationServiceEnabled(context: Context): Boolean {
@@ -737,9 +881,14 @@ internal class TrackingStateStore(context: Context) {
     }
 }
 
+/** A generation's steps and the route it recorded; null in records of older builds. */
+internal data class StepRecord(val trackId: String?, val snapshot: StepSnapshot)
+
 /** JSON for the persisted step checkpoint and final; no Android types. */
 internal object StepRecordCodec {
-    fun encode(snapshot: StepSnapshot): String = JSONObject().apply {
+    fun encode(record: StepRecord): String = JSONObject().apply {
+        val snapshot = record.snapshot
+        put("trackId", record.trackId ?: JSONObject.NULL)
         put("captureGenerationId", snapshot.generationId)
         put("stepCount", snapshot.steps ?: JSONObject.NULL)
         put(
@@ -756,7 +905,7 @@ internal object StepRecordCodec {
         )
     }.toString()
 
-    fun decode(text: String?): StepSnapshot? {
+    fun decode(text: String?): StepRecord? {
         if (text.isNullOrBlank()) return null
         return try {
             val json = JSONObject(text)
@@ -764,16 +913,19 @@ internal object StepRecordCodec {
                 ?.takeIf { it.isNotBlank() }
                 ?: return null
             val coverage = json.optJSONObject("stepCoverage")
-            StepSnapshot(
-                generationId = generationId,
-                steps = json.longOrNull("stepCount"),
-                coverage = StepCoverage(
-                    state = coverage?.stringOrNull("state") ?: StepCoverage.STATE_UNAVAILABLE,
-                    countedThrough = coverage?.longOrNull("countedThrough"),
-                    lastRiseAt = coverage?.longOrNull("lastRiseAt"),
-                    uncountedMs = coverage?.longOrNull("uncountedMs") ?: 0L,
-                    sensor = coverage?.stringOrNull("sensor"),
-                    reregistrations = coverage?.longOrNull("reregistrations")?.toInt() ?: 0,
+            StepRecord(
+                trackId = json.stringOrNull("trackId")?.takeIf { it.isNotBlank() },
+                snapshot = StepSnapshot(
+                    generationId = generationId,
+                    steps = json.longOrNull("stepCount"),
+                    coverage = StepCoverage(
+                        state = coverage?.stringOrNull("state") ?: StepCoverage.STATE_UNAVAILABLE,
+                        countedThrough = coverage?.longOrNull("countedThrough"),
+                        lastRiseAt = coverage?.longOrNull("lastRiseAt"),
+                        uncountedMs = coverage?.longOrNull("uncountedMs") ?: 0L,
+                        sensor = coverage?.stringOrNull("sensor"),
+                        reregistrations = coverage?.longOrNull("reregistrations")?.toInt() ?: 0,
+                    ),
                 ),
             )
         } catch (_: JSONException) {
@@ -782,10 +934,11 @@ internal object StepRecordCodec {
     }
 
     /** The `stepFinal` status map. */
-    fun toStatusMap(snapshot: StepSnapshot): Map<String, Any?> = linkedMapOf(
-        "captureGenerationId" to snapshot.generationId,
-        "stepCount" to snapshot.steps,
-        "stepCoverage" to snapshot.coverage.toMap(),
+    fun toStatusMap(record: StepRecord): Map<String, Any?> = linkedMapOf(
+        "trackId" to record.trackId,
+        "captureGenerationId" to record.snapshot.generationId,
+        "stepCount" to record.snapshot.steps,
+        "stepCoverage" to record.snapshot.coverage.toMap(),
     )
 
     private fun JSONObject.longOrNull(key: String): Long? =

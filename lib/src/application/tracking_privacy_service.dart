@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:uuid/uuid.dart';
 
 import '../domain/export_models.dart';
@@ -6,7 +8,10 @@ import '../domain/tracking_error.dart';
 import '../domain/tracking_privacy.dart';
 import '../domain/tracking_start.dart';
 import '../platform/tracker_adapter.dart';
+import '../storage/route_storage_repository.dart';
+import '../storage/summary_upkeep_repository.dart';
 import '../storage/track_repository.dart';
+import 'native_calls.dart';
 
 /// Owner-bound implementation of additive Abort/Delete/Erase semantics.
 ///
@@ -19,6 +24,7 @@ final class TrackingPrivacyService implements TrackingPrivacyController {
     required this.tracker,
     required this.owner,
     this.managedExports,
+    this.onCaptureStopped,
     String Function()? operationIdGenerator,
   }) : _operationIdGenerator =
             operationIdGenerator ?? (() => const Uuid().v4());
@@ -27,6 +33,11 @@ final class TrackingPrivacyService implements TrackingPrivacyController {
   final TrackerAdapter tracker;
   final TrackingOwner owner;
   final TrackingManagedExportController? managedExports;
+
+  /// Runs once the phone was told to stop and before the route changes, so
+  /// fixes still on their way are stored first. The controller returned by
+  /// `TrackingClient.open` sets it.
+  final Future<void> Function()? onCaptureStopped;
   final String Function() _operationIdGenerator;
 
   OwnerScopedTrackRepository get _ownerStore {
@@ -276,14 +287,19 @@ final class TrackingPrivacyService implements TrackingPrivacyController {
       );
     }
     await _deleteManagedExports(exportResults);
+    final storage = repository;
+    if (storage is RouteStorageRepository) {
+      await (storage as RouteStorageRepository).noteTraces();
+    }
     await _privacyStore.eraseTrackForOwner(
       owner: owner,
       trackId: track.id,
       operationId: operation.id,
     );
+    final clean = await _removeTraces();
     return TrackErasureReport(
       operationId: operation.id,
-      status: 'completed',
+      status: clean ? 'completed' : 'partial',
       artifacts: <TrackArtifactActionResult>[
         const TrackArtifactActionResult(
           artifact: TrackArtifactKinds.canonicalRoute,
@@ -302,12 +318,33 @@ final class TrackingPrivacyService implements TrackingPrivacyController {
           status: TrackArtifactActionStatuses.removed,
           code: 'count_${exportResults.length}',
         ),
+        TrackArtifactActionResult(
+          artifact: TrackArtifactKinds.damagedCopy,
+          status: clean
+              ? TrackArtifactActionStatuses.removed
+              : TrackArtifactActionStatuses.retained,
+        ),
         const TrackArtifactActionResult(
           artifact: TrackArtifactKinds.externalCopies,
           status: TrackArtifactActionStatuses.unmanaged,
         ),
       ],
     );
+  }
+
+  /// Removes what the erased route left in the package's files; false when
+  /// that comes later. Other routes may still have to be read out of a
+  /// damaged database, which can take a while.
+  Future<bool> _removeTraces() async {
+    final store = repository;
+    if (store is! RouteStorageRepository) return true;
+    final removal = (store as RouteStorageRepository).removeTraces();
+    if (store is SummaryUpkeepRepository &&
+        (store as SummaryUpkeepRepository).routesIncomplete) {
+      unawaited(removal);
+      return false;
+    }
+    return removal;
   }
 
   Future<Track> _requiredOwnedTrack(String trackId) async {
@@ -321,15 +358,21 @@ final class TrackingPrivacyService implements TrackingPrivacyController {
     return track;
   }
 
+  /// Ends the capture of [track] and lets its last fixes arrive. A phone that
+  /// holds another route has nothing of this one to stop.
   Future<void> _stopAndFence(Track track, {required String reason}) async {
-    final runtime = await tracker.runtimeState();
-    if (runtime.trackId != null && runtime.trackId != track.id) {
-      throw const TrackingOwnershipException(
-        code: 'native_owner_conflict',
-        message: 'Native capture belongs to another hidden route.',
+    final held = (await askPhone(tracker.runtimeState)).trackId;
+    if (held != null && held != track.id) return;
+    await tellPhone(() => tracker.stop(trackId: track.id, reason: reason));
+    await onCaptureStopped?.call();
+    // The stopped route's lease would refuse the next route.
+    final adapter = tracker;
+    if (adapter is CommandLeaseTrackerAdapter) {
+      await askPhone(
+        () => (adapter as CommandLeaseTrackerAdapter)
+            .releaseCommandLease(trackId: track.id),
       );
     }
-    await tracker.stop(trackId: track.id, reason: reason);
   }
 
   Future<String> _clearNativeTrack(String trackId) async {
@@ -338,8 +381,10 @@ final class TrackingPrivacyService implements TrackingPrivacyController {
       return TrackArtifactActionStatuses.failed;
     }
     try {
-      await (adapter as TrackScopedNativeDataAdapter)
-          .clearNativeTrackData(trackId);
+      await askPhone(
+        () => (adapter as TrackScopedNativeDataAdapter)
+            .clearNativeTrackData(trackId),
+      );
       return TrackArtifactActionStatuses.removed;
     } on Object {
       return TrackArtifactActionStatuses.failed;

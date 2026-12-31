@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'track_geodesy.dart';
 import 'track_stop.dart';
+import 'tracking_continuity.dart';
 
 /// Stays at one place are one stop.
 ///
@@ -12,14 +13,20 @@ import 'track_stop.dart';
 /// most [maximumGap] after the place's last stay ended, centred at most
 /// [maximumCentreDistanceMeters] from the place's centre so far, continues
 /// the place. From quality policy 5, a stay anchored on the fix that left the
-/// place continues it at any distance: the device never travelled between
-/// them, as when a visit drifts slowly across its radius and stops again.
+/// place continues it up to [maximumAnchoredDistanceMeters]: a visit that
+/// drifts slowly across its radius and stops again never travelled between
+/// them. Further away the fix is the first one after a ride the phone missed.
 /// The route database stores one row per place: the repository applies this
 /// rule when it writes a stop, and the schema 17 upgrade consolidated older
 /// rows with [group].
 abstract final class TrackStopPlaces {
   static const maximumGap = Duration(minutes: 3);
   static const maximumCentreDistanceMeters = 75.0;
+
+  /// The distance up to which a stay anchored on the fix that left a place
+  /// continues it: as far as a gap may reach without being shown as one.
+  static const maximumAnchoredDistanceMeters =
+      TrackingContinuityGap.visibleStraightLineMeters;
 
   /// First quality policy whose stays continue a place they never left.
   static const int anchoredContinuationPolicy = 5;
@@ -50,19 +57,19 @@ abstract final class TrackStopPlaces {
     final placeEnd = place.endedAt ?? place.lastSeenAt;
     if (stop.startedAt.difference(placeEnd) > maximumGap) return false;
     final departure = place.departurePointId;
-    if (departure != null &&
+    final anchored = departure != null &&
         stop.arrivalPointId == departure &&
         place.qualityPolicyVersion >= anchoredContinuationPolicy &&
-        stop.qualityPolicyVersion >= anchoredContinuationPolicy) {
-      return true;
-    }
+        stop.qualityPolicyVersion >= anchoredContinuationPolicy;
     return TrackGeodesy.sphericalHaversineMeters(
           place.latitude,
           place.longitude,
           stop.latitude,
           stop.longitude,
         ) <=
-        maximumCentreDistanceMeters;
+        (anchored
+            ? maximumAnchoredDistanceMeters
+            : maximumCentreDistanceMeters);
   }
 
   /// Evidence-weighted centre of [place]; longitudes are averaged relative

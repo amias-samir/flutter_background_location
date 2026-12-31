@@ -76,7 +76,7 @@ void main() {
         reason: 'UNIQUE(track_id, sequence) already indexes it');
     expect(schema.keys, isNot(contains('index:idx_track_points_pending')));
     final raw = await _raw(path);
-    expect(await raw.getVersion(), 20);
+    expect(await raw.getVersion(), 21);
     await raw.close();
   });
 
@@ -126,7 +126,7 @@ void main() {
     await reopened.close();
     expect(await _schema(upgraded), await _schema(fresh));
     final inspected = await _raw(upgraded);
-    expect(await inspected.getVersion(), 20);
+    expect(await inspected.getVersion(), 21);
     await inspected.close();
 
     // Reopening changes nothing.

@@ -61,7 +61,26 @@ final class TrackingConfigurationTests: XCTestCase {
     }
     XCTAssertEqual(configuration(samplingPolicyVersion: "2").samplingPolicyVersion, 2)
     // A newer version than this side knows samples with the newest it does.
-    XCTAssertEqual(configuration(samplingPolicyVersion: 9).samplingPolicyVersion, 2)
+    XCTAssertEqual(configuration(samplingPolicyVersion: 9).samplingPolicyVersion, 3)
+  }
+
+  /// Apple means "best for navigation" for phones on a charger.
+  func testOnlyPrecisedAsksForNavigationAccuracyFromSamplingPolicy3On() {
+    func accuracies(_ preset: String, _ policy: Int) -> [CLLocationAccuracy] {
+      let configuration = TrackingConfiguration(dictionary: [
+        "accuracy": preset, "desiredAccuracy": "precised", "samplingPolicyVersion": policy,
+      ])
+      // Resume and recovery read what was persisted.
+      let restored = TrackingConfiguration(dictionary: configuration.dictionary)
+      XCTAssertEqual(restored.movingDesiredAccuracy, configuration.movingDesiredAccuracy)
+      XCTAssertEqual(restored.usesSamplingPolicyV3, policy >= 3)
+      return [configuration.movingDesiredAccuracy, configuration.stationaryDesiredAccuracy]
+    }
+    let best = kCLLocationAccuracyBest
+    let navigation = kCLLocationAccuracyBestForNavigation
+    XCTAssertEqual(accuracies("high", 3), [best, best])
+    XCTAssertEqual(accuracies("high", 2), [navigation, navigation])
+    XCTAssertEqual(accuracies("precised", 3), [navigation, navigation])
   }
 
   func testOnlyHighAccuracyMovingCaptureSamplesAnUnfilteredStream() {
@@ -77,5 +96,38 @@ final class TrackingConfigurationTests: XCTestCase {
     XCTAssertFalse(configuration(intervalMs: 1_000).samplesUnfilteredMovingStream)
     XCTAssertFalse(configuration(samplingPolicyVersion: 1).samplesUnfilteredMovingStream)
     XCTAssertFalse(configuration(samplingPolicyVersion: nil).samplesUnfilteredMovingStream)
+  }
+
+  /// Every Dart preset as `TrackingConfig.toMap()` sends it.
+  func testOnlyTheHighAndPrecisedPresetsSampleAnUnfilteredStream() throws {
+    let url = try XCTUnwrap(
+      Bundle(for: Self.self).url(forResource: "dart_presets_v1", withExtension: "json"))
+    let fixture = try XCTUnwrap(
+      JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+    let presets = try XCTUnwrap(fixture["presets"] as? [[String: Any]])
+    XCTAssertEqual(presets.count, 4)
+    for preset in presets {
+      let name = try XCTUnwrap(preset["accuracy"] as? String)
+      let expected = try XCTUnwrap(preset["expected"] as? [String: Any])
+      let parsed = TrackingConfiguration(
+        dictionary: try XCTUnwrap(preset["configuration"] as? [String: Any]))
+      for configuration in [parsed, TrackingConfiguration(dictionary: parsed.dictionary)] {
+        XCTAssertEqual(configuration.accuracyPreset, name)
+        XCTAssertEqual(
+          configuration.samplesUnfilteredMovingStream,
+          expected["unfilteredMovingStream"] as? Bool,
+          name
+        )
+        XCTAssertEqual(
+          configuration.usesSamplingPolicyV3, expected["unfilteredMovingStream"] as? Bool, name)
+        XCTAssertEqual(
+          configuration.movingIntervalMs, expected["movingIntervalMs"] as? Double, name)
+        XCTAssertEqual(
+          configuration.movingDistanceFilterMeters,
+          expected["movingDistanceFilterMeters"] as? Double,
+          name
+        )
+      }
+    }
   }
 }

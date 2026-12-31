@@ -1,5 +1,6 @@
 import 'derived_geometry.dart';
 import 'route_geometry.dart';
+import 'trip.dart';
 
 enum TrackExportFormat { geoJson, kml, gpx }
 
@@ -286,6 +287,36 @@ abstract interface class TrackingExportController {
   Future<PreparedTrackShareFile> prepareExportForSharing(
     TrackExportResultV2 result,
   );
+}
+
+/// Files for a share sheet, and removing files `exportTrack` and
+/// `exportTrip` wrote.
+abstract interface class TrackingExportFilesController {
+  /// Writes a route into the app's cache, ready for the host's sharing
+  /// package. Nothing is left in the phone's downloads; delete the file once
+  /// it is shared.
+  Future<PreparedTrackShareFile> prepareTrackForSharing({
+    required String trackId,
+    required TrackExportFormat format,
+    TrackExportOptions options = const TrackExportOptions(),
+    String? fileName,
+  });
+
+  /// [prepareTrackForSharing] for a whole Trip.
+  Future<PreparedTrackShareFile> prepareTripForSharing({
+    required String tripId,
+    required TrackExportFormat format,
+    TrackExportOptions options = const TrackExportOptions(),
+    String? fileName,
+    MultiDayRoutePresentation? routePresentationOverride,
+  });
+
+  /// Deletes the file `exportTrack` wrote. Android finds it by its name, so
+  /// delete a [result] once: a newer export may have the same name by then.
+  Future<void> deleteExport(TrackExportResult result);
+
+  /// Deletes the file `exportTrip` wrote; see [deleteExport].
+  Future<void> deleteTripExport(TripExportResult result);
 }
 
 /// Owner-scoped package-managed export visible to cleanup/privacy workflows.

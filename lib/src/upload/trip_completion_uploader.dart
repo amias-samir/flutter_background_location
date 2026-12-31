@@ -2,6 +2,7 @@ import 'package:uuid/uuid.dart';
 
 import '../domain/trip.dart';
 import '../domain/tracking_start.dart';
+import '../storage/redacted_error.dart';
 import '../storage/track_repository.dart';
 import '../storage/trip_repository.dart';
 
@@ -71,11 +72,14 @@ final class TripCompletionUploadService {
       );
       if (lease == null) return uploaded;
       try {
-        await uploader.uploadTripCompletion(
-          trip: lease.trip,
-          lifecycleRevision: lease.entry.lifecycleRevision,
-          idempotencyKey: lease.entry.idempotencyKey,
-        );
+        // Later than its lease, another worker may upload it as well.
+        await uploader
+            .uploadTripCompletion(
+              trip: lease.trip,
+              lifecycleRevision: lease.entry.lifecycleRevision,
+              idempotencyKey: lease.entry.idempotencyKey,
+            )
+            .timeout(leaseDuration);
         await _outbox.acknowledgeTripCompletionUpload(
           outboxId: lease.entry.id,
           leaseOwner: lease.leaseOwner,
@@ -86,7 +90,7 @@ final class TripCompletionUploadService {
           await _outbox.failTripCompletionUpload(
             outboxId: lease.entry.id,
             leaseOwner: lease.leaseOwner,
-            error: error.toString(),
+            error: redactedError(error),
             nextAttemptAt: _clock().toUtc().add(retryDelay),
           );
         } on Object {

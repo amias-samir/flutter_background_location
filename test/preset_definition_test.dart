@@ -10,7 +10,7 @@ void main() {
             .readAsStringSync(),
       ) as Map)
           .cast<String, Object?>();
-  final fixture = load(6);
+  final fixture = load(7);
   final presets = (fixture['presets']! as Map).cast<String, Object?>();
 
   Iterable<(TrackingAccuracy, RouteCaptureIntent)> combinations() sync* {
@@ -21,21 +21,23 @@ void main() {
     }
   }
 
-  // The motion policy is versioned on its own (TrackingPolicyVersions), not by
-  // the preset definition, so the frozen preset record leaves it out.
+  // The motion policy is versioned on its own (TrackingPolicyVersions), and
+  // what an iPhone does after iOS ended the app is no sampling value, so the
+  // frozen preset record leaves them out.
   Map<String, Object?> presetRecord(TrackingConfig config) => config.toMap()
     ..remove('motionPolicyVersion')
-    ..remove('minimumStopDurationMs');
+    ..remove('minimumStopDurationMs')
+    ..remove('iosTerminationRecoveryMode');
 
-  test('preset definition 6 resolves exactly as recorded', () {
+  test('preset definition 7 resolves exactly as recorded', () {
     // Changing a preset value means a new preset-definition version, a new
     // configuration epoch for new routes, and a new fixture. Old routes are
     // never reinterpreted, so this record stays frozen.
-    expect(fixture['presetDefinitionVersion'], 6);
+    expect(fixture['presetDefinitionVersion'], 7);
     expect(
       TrackingPolicyVersions.presetDefinition,
-      6,
-      reason: 'Add preset_definition_v7.json when bumping the version.',
+      7,
+      reason: 'Add preset_definition_v8.json when bumping the version.',
     );
     expect(presets, hasLength(combinations().length));
     for (final (accuracy, intent) in combinations()) {
@@ -49,12 +51,29 @@ void main() {
     }
   });
 
+  test('preset definition 7 changes only how stops are sampled', () {
+    final version6 = (load(6)['presets']! as Map).cast<String, Object?>();
+    expect(version6.keys, presets.keys);
+    for (final key in presets.keys) {
+      final expected = Map<String, Object?>.of(
+        (version6[key]! as Map).cast<String, Object?>(),
+      )..['samplingPolicyVersion'] = 3;
+      if (key.startsWith('high/')) {
+        expected
+          ..['stationaryIntervalMs'] = 15000
+          ..['stationaryDistanceFilterMeters'] = 10;
+      }
+      expect(presets[key], expected, reason: key);
+    }
+  });
+
   test('preset definition 6 adds only sampling policy 2 to version 5', () {
     final version5 = (load(5)['presets']! as Map).cast<String, Object?>();
-    expect(version5.keys, presets.keys);
-    for (final key in presets.keys) {
+    final version6 = (load(6)['presets']! as Map).cast<String, Object?>();
+    expect(version5.keys, version6.keys);
+    for (final key in version6.keys) {
       final current = Map<String, Object?>.of(
-        (presets[key]! as Map).cast<String, Object?>(),
+        (version6[key]! as Map).cast<String, Object?>(),
       );
       expect(current.remove('samplingPolicyVersion'), 2, reason: key);
       expect(current, version5[key], reason: key);

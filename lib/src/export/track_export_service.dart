@@ -4,9 +4,7 @@ import 'dart:isolate';
 
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as path_util;
-import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
-import 'package:xml/xml.dart';
 
 import '../application/route_geometry_assembler.dart';
 import '../domain/activity_snapshot.dart';
@@ -19,8 +17,11 @@ import '../domain/tracking_continuity.dart';
 import '../domain/tracking_error.dart';
 import '../storage/track_repository.dart';
 import 'export_diagnostics.dart';
+import 'export_files.dart';
+import 'export_folder.dart';
 import 'export_stops.dart';
 import 'export_summary.dart';
+import 'xml_document_builder.dart';
 
 abstract interface class ExportFileWriter {
   Future<String> write({
@@ -37,16 +38,20 @@ abstract interface class ExportFileWriter {
 /// Android uses MediaStore so files appear in
 /// `Download/flutter_background_location` without broad storage permissions.
 /// iOS has no shared Downloads folder, so it writes to
-/// `Documents/flutter_background_location`.
+/// `Documents/flutter_background_location`, which the Files app shows when the
+/// host sets `UIFileSharingEnabled` and `LSSupportsOpeningDocumentsInPlace`.
+/// Backups of the phone skip that folder unless [includeInBackup].
 final class PublicDownloadsExportWriter implements ExportFileWriter {
   PublicDownloadsExportWriter({
     this.directoryName = 'flutter_background_location',
+    this.includeInBackup = false,
     MethodChannel? methodChannel,
   }) : _methodChannel = methodChannel ?? const MethodChannel(_methodsName);
 
   static const String _methodsName = 'flutter_background_location/methods';
 
   final String directoryName;
+  final bool includeInBackup;
   final MethodChannel _methodChannel;
 
   @override
@@ -57,7 +62,8 @@ final class PublicDownloadsExportWriter implements ExportFileWriter {
   }) async {
     final safeName = sanitizeExportFileName(fileName);
     if (Platform.isAndroid) {
-      final path = await _methodChannel.invokeMethod<String>(
+      final path = await callExport<String>(
+        _methodChannel,
         'exportToDownloads',
         <String, Object?>{
           'directoryName': directoryName,
@@ -67,12 +73,15 @@ final class PublicDownloadsExportWriter implements ExportFileWriter {
         },
       );
       if (path == null || path.isEmpty) {
-        throw StateError('Android export did not return a destination path.');
+        throw const TrackingExportException(
+          code: 'export_failed',
+          message: 'Android export did not return a destination path.',
+        );
       }
       return path;
     }
 
-    final directory = await _fallbackExportDirectory();
+    final directory = await _folder();
     return FileSystemExportWriter(directory.path).write(
       fileName: safeName,
       contents: contents,
@@ -83,28 +92,23 @@ final class PublicDownloadsExportWriter implements ExportFileWriter {
   @override
   Future<void> delete(String exportPath) async {
     if (Platform.isAndroid) {
-      await _methodChannel.invokeMethod<Object?>(
-        'deleteDownloadExport',
-        <String, Object?>{
-          'directoryName': directoryName,
-          'fileName': sanitizeExportFileName(path_util.basename(exportPath)),
-        },
+      return deleteDownloadExport(
+        _methodChannel,
+        directoryName: directoryName,
+        fileName: sanitizeExportFileName(path_util.basename(exportPath)),
       );
-      return;
     }
 
-    final directory = await _fallbackExportDirectory();
-    await FileSystemExportWriter(directory.path).delete(exportPath);
+    final directory = await _folder();
+    await FileSystemExportWriter(directory.path)
+        .delete(currentExportPath(exportPath, directory));
   }
 
-  Future<Directory> _fallbackExportDirectory() async {
-    final downloads = await getDownloadsDirectory();
-    if (downloads != null) {
-      return Directory(path_util.join(downloads.path, directoryName));
-    }
-    final documents = await getApplicationDocumentsDirectory();
-    return Directory(path_util.join(documents.path, directoryName));
-  }
+  Future<Directory> _folder() => exportFolder(
+        directoryName,
+        channel: _methodChannel,
+        includeInBackup: includeInBackup,
+      );
 }
 
 final class FileSystemExportWriter implements ExportFileWriter {
@@ -120,29 +124,21 @@ final class FileSystemExportWriter implements ExportFileWriter {
   }) async {
     final directory = Directory(directoryPath);
     await directory.create(recursive: true);
+    await deleteUnfinishedExports(directory);
     final safeName = sanitizeExportFileName(fileName);
-    var destination = File(path_util.join(directory.path, safeName));
-    var counter = 1;
-    final extension = path_util.extension(safeName);
-    final base = path_util.basenameWithoutExtension(safeName);
-    while (await destination.exists()) {
-      destination = File(
-        path_util.join(directory.path, '${base}_$counter$extension'),
-      );
-      counter += 1;
-    }
-    final temporary = File('${destination.path}.${const Uuid().v4()}.tmp');
+    final temporary = File(
+      path_util.join(directory.path, '$safeName.${const Uuid().v4()}.tmp'),
+    );
     try {
       await temporary.writeAsString(
         contents,
         encoding: utf8,
         flush: true,
       );
-      await temporary.rename(destination.path);
+      return moveToFreeName(temporary, directory.path, safeName).path;
     } finally {
       if (await temporary.exists()) await temporary.delete();
     }
-    return destination.path;
   }
 
   @override
@@ -230,7 +226,11 @@ final class TrackExportService {
     bundle ??= await repository.loadTrackBundle(trackId);
     if (bundle.track.status != TrackStatus.completed &&
         !options.allowIncompleteTrackSnapshot) {
-      throw StateError('Only completed tracks can be exported.');
+      throw TrackingStorageException(
+        code: 'export_track_incomplete',
+        message: 'Only completed routes can be exported by default.',
+        trackId: bundle.track.id,
+      );
     }
     final continuityRepository = repository is ContinuityTrackRepository
         ? repository as ContinuityTrackRepository
@@ -439,7 +439,7 @@ final class TrackExportService {
     final segmentPoints = report.parts
         .map((part) => part.points.where(_hasValidCoordinate).toList())
         .toList(growable: false);
-    final builder = XmlBuilder();
+    final builder = XmlDocumentBuilder();
     builder.processing('xml', 'version="1.0" encoding="UTF-8"');
     builder.element(
       'kml',
@@ -578,19 +578,20 @@ final class TrackExportService {
     final segmentPoints = report.parts
         .map((part) => part.points.where(_hasValidCoordinate).toList())
         .toList(growable: false);
-    final builder = XmlBuilder();
+    final builder = XmlDocumentBuilder();
     builder.processing('xml', 'version="1.0" encoding="UTF-8"');
     builder.element(
       'gpx',
       attributes: <String, String>{
-        'version': '1.1',
-        'creator': 'flutter_background_location',
+        // Namespaces first: every version of the xml package keeps this order.
         'xmlns': 'http://www.topografix.com/GPX/1/1',
         'xmlns:fbl':
             'https://github.com/flutter-background-location/extensions/1',
+        'xmlns:xsi': 'http://www.w3.org/2001/XMLSchema-instance',
+        'version': '1.1',
+        'creator': 'flutter_background_location',
         'xsi:schemaLocation': 'http://www.topografix.com/GPX/1/1 '
             'http://www.topografix.com/GPX/1/1/gpx.xsd',
-        'xmlns:xsi': 'http://www.w3.org/2001/XMLSchema-instance',
       },
       nest: () {
         builder.element('metadata', nest: () {
@@ -819,7 +820,7 @@ final class TrackExportService {
       };
 
   static void _kmlExtendedData(
-    XmlBuilder builder,
+    XmlDocumentBuilder builder,
     int segmentNumber,
     List<TrackPoint> points,
   ) {

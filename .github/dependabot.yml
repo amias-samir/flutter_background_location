@@ -1,0 +1,24 @@
+# Proposes newer dependencies once a month; CI decides whether they work.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: pub
+    directories: [/, /example]
+    schedule:
+      interval: monthly
+    groups:
+      dart:
+        patterns: ["*"]
+  - package-ecosystem: gradle
+    directory: /android
+    schedule:
+      interval: monthly
+    groups:
+      android:
+        patterns: ["*"]

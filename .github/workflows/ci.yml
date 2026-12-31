@@ -10,6 +10,9 @@ on:
 permissions:
   contents: read
 
+# Actions are pinned to a commit, because a tag can be moved to other code.
+# Dependabot proposes newer ones (.github/dependabot.yml).
+
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -19,8 +22,8 @@ jobs:
     name: Dart and package checks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           channel: stable
           cache: true
@@ -30,8 +33,10 @@ jobs:
         run: dart run tool/quality/validate_requirements.dart
       - name: Generate sanitized release evidence
         run: dart run tool/quality/generate_release_evidence.dart
+      - name: Check the guides (samples, links, options)
+        run: dart run tool/quality/check_docs.dart
       - name: Check formatting
-        run: dart format --output=none --set-exit-if-changed lib test tool/quality
+        run: dart format --output=none --set-exit-if-changed lib test tool
       - name: Analyze package
         run: flutter analyze
       - name: Test package
@@ -39,23 +44,76 @@ jobs:
       - name: Pub dry run
         run: flutter pub publish --dry-run
       - name: Upload release evidence
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-evidence-${{ github.sha }}
           path: build/quality/release_evidence.json
           if-no-files-found: error
 
-  example_android:
-    name: Example and Android checks
+  minimum_sdk:
+    name: Oldest supported Flutter
     runs-on: ubuntu-latest
-    needs: package
     steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          channel: stable
+          # The Flutter floor in pubspec.yaml; change them together.
+          flutter-version: "3.44.0"
+          cache: true
+      - name: Check that pubspec.yaml names this version
+        run: grep -q 'flutter:.*">=3.44.0"' pubspec.yaml
+      # Only our own dependencies: the lowest versions of theirs no longer
+      # compile, and no app resolves them. The first step locks theirs at
+      # current versions; without a lock file everything is downgraded.
+      - name: Install package dependencies
+        run: flutter pub get --no-example
+      - name: Resolve our dependencies at their lowest allowed versions
+        run: flutter pub downgrade --no-example path path_provider sqflite uuid xml
+      - name: Test package
+        run: flutter test
+
+  integrator:
+    name: App from the README, and the 1.0.0 example
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           channel: stable
           cache: true
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Install package dependencies
+        run: flutter pub get --no-example
+      - name: Follow the README in a new app and build it
+        run: dart run tool/quality/build_readme_app.dart "$RUNNER_TEMP/readme_app" apk
+      # The app of the published package, unchanged: code written for 1.0.0
+      # must go on compiling and passing its tests.
+      - name: Compile and test the 1.0.0 example against this version
+        run: |
+          dart pub unpack flutter_background_location_tracker:1.0.0 \
+            --no-resolve --output "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/flutter_background_location_tracker-1.0.0/example"
+          printf 'dependency_overrides:\n  %s:\n    path: %s\n' \
+            flutter_background_location_tracker "$GITHUB_WORKSPACE" \
+            > pubspec_overrides.yaml
+          flutter pub get
+          flutter analyze --no-fatal-infos --no-fatal-warnings
+          flutter test
+
+  example_android:
+    name: Example and Android checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          channel: stable
+          cache: true
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
           # AGP 9 resolves maplibre_gl with Java source level 21. Using JDK 17
@@ -82,13 +140,118 @@ jobs:
         working-directory: example/android
         run: ./gradlew testDebugUnitTest
 
+  android_release:
+    name: Android release build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          channel: stable
+          cache: true
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Install example dependencies
+        working-directory: example
+        run: flutter pub get
+      # R8 runs only in release builds. The example signs with debug keys.
+      - name: Build Android example release APK
+        working-directory: example
+        run: flutter build apk --release
+      # Its numbers mean something only on a phone, where
+      # tool/quality/benchmark_result.dart fails a run over a limit. Here it
+      # is built so that it keeps working.
+      - name: Build the benchmark app
+        working-directory: example
+        run: flutter build apk --profile -t integration_test/benchmark_app.dart
+
+  android_emulator:
+    name: Android API ${{ matrix.api }} emulator checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api: 24
+            image: google_apis
+          # The slim image of Android 12 has no GPS.
+          - api: 31
+            image: google_apis
+          - api: 34
+            image: google_atd
+          - api: 36
+            image: google_atd
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          channel: stable
+          cache: true
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Install dependencies
+        run: flutter pub get
+      - name: Build the test app
+        working-directory: example
+        run: >-
+          flutter build apk --debug --target-platform android-x64
+          -t integration_test/android_checks_app.dart
+      - name: Start an emulator
+        id: emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          # The runner sets XDG_CONFIG_HOME, which avdmanager follows and the
+          # emulator does not.
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          image="system-images;android-${{ matrix.api }};${{ matrix.image }};x86_64"
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          yes | "$tools/sdkmanager" --install emulator platform-tools "$image" > /dev/null
+          echo no | "$tools/avdmanager" create avd --name checks --package "$image"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd checks -no-window \
+            -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect \
+            > emulator.log 2>&1 &
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          timeout 180 "$ANDROID_HOME/platform-tools/adb" -s emulator-5554 wait-for-device
+      # 19 to 27 minutes before the checks of the waiting notice, a pause at a
+      # stop, the notification's Pause and a taken export name were added.
+      - name: Take location away, kill the app and restart the phone
+        timeout-minutes: 50
+        run: dart run tool/emulator/android_checks.dart emulator-5554
+      # Both need an app that was never opened.
+      # Each takes a minute. On Android 7 an installation once never came
+      # back and held the job until its own limit. They also run when the
+      # checks above failed, or nobody would learn what they say.
+      - name: Repair a damaged journal
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' }}
+        timeout-minutes: 10
+        working-directory: example
+        run: |
+          adb -s emulator-5554 uninstall com.samir.flutter_background_location_example
+          flutter test integration_test/native_journal_repair_test.dart -d emulator-5554
+      - name: Move the route database out of the backed-up folder
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' }}
+        timeout-minutes: 10
+        working-directory: example
+        run: flutter test integration_test/route_database_move_test.dart -d emulator-5554
+      - name: Show the emulator's log
+        if: failure() || cancelled()
+        run: cat emulator.log
+
   ios:
     name: iOS packaging checks
     runs-on: macos-latest
-    needs: package
     steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           channel: stable
           cache: true
@@ -100,5 +263,52 @@ jobs:
       - name: Build iOS example and plugin Swift package without codesign
         working-directory: example
         run: flutter build ios --debug --no-codesign
+      - name: Follow the README in a new app and build it
+        run: dart run tool/quality/build_readme_app.dart "$RUNNER_TEMP/readme_app" ios
       - name: Lint privacy manifest
         run: plutil -lint ios/flutter_background_location_tracker/Sources/flutter_background_location_tracker/PrivacyInfo.xcprivacy
+
+  ios_release:
+    name: iOS release build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          channel: stable
+          cache: true
+      - name: Install example dependencies
+        working-directory: example
+        run: flutter pub get
+      - name: Build iOS example in release mode without codesign
+        working-directory: example
+        run: flutter build ios --release --no-codesign
+
+  ios_tests:
+    name: iOS unit tests
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          channel: stable
+          cache: true
+      - name: Install example dependencies
+        working-directory: example
+        run: flutter pub get
+      - name: Prepare the simulator build
+        working-directory: example
+        run: flutter build ios --simulator --debug
+      - name: Run RunnerTests on a simulator
+        working-directory: example/ios
+        run: |
+          udid=$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          for devices in json.load(sys.stdin)["devices"].values():
+              for device in devices:
+                  if device["name"].startswith("iPhone"):
+                      print(device["udid"]); raise SystemExit
+          raise SystemExit("no iPhone simulator is available")')
+          xcodebuild test -workspace Runner.xcworkspace -scheme Runner \
+            -destination "platform=iOS Simulator,id=$udid" \
+            -parallel-testing-enabled NO -only-testing:RunnerTests

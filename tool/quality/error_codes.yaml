@@ -2,6 +2,9 @@ schema_version: 1
 package: flutter_background_location_tracker
 codes:
   - code: invalid_configuration
+    topic: Setup and starting
+    meaning: 'A setting is outside its allowed range; the message names it.'
+    remedy: 'Correct the `TrackingConfig` or `TrackingConfiguration`.'
     owner: TrackingConfigurationException
     recovery: refresh
     redaction: no coordinates, route body, user ID, or organization ID
@@ -10,19 +13,29 @@ codes:
       - startTrack
       - resumeTrack
   - code: not_initialized
+    reserved: true
     owner: TrackingException
     recovery: refresh
     redaction: no coordinates, route body, user ID, or organization ID
     commands:
       - repository-backed queries
   - code: not_ready
-    owner: TrackingException
+    topic: Setup and starting
+    meaning: 'A permission or phone setting for recording is missing.'
+    remedy: 'Call `prepareToRecord()` from the user''s next tap.'
+    owner: TrackingNotReadyException
     recovery: refresh
     redaction: no coordinates, route body, user ID, or organization ID
     commands:
       - startNewTrack
+      - startOrRecoverTrack
       - resumeCurrentTrack
+      - startTrip
+      - continueTrip
   - code: capability_unsupported
+    topic: Setup and starting
+    meaning: 'The phone, the custom repository or the custom adapter does not offer this feature.'
+    remedy: 'Hide the feature.'
     owner: TrackingNativeException
     recovery: refresh
     redaction: capability code only
@@ -31,13 +44,22 @@ codes:
       - openSettings
       - paged history
   - code: track_not_found_in_owner_scope
+    topic: Accounts
+    meaning: 'The route does not exist for this account.'
+    remedy: 'Read the list again.'
     owner: TrackingOwnershipException
     recovery: resolve_owner_capture
     redaction: no track, user, or organization identity
     commands:
       - listSegmentPage
       - listPointPage
+      - pauseTrack
+      - resumeTrack
+      - completeTrack
   - code: invalid_page_cursor
+    topic: Reading routes and maps
+    meaning: 'The cursor belongs to another list or query.'
+    remedy: 'Start again with the first page.'
     owner: TrackingStorageException
     recovery: retry
     redaction: no cursor payload or owner identity
@@ -45,6 +67,9 @@ codes:
       - listSegmentPage
       - listPointPage
   - code: invalid_page_snapshot
+    topic: Reading routes and maps
+    meaning: 'The snapshot belongs to another route.'
+    remedy: 'Create a new one.'
     owner: TrackingStorageException
     recovery: retry
     redaction: no track or owner identity
@@ -52,12 +77,18 @@ codes:
       - listSegmentPage
       - listPointPage
   - code: segment_not_found
+    topic: Reading routes and maps
+    meaning: 'The segment does not exist in this route.'
+    remedy: 'Read the segments again.'
     owner: TrackingStorageException
     recovery: refresh
     redaction: no segment or owner identity
     commands:
       - listPointPage
   - code: page_item_too_large
+    topic: Reading routes and maps
+    meaning: 'One item is larger than the page limit you set.'
+    remedy: 'Raise the limit.'
     owner: TrackingStorageException
     recovery: refresh
     redaction: no route contents
@@ -65,30 +96,44 @@ codes:
       - listSegmentPage
       - listPointPage
   - code: legacy_bundle_limit_exceeded
+    topic: Reading routes and maps
+    meaning: 'The route is too long to load at once.'
+    remedy: 'Use `listSegmentPage` and `listPointPage`, or `tracking.maps`.'
     owner: TrackingStorageException
     recovery: refresh
     redaction: same-owner track ID and point count only
     commands:
       - loadTrackBundle
   - code: configuration_epoch_missing
+    topic: Reports of a fault
+    meaning: 'A fix came without the settings it was recorded with.'
     owner: TrackingStorageException
     recovery: retry
     redaction: same-owner track ID only
     commands:
       - appendPoint
   - code: export_track_incomplete
+    topic: Export and sharing
+    meaning: 'The route is still open.'
+    remedy: 'Complete it, or pass `allowIncompleteTrackSnapshot: true`.'
     owner: TrackingStorageException
     recovery: refresh
     redaction: verified same-owner track ID only
     commands:
       - incremental export
   - code: export_cancelled
+    topic: Export and sharing
+    meaning: 'The export was cancelled.'
+    remedy: 'Nothing; no file is left.'
     owner: TrackingException
     recovery: refresh
     redaction: no route or owner identity
     commands:
       - incremental export
   - code: owner_scope_changed
+    topic: Accounts
+    meaning: 'The account changed while the call ran.'
+    remedy: 'Call again for the new account if it is still wanted.'
     owner: TrackingOwnershipException
     recovery: refresh
     redaction: no route or owner identity
@@ -97,6 +142,9 @@ codes:
       - loadTrackMap
       - loadTripMap
   - code: route_map_cancelled
+    topic: Reading routes and maps
+    meaning: 'Your `isCancelled` stopped the load.'
+    remedy: 'Nothing.'
     owner: TrackingException
     recovery: refresh
     redaction: no route or owner identity
@@ -104,30 +152,45 @@ codes:
       - loadTrackMap
       - loadTripMap
   - code: education_issue_stale
+    topic: Setup and starting
+    meaning: 'The explanation that was acknowledged is no longer asked for.'
+    remedy: 'Read `checkReadiness()` again.'
     owner: TrackingNotReadyException
     recovery: refresh
     redaction: readiness issue code only
     commands:
       - acknowledgeReadinessEducation
   - code: permission_request_failed
+    topic: Setup and starting
+    meaning: 'The phone could not show the permission dialog.'
+    remedy: 'Let the user tap again.'
     owner: TrackingPermissionStepException
     recovery: refresh
     redaction: no coordinates, route body, user ID, or organization ID
     commands:
       - requestNextPermission
   - code: active_track_conflict
+    topic: Commands for a route
+    meaning: 'Another route is recording or can still be resumed.'
+    remedy: 'Show Resume and Complete for it.'
     owner: TrackingException
     recovery: resume
     redaction: same-owner track ID only after scope verification
     commands:
       - startNewTrack
   - code: no_resumable_track
+    topic: Commands for a route
+    meaning: 'There is no paused or interrupted route.'
+    remedy: 'Offer Start instead.'
     owner: TrackingConflictException
     recovery: resume
     redaction: no coordinates, route body, user ID, or organization ID
     commands:
       - resumeCurrentTrack
   - code: owner_scope_conflict
+    topic: Accounts
+    meaning: 'The route or Trip does not exist for this account, or another account''s route is open on this phone.'
+    remedy: 'Read the list again; see "Owner conflicts" in the integration guide.'
     owner: TrackingException
     recovery: resolve_owner_capture
     redaction: no foreign track ID, user ID, or organization ID
@@ -138,6 +201,7 @@ codes:
       - loadTrackMap
       - loadTripMap
   - code: native_persistence_failed
+    reserved: true
     owner: TrackingException
     recovery: retry
     redaction: no coordinates, route body, user ID, or organization ID
@@ -146,18 +210,23 @@ codes:
       - completeCurrentTrack
       - native lifecycle commands
   - code: protocol_incompatible
+    reserved: true
     owner: TrackingException
     recovery: retry
     redaction: safe protocol versions and capability codes only
     commands:
       - native protocol negotiation
   - code: export_destination_unavailable
+    reserved: true
     owner: TrackingException
     recovery: retry
     redaction: display filename only
     commands:
       - exportTrack
   - code: export_storage_permission_required
+    topic: Export and sharing
+    meaning: 'Android 9 and older need the storage permission for Downloads.'
+    remedy: 'Request it from the Export tap, or share instead (`tracking.exportFiles`).'
     owner: native Android PlatformException
     recovery: open_settings
     redaction: API level only
@@ -165,30 +234,56 @@ codes:
       - exportToDownloads
       - deleteDownloadExport
   - code: native_protocol_upgrade_required
+    topic: Export and sharing
+    meaning: 'The native part of the app is older than its Dart part.'
+    remedy: 'Rebuild and reinstall the app.'
     owner: TrackingExportException
     recovery: retry
     redaction: native capability only
     commands:
       - exportTrackV2
   - code: export_destination_unreadable
+    topic: Export and sharing
+    meaning: 'The exported file was moved or deleted.'
+    remedy: 'Export again.'
     owner: TrackingExportException
     recovery: retry
     redaction: no path, URI, track, or owner identity
     commands:
       - prepareExportForSharing
   - code: managed_export_not_found
+    topic: Export and sharing
+    meaning: 'The package does not know this export.'
+    remedy: 'Read `listManagedExports` again.'
     owner: TrackingExportException
     recovery: refresh
     redaction: no path, URI, track, or owner identity
     commands:
       - prepareExportForSharing
+  - code: routes_not_restored
+    topic: Export and sharing
+    meaning: 'The route database was damaged, and fixes of this route could not be read out of the damaged file yet.'
+    remedy: 'Export again after the next start of the app, which tries to read the rest.'
+    owner: TrackingExportException
+    recovery: retry
+    redaction: no path, track, or owner identity
+    commands:
+      - exportTrack
+      - exportTrackV2
+      - exportTrip
   - code: share_copy_failed
+    topic: Export and sharing
+    meaning: 'The file could not be copied for sharing.'
+    remedy: 'Export again.'
     owner: TrackingExportException
     recovery: retry
     redaction: no path, URI, track, or owner identity
     commands:
       - prepareExportForSharing
   - code: destructive_action_not_confirmed
+    topic: Abort, delete and erase
+    meaning: 'Deleting needs a confirmation.'
+    remedy: 'Ask the user, then pass `confirmed: true`.'
     owner: TrackingConflictException
     recovery: refresh
     redaction: no track or owner identity
@@ -196,6 +291,9 @@ codes:
       - deleteRecordedTrack
       - eraseTrackEverywhere
   - code: privacy_operation_conflict
+    topic: Abort, delete and erase
+    meaning: 'This `operationId` was used for another action.'
+    remedy: 'Use a new ID.'
     owner: TrackingConflictException
     recovery: refresh
     redaction: operation ID is never included in the message
@@ -204,18 +302,26 @@ codes:
       - deleteRecordedTrack
       - eraseTrackEverywhere
   - code: privacy_operation_not_found
+    topic: Reports of a fault
+    meaning: 'The record of an abort, deletion or erasure is gone.'
     owner: TrackingStorageException
     recovery: refresh
     redaction: no operation, track, or owner identity
     commands:
       - privacy operation recovery
   - code: managed_exports_require_explicit_cleanup
+    topic: Abort, delete and erase
+    meaning: 'The route has export files.'
+    remedy: 'Ask whether to delete them, then pass `deleteManagedExports: true`.'
     owner: TrackingConflictException
     recovery: refresh
     redaction: no path, URI, track, or owner identity
     commands:
       - deleteRecordedTrack
   - code: native_clear_failed
+    topic: Abort, delete and erase
+    meaning: 'The phone could not remove its unsaved fixes of the route.'
+    remedy: 'Call again; nothing was deleted yet.'
     owner: TrackingNativeException
     recovery: retry
     redaction: no native payload, track, or owner identity
@@ -223,73 +329,97 @@ codes:
       - deleteRecordedTrack
       - eraseTrackEverywhere
   - code: owner_conflict_resolution_not_confirmed
+    topic: Accounts
+    meaning: 'Ending the other account''s recording needs a confirmation.'
+    remedy: 'Ask the user, then pass `confirmed: true`.'
     owner: TrackingOwnershipException
     recovery: resolve_owner_capture
     redaction: no foreign track, user, organization, or lease identity
     commands:
       - resolveOwnerConflict
   - code: owner_conflict_token_stale
+    topic: Accounts
+    meaning: 'The conflict has changed since it was shown.'
+    remedy: 'Read `currentSession` and ask again.'
     owner: TrackingConflictException
     recovery: refresh
     redaction: no conflict token or foreign identity
     commands:
       - resolveOwnerConflict
   - code: no_active_track
+    topic: Commands for a route
+    meaning: 'No route is recording.'
+    remedy: 'Refresh the buttons from `allowedActions`.'
     owner: TrackingConflictException
     recovery: refresh
     redaction: no track or owner identity
     commands:
       - updateTrackingConfig
-  - code: tracking_not_ready
-    owner: TrackingNotReadyException
-    recovery: refresh
-    redaction: readiness issues only
-    commands:
-      - example start gesture
-      - FakeTrackingController.startNewTrack
   - code: native_command_lease_invalid
+    topic: Reports of a fault
+    meaning: 'The phone''s answer about who controls the recording was incomplete.'
     owner: TrackingNativeException
     recovery: retry
     redaction: no lease token, track, or owner identity
     commands:
       - native lifecycle commands
   - code: native_command_session_mismatch
+    topic: Reports of a fault
+    meaning: 'The command belongs to another recording.'
     owner: TrackingNativeException
     recovery: refresh
     redaction: no lease token, track, or owner identity
     commands:
       - native lifecycle commands
   - code: native_journal_cursor_stalled
+    topic: Reports of a fault
+    meaning: 'Reading the unsaved fixes made no progress.'
     owner: TrackingNativeException
     recovery: retry
     redaction: no journal payload, cursor, track, or owner identity
     commands:
       - pending journal drain
   - code: native_journal_page_limit_exceeded
+    topic: Reports of a fault
+    meaning: 'There were more unsaved fixes than expected.'
     owner: TrackingNativeException
     recovery: retry
     redaction: no journal payload, cursor, track, or owner identity
     commands:
       - pending journal drain
   - code: no_current_track
+    topic: Commands for a route
+    meaning: 'This account has no route that is open, for example because it ended a moment ago.'
+    remedy: 'Refresh the buttons from `allowedActions`.'
     owner: TrackingConflictException
     recovery: refresh
     redaction: no track or owner identity
     commands:
       - owner-bound legacy lifecycle methods
+      - pauseTrack
+      - completeTrack
   - code: no_abortable_track
+    topic: Abort, delete and erase
+    meaning: 'No route is open.'
+    remedy: 'Refresh the buttons.'
     owner: TrackingConflictException
     recovery: refresh
     redaction: no track or owner identity
     commands:
       - abortCurrentTrack
   - code: track_not_abortable
+    topic: Abort, delete and erase
+    meaning: 'The route has ended.'
+    remedy: 'Delete it instead.'
     owner: TrackingConflictException
     recovery: refresh
     redaction: same-owner lifecycle state only
     commands:
       - abortCurrentTrack
   - code: track_not_deletable
+    topic: Abort, delete and erase
+    meaning: 'The route is still open.'
+    remedy: 'Complete or abort it first, or erase it.'
     owner: TrackingConflictException
     recovery: refresh
     redaction: same-owner lifecycle state only
@@ -297,12 +427,15 @@ codes:
       - deleteRecordedTrack
       - eraseTrackEverywhere
   - code: privacy_operation_not_committed
+    topic: Reports of a fault
+    meaning: 'A deletion was not ready to be carried out.'
     owner: TrackingConflictException
     recovery: retry
     redaction: no operation, track, or owner identity
     commands:
       - privacy operation recovery
   - code: native_owner_conflict
+    reserved: true
     owner: TrackingOwnershipException
     recovery: resolve_owner_capture
     redaction: no native track, user, organization, or lease identity
@@ -310,6 +443,9 @@ codes:
       - abortCurrentTrack
       - eraseTrackEverywhere
   - code: managed_export_not_found_in_owner_scope
+    topic: Export and sharing
+    meaning: 'The export does not exist for this account.'
+    remedy: 'Read `listManagedExports` again.'
     owner: TrackingOwnershipException
     recovery: refresh
     redaction: no export path, URI, track, or owner identity
@@ -317,30 +453,42 @@ codes:
       - managed export lookup
       - managed export deletion
   - code: managed_export_not_committed
+    topic: Export and sharing
+    meaning: 'The export was never finished.'
+    remedy: 'Export again.'
     owner: TrackingExportException
     recovery: retry
     redaction: no export path, URI, track, or owner identity
     commands:
       - prepareExportForSharing
   - code: invalid_export_destination
+    topic: Reports of a fault
+    meaning: 'An export has no usable place.'
     owner: TrackingStorageException
     recovery: refresh
     redaction: destination type only
     commands:
       - managed export persistence
   - code: unsafe_export_path
+    topic: Reports of a fault
+    meaning: 'An export lies outside the export folder, so it was left alone.'
     owner: TrackingExportException
     recovery: refresh
     redaction: no filesystem path
     commands:
       - deleteManagedExport
   - code: unsafe_share_cache_path
+    topic: Reports of a fault
+    meaning: 'A share copy lies outside its folder, so it was left alone.'
     owner: TrackingExportException
     recovery: refresh
     redaction: no filesystem path
     commands:
       - prepareExportForSharing
   - code: active_trip_conflict
+    topic: Trips
+    meaning: 'Another Trip records.'
+    remedy: 'End its day or complete it first.'
     owner: TrackingTripException
     recovery: retry
     redaction: no foreign Trip, track, user, or organization identity
@@ -351,30 +499,45 @@ codes:
       - completeTrip
       - Trip recovery during initialize
   - code: trip_not_active
+    topic: Trips
+    meaning: 'There is no day to end.'
+    remedy: 'Refresh the buttons.'
     owner: TrackingTripException
     recovery: retry
     redaction: no Trip or owner identity
     commands:
       - endCurrentDay
   - code: trip_not_continuable
+    topic: Trips
+    meaning: 'The Trip failed and cannot go on.'
+    remedy: 'Start a new Trip.'
     owner: TrackingTripException
     recovery: retry
     redaction: no Trip or owner identity
     commands:
       - continueTrip
   - code: completed_trip_confirmation_required
+    topic: Trips
+    meaning: 'The Trip is completed.'
+    remedy: 'Ask the user, then pass `confirmCompletedTripContinuation: true`.'
     owner: TrackingTripException
     recovery: retry
     redaction: no Trip or owner identity
     commands:
       - continueTrip
   - code: trip_already_finalized
+    topic: Trips
+    meaning: 'The server accepted the completed Trip, and the uploader cannot revise it.'
+    remedy: 'Start a new Trip.'
     owner: TrackingTripException
     recovery: retry
     redaction: no Trip, upload, or owner identity
     commands:
       - continueTrip
   - code: trip_not_completable
+    topic: Trips
+    meaning: 'A failed day cannot be completed.'
+    remedy: 'Delete the Trip or keep it as it is.'
     owner: TrackingTripException
     recovery: retry
     redaction: no Trip or owner identity
@@ -382,18 +545,27 @@ codes:
       - endCurrentDay
       - completeTrip
   - code: trip_not_completed
+    topic: Trips
+    meaning: 'Only a completed Trip can be reported to the server.'
+    remedy: 'Complete it first.'
     owner: TrackingTripException
     recovery: retry
     redaction: no Trip or owner identity
     commands:
       - Trip completion upload enqueue
   - code: trip_not_terminal
+    topic: Trips
+    meaning: 'Only a completed or failed Trip can be deleted.'
+    remedy: 'Complete it first.'
     owner: TrackingTripException
     recovery: retry
     redaction: no Trip or owner identity
     commands:
       - deleteTrip
   - code: trip_operation_conflict
+    topic: Trips
+    meaning: 'This `operationId` was used for another command or day.'
+    remedy: 'Use a new ID for every new command.'
     owner: TrackingTripException
     recovery: retry
     redaction: no operation, Trip, track, or owner identity
@@ -403,24 +575,33 @@ codes:
       - endCurrentDay
       - completeTrip
   - code: trip_operation_missing
+    topic: Reports of a fault
+    meaning: 'The record of a Trip command is gone.'
     owner: TrackingStorageException
     recovery: retry
     redaction: no operation, Trip, or owner identity
     commands:
       - Trip lifecycle recovery
   - code: trip_operation_inconsistent
+    topic: Reports of a fault
+    meaning: 'The record of a Trip command does not fit its Trip.'
     owner: TrackingStorageException
     recovery: retry
     redaction: no operation, Trip, or owner identity
     commands:
       - Trip lifecycle recovery
   - code: trip_leg_missing
+    topic: Reports of a fault
+    meaning: 'A day of the Trip is missing.'
     owner: TrackingStorageException
     recovery: retry
     redaction: no Trip, leg, or owner identity
     commands:
       - Trip lifecycle commands
   - code: trip_upload_lease_conflict
+    topic: Trips
+    meaning: 'Another upload worker took over the report of this Trip.'
+    remedy: 'Nothing; the other one goes on.'
     owner: TrackingConflictException
     recovery: resume
     redaction: no lease, Trip, or owner identity
@@ -428,12 +609,18 @@ codes:
       - Trip completion upload acknowledgement
       - Trip completion upload failure
   - code: trip_not_found_in_owner_scope
+    topic: Accounts
+    meaning: 'The Trip does not exist for this account.'
+    remedy: 'Read the list again.'
     owner: TrackingOwnershipException
     recovery: resolve_owner_capture
     redaction: no Trip, user, or organization identity
     commands:
       - tripQualitySummary
   - code: track_is_trip_leg
+    topic: Trips
+    meaning: 'The route is one day of a longer Trip.'
+    remedy: 'Delete the whole Trip.'
     owner: TrackingStorageException
     recovery: retry
     redaction: same-owner track ID only
@@ -441,54 +628,81 @@ codes:
       - deleteRecordedTrack
       - eraseTrackEverywhere
   - code: trip_leg_not_found_in_owner_scope
+    topic: Accounts
+    meaning: 'A day of the Trip does not exist for this account.'
+    remedy: 'Read the list again.'
     owner: TrackingOwnershipException
     recovery: resolve_owner_capture
     redaction: no Trip, leg, user, or organization identity
     commands:
       - exportTrip
   - code: trip_has_no_legs
+    topic: Trips
+    meaning: 'The Trip has no recorded day.'
+    remedy: 'Hide export for it.'
     owner: TrackingStorageException
     recovery: retry
     redaction: no Trip or owner identity
     commands:
       - exportTrip
   - code: export_trip_incomplete
+    topic: Export and sharing
+    meaning: 'The Trip is still open.'
+    remedy: 'Complete it, or pass `allowIncompleteTrackSnapshot: true`.'
     owner: TrackingStorageException
     recovery: retry
     redaction: no Trip or owner identity
     commands:
       - exportTrip
   - code: trip_derived_geometry_unsupported
+    topic: Export and sharing
+    meaning: 'A Trip cannot be exported with a derived view.'
+    remedy: 'Use the raw geometry.'
     owner: TrackingStorageException
     recovery: retry
     redaction: no Trip or owner identity
     commands:
       - exportTrip
   - code: trip_export_too_large_for_legacy_api
+    topic: Export and sharing
+    meaning: 'The Trip has more points than one export can hold.'
+    remedy: 'Export its days one by one.'
     owner: TrackingExportException
     recovery: retry
     redaction: same-owner leg track ID only
     commands:
       - exportTrip
   - code: derived_algorithm_unsupported
+    topic: Cleaned and derived views
+    meaning: 'The package does not have this algorithm.'
+    remedy: 'Use one from `DerivedGeometryAlgorithm`.'
     owner: TrackingConfigurationException
     recovery: refresh
     redaction: supported algorithm names only
     commands:
       - deriveGeometry
   - code: invalid_route_geometry_processor
+    topic: Cleaned and derived views
+    meaning: 'Your processor has no name or version.'
+    remedy: 'Set both.'
     owner: TrackingConfigurationException
     recovery: refresh
     redaction: no processor payload, route, or owner identity
     commands:
       - deriveGeometry with a RouteGeometryProcessor
   - code: invalid_derived_geometry_request
+    topic: Cleaned and derived views
+    meaning: 'The name, algorithm or version is empty.'
+    remedy: 'Set all three.'
     owner: TrackingConfigurationException
     recovery: refresh
     redaction: no route or owner identity
     commands:
       - beginDerivedGeometryRun
   - code: derived_geometry_run_not_writable
+    topic: Cleaned and derived views
+    meaning: 'The view is finished already.'
+    remedy: 'Start a new one.'
     owner: TrackingStorageException
     recovery: retry
     redaction: no run, track, or owner identity
@@ -496,18 +710,27 @@ codes:
       - appendDerivedGeometryPoints
       - completeDerivedGeometryRun
   - code: invalid_derived_geometry_point
+    topic: Cleaned and derived views
+    meaning: 'Your processor returned an invalid coordinate.'
+    remedy: 'Correct the processor.'
     owner: TrackingStorageException
     recovery: retry
     redaction: no coordinates, run, or owner identity
     commands:
       - appendDerivedGeometryPoints
   - code: derived_geometry_source_mismatch
+    topic: Cleaned and derived views
+    meaning: 'Your processor returned a point that belongs to no recorded one.'
+    remedy: 'Return one result for each input point.'
     owner: TrackingStorageException
     recovery: retry
     redaction: no coordinates, run, or owner identity
     commands:
       - appendDerivedGeometryPoints
   - code: derived_geometry_incomplete
+    topic: Cleaned and derived views
+    meaning: 'Your processor left points out.'
+    remedy: 'Return one result for each input point.'
     owner: TrackingStorageException
     recovery: retry
     redaction: same-owner track ID and point counts only
@@ -515,24 +738,36 @@ codes:
       - completeDerivedGeometryRun
       - derived geometry export
   - code: derived_geometry_unavailable
+    topic: Cleaned and derived views
+    meaning: 'The view is not finished or does not cover the whole route.'
+    remedy: 'Derive it again.'
     owner: TrackingStorageException
     recovery: retry
     redaction: no run, track, or owner identity
     commands:
       - derived geometry export
   - code: derived_geometry_rejected_points_unsupported
+    topic: Cleaned and derived views
+    meaning: 'A derived view has no rejected points.'
+    remedy: 'Turn `includeRejectedPoints` off.'
     owner: TrackingStorageException
     recovery: retry
     redaction: no route or owner identity
     commands:
       - derived geometry export
   - code: derived_geometry_requires_v2_export
+    topic: Cleaned and derived views
+    meaning: 'This client cannot export a derived view.'
+    remedy: 'Use `tracking.exports.exportTrackV2`.'
     owner: TrackingStorageException
     recovery: retry
     redaction: no route or owner identity
     commands:
       - exportTrack
   - code: invalid_track_id
+    topic: Commands for a route
+    meaning: 'The route''s ID is empty.'
+    remedy: 'Pass the ID from the start result.'
     owner: TrackingNativeException
     recovery: retry
     redaction: no track identity
@@ -541,18 +776,30 @@ codes:
       - resumeCurrentTrack
       - native track cleanup
   - code: tracking_already_active
+    topic: Commands for a route
+    meaning: 'The phone records another route.'
+    remedy: 'Stop that one first.'
     owner: TrackingNativeException
     recovery: retry
     redaction: redacted command state only; no track identity
     commands:
       - startNewTrack
+      - pauseCurrentTrack
+      - resumeCurrentTrack
+      - completeCurrentTrack
   - code: already_tracking
+    topic: Commands for a route
+    meaning: 'The phone records already.'
+    remedy: 'Nothing; read `currentSession`.'
     owner: TrackingNativeException
     recovery: retry
     redaction: redacted command state only; no track identity
     commands:
       - startNewTrack
   - code: track_mismatch
+    topic: Commands for a route
+    meaning: 'The command names a route other than the phone''s.'
+    remedy: 'Read `currentSession` and use its route.'
     owner: TrackingNativeException
     recovery: retry
     redaction: redacted command state only; no track identity
@@ -562,18 +809,28 @@ codes:
       - completeCurrentTrack
       - updateTrackingConfig
   - code: no_paused_track
+    topic: Commands for a route
+    meaning: 'The phone has no paused route.'
+    remedy: 'Refresh the buttons from `allowedActions`.'
     owner: TrackingNativeException
     recovery: retry
     redaction: no track identity
     commands:
       - resumeCurrentTrack
   - code: invalid_state
+    topic: Commands for a route
+    meaning: 'The command cannot be carried out now: Pause for a route that is not recording, or `dispose()` while one is.'
+    remedy: 'Read `currentSession`, then try again.'
     owner: TrackingNativeException
     recovery: retry
     redaction: redacted command state only
     commands:
       - native lifecycle commands
+      - pauseCurrentTrack
+      - dispose
   - code: invalid_arguments
+    topic: Reports of a fault
+    meaning: 'A call to the phone was incomplete.'
     owner: TrackingNativeException
     recovery: retry
     redaction: no argument values
@@ -581,6 +838,9 @@ codes:
       - native lifecycle commands
       - acknowledgeLocations
   - code: location_permission_denied
+    topic: Setup and starting
+    meaning: 'The location permission is missing.'
+    remedy: 'Call `prepareToRecord()`.'
     owner: TrackingNativeException
     recovery: retry
     redaction: permission state only
@@ -588,13 +848,28 @@ codes:
       - startNewTrack
       - resumeCurrentTrack
   - code: notification_permission_denied
+    topic: Setup and starting
+    meaning: 'Android needs a notification to record in the background, and it is not allowed.'
+    remedy: 'Call `prepareToRecord()`.'
     owner: TrackingNativeException
     recovery: retry
     redaction: permission state only
     commands:
       - startNewTrack
       - resumeCurrentTrack
+  - code: google_play_services_unavailable
+    topic: Setup and starting
+    meaning: 'The phone has no working Google Play services, which the package records with.'
+    remedy: 'Tell the user that this phone cannot record, or to update Google Play services.'
+    owner: TrackingNativeException
+    recovery: retry
+    redaction: availability state only
+    commands:
+      - native capture
   - code: location_services_disabled
+    topic: Setup and starting
+    meaning: 'Location is switched off on the phone.'
+    remedy: 'Call `openSetupSettings()`.'
     owner: TrackingNativeException
     recovery: retry
     redaction: no coordinates or owner identity
@@ -602,6 +877,9 @@ codes:
       - startNewTrack
       - resumeCurrentTrack
   - code: background_permission_required
+    topic: Setup and starting
+    meaning: 'The location is not allowed all the time.'
+    remedy: 'Call `prepareToRecord()`.'
     owner: TrackingNativeException
     recovery: retry
     redaction: redacted command state only
@@ -609,6 +887,9 @@ codes:
       - startNewTrack
       - resumeCurrentTrack
   - code: precise_location_required
+    topic: Setup and starting
+    meaning: 'The user allowed only an approximate location.'
+    remedy: 'Call `prepareToRecord()`.'
     owner: TrackingNativeException
     recovery: retry
     redaction: redacted command state only
@@ -616,6 +897,9 @@ codes:
       - startNewTrack
       - resumeCurrentTrack
   - code: missing_usage_description
+    topic: Setup and starting
+    meaning: 'A text for the permission dialog is missing in `Info.plist`.'
+    remedy: 'Add the keys from the platform setup guide.'
     owner: TrackingNativeException
     recovery: retry
     redaction: Info.plist key name only
@@ -624,6 +908,9 @@ codes:
       - startNewTrack
       - resumeCurrentTrack
   - code: background_mode_missing
+    topic: Setup and starting
+    meaning: 'The `location` background mode is missing in `Info.plist`.'
+    remedy: 'Add it as in the platform setup guide.'
     owner: TrackingNativeException
     recovery: retry
     redaction: redacted command state only
@@ -631,6 +918,9 @@ codes:
       - startNewTrack
       - resumeCurrentTrack
   - code: foreground_service_start_failed
+    topic: Setup and starting
+    meaning: 'Android refused to start the recording, usually because the app was in the background.'
+    remedy: 'Start again from a tap while the app is open.'
     owner: TrackingNativeException
     recovery: retry
     redaction: exception type and permission state only
@@ -639,12 +929,17 @@ codes:
       - resumeCurrentTrack
       - updateTrackingConfig
   - code: native_journal_unavailable
+    topic: Storage
+    meaning: 'The phone''s store of unsaved fixes could not be opened.'
+    remedy: 'Try again; report it if it stays.'
     owner: TrackingNativeException
     recovery: retry
     redaction: no journal payload or track identity
     commands:
       - startNewTrack
   - code: native_state_persistence_failed
+    topic: Reports of a fault
+    meaning: 'The phone could not save its state.'
     owner: TrackingNativeException
     recovery: retry
     redaction: exception type and redacted command state only
@@ -652,6 +947,8 @@ codes:
       - native command lease
       - native lifecycle commands
   - code: native_command_lease_conflict
+    topic: Reports of a fault
+    meaning: 'Another session controls the recording.'
     owner: TrackingNativeException
     recovery: retry
     redaction: no lease token, track, or owner identity
@@ -659,24 +956,33 @@ codes:
       - native command lease
       - native lifecycle commands
   - code: native_command_invalid
+    topic: Reports of a fault
+    meaning: 'The command''s identity is incomplete.'
     owner: TrackingNativeException
     recovery: retry
     redaction: no lease token, track, or owner identity
     commands:
       - native lifecycle commands
   - code: native_command_revision_conflict
+    topic: Reports of a fault
+    meaning: 'The phone''s state changed before the command arrived.'
     owner: TrackingNativeException
     recovery: retry
     redaction: no lease token, track, or owner identity
     commands:
       - native lifecycle commands
   - code: native_command_in_progress
+    topic: Commands for a route
+    meaning: 'The phone still carries out another command.'
+    remedy: 'Try again in a moment.'
     owner: TrackingNativeException
     recovery: retry
     redaction: no lease token, track, or owner identity
     commands:
       - native lifecycle commands
   - code: ios_error
+    topic: Reports of a fault
+    meaning: 'An iPhone call failed for a reason without a code of its own.'
     owner: TrackingNativeException
     recovery: retry
     redaction: error domain and code only
@@ -684,12 +990,17 @@ codes:
       - native lifecycle commands
       - iOS method calls
   - code: plugin_unavailable
+    topic: Reports of a fault
+    meaning: 'The plugin was shut down while a call ran.'
     owner: native
     recovery: refresh
     redaction: no route or owner identity
     commands:
       - iOS method calls after plugin teardown
   - code: pending_location_backpressure
+    topic: Storage
+    meaning: 'The phone is busy storing fixes.'
+    remedy: 'Try again in a moment.'
     owner: TrackingNativeException
     recovery: retry
     redaction: no journal payload or track identity
@@ -700,30 +1011,41 @@ codes:
       - native journal diagnostic
       - native track cleanup
   - code: pending_locations_unavailable
+    topic: Reports of a fault
+    meaning: 'The unsaved fixes could not be read.'
     owner: TrackingNativeException
     recovery: retry
     redaction: exception type only; no journal payload
     commands:
       - pending journal drain
   - code: native_journal_cursor_invalid
+    topic: Reports of a fault
+    meaning: 'The place in the list of unsaved fixes is invalid.'
     owner: TrackingNativeException
     recovery: retry
     redaction: no journal payload, cursor, track, or owner identity
     commands:
       - pending journal drain
   - code: pending_location_ack_failed
+    topic: Reports of a fault
+    meaning: 'Stored fixes could not be removed from the phone''s store.'
     owner: native
     recovery: retry
     redaction: exception type only; no event IDs
     commands:
       - acknowledgeLocations
   - code: pending_location_replay_failed
+    topic: Reports of a fault
+    meaning: 'Unsaved fixes could not be sent to the app.'
     owner: native
     recovery: retry
     redaction: exception type only; no journal payload
     commands:
       - location stream replay
   - code: location_journal_capacity
+    topic: Storage
+    meaning: 'The phone holds as many unsaved fixes as it can.'
+    remedy: 'Open the app so it can store them.'
     owner: TrackingNativeException
     recovery: retry
     redaction: pending-fix counts only
@@ -731,6 +1053,9 @@ codes:
       - startNewTrack
       - native capture
   - code: location_journal_failure
+    topic: Storage
+    meaning: 'The phone cannot write its fixes down.'
+    remedy: 'Try again; report it if it stays.'
     owner: TrackingNativeException
     recovery: retry
     redaction: journal operation, SQLite result, and error domain only
@@ -738,7 +1063,52 @@ codes:
       - startNewTrack
       - native capture
       - pending journal drain
+  - code: location_journal_storage_full
+    topic: Storage
+    meaning: 'The phone''s storage is full, so no fix can be kept.'
+    remedy: 'Tell the user to free some space.'
+    owner: TrackingNativeException
+    recovery: retry
+    redaction: no journal payload or track identity
+    commands:
+      - startNewTrack
+      - native capture
+  - code: native_call_timeout
+    topic: Commands for a route
+    meaning: 'The phone did not answer in time, or took a pause or stop and still records. It may still carry the command out; a pause or stop it took is then stored as asked.'
+    remedy: 'Follow `sessionStream`; try again if nothing changed.'
+    owner: TrackingNativeException
+    recovery: retry
+    redaction: no method, track, or owner identity
+    commands:
+      - initialize
+      - startNewTrack
+      - pauseCurrentTrack
+      - resumeCurrentTrack
+      - completeCurrentTrack
+      - endCurrentDay
+      - completeTrip
+  - code: route_storage_unavailable
+    topic: Storage
+    meaning: 'The route database cannot store right now, for example because the storage is full, or it could not be opened again after a damaged one was replaced. The phone keeps every fix, and the package tries again by itself.'
+    remedy: 'Tell the user to free some space, then try again.'
+    owner: TrackingStorageException
+    recovery: retry
+    redaction: exception type and SQLite result code only
+    commands:
+      - open
+      - startNewTrack
+      - resumeCurrentTrack
+      - pauseCurrentTrack
+      - completeCurrentTrack
+      - startTrip
+      - continueTrip
+      - endCurrentDay
+      - completeTrip
+      - updateTrackingConfig
   - code: invalid_export
+    topic: Reports of a fault
+    meaning: 'An export call to the phone was incomplete.'
     owner: TrackingExportException
     recovery: retry
     redaction: no path, URI, track, or owner identity
@@ -748,48 +1118,72 @@ codes:
       - prepareExportForSharing
       - deleteManagedExport
   - code: invalid_export_chunk
+    topic: Reports of a fault
+    meaning: 'A part of an export was too large or empty.'
     owner: TrackingExportException
     recovery: retry
     redaction: no export contents
     commands:
       - exportTrackV2
   - code: export_handle_not_found
+    topic: Reports of a fault
+    meaning: 'The export was closed already.'
     owner: TrackingExportException
     recovery: retry
     redaction: no export handle, path, or URI
     commands:
       - exportTrackV2
   - code: export_failed
+    topic: Export and sharing
+    meaning: 'The file could not be written, for example because the storage is full.'
+    remedy: 'Free some space and export again.'
     owner: native
     recovery: retry
     redaction: exception type only; no path or URI
     commands:
       - exportToDownloads
   - code: delete_export_failed
+    topic: Export and sharing
+    meaning: 'The file could not be deleted and is still there. Android refuses a file the app wrote before it was installed anew.'
+    remedy: 'Try again, or let the user delete it in the Files app.'
     owner: native
     recovery: retry
     redaction: exception type only; no path or URI
     commands:
       - deleteDownloadExport
+      - deleteManagedExport
+      - eraseEverything
   - code: activity_unavailable
+    topic: Setup and starting
+    meaning: 'A permission was asked for while the app was not on the screen.'
+    remedy: 'Ask from a tap.'
     owner: TrackingNativeException
     recovery: retry
     redaction: permission state only
     commands:
       - requestNextPermission
   - code: activity_detached
+    topic: Setup and starting
+    meaning: 'The app left the screen while a permission dialog was open.'
+    remedy: 'Read `checkReadiness()` when it is back.'
     owner: TrackingNativeException
     recovery: retry
     redaction: permission state only
     commands:
       - requestNextPermission
   - code: permission_request_in_progress
+    topic: Setup and starting
+    meaning: 'A permission dialog is open already.'
+    remedy: 'Wait for its answer.'
     owner: TrackingNativeException
     recovery: retry
     redaction: no permission payload
     commands:
       - requestNextPermission
   - code: settings_unavailable
+    topic: Setup and starting
+    meaning: 'The phone could not open that settings page.'
+    remedy: 'Tell the user where to find the setting.'
     owner: native
     recovery: retry
     redaction: exception type only
@@ -798,6 +1192,8 @@ codes:
       - openLocationSettings
       - openBatteryOptimizationSettings
   - code: invalid_action_id
+    topic: Reports of a fault
+    meaning: 'The ID of a notification tap was empty.'
     owner: native
     recovery: retry
     redaction: redacted command state only

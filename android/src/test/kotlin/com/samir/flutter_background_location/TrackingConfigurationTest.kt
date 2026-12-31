@@ -1,6 +1,9 @@
 package com.samir.flutter_background_location
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TrackingConfigurationTest {
@@ -41,6 +44,33 @@ class TrackingConfigurationTest {
     }
 
     @Test
+    fun `notification button labels are parsed, persisted and optional`() {
+        val configuration = TrackingConfiguration.fromMap(
+            mapOf("notificationStopLabel" to "End day", "notificationPauseLabel" to " "),
+        )
+        val restored = TrackingConfiguration.fromJson(configuration.toJson())
+        assertEquals("End day", restored.notificationStopLabel)
+        assertEquals("Pause", restored.notificationPauseLabel)
+        // Without a label the button is named by what it does.
+        assertNull(TrackingConfiguration.fromMap(null).notificationStopLabel)
+        assertNull(
+            TrackingConfiguration.fromJson(TrackingConfiguration().toJson()).notificationStopLabel,
+        )
+    }
+
+    @Test
+    fun `what Stop in the notification does is parsed and persisted`() {
+        assertFalse(TrackingConfiguration.fromMap(null).notificationStopEndsDay)
+        val day = TrackingConfiguration.fromMap(mapOf("notificationStopEndsDay" to true))
+        assertTrue(day.notificationStopEndsDay)
+        assertTrue(TrackingConfiguration.fromJson(day.toJson()).notificationStopEndsDay)
+        assertFalse(
+            TrackingConfiguration.fromMap(mapOf("notificationStopEndsDay" to "yes"))
+                .notificationStopEndsDay,
+        )
+    }
+
+    @Test
     fun `turn capture is parsed, persisted and off for older configurations`() {
         val configuration = TrackingConfiguration.fromMap(mapOf("turnCaptureDegrees" to 45.0))
         assertEquals(45f, configuration.turnCaptureDegrees)
@@ -74,7 +104,17 @@ class TrackingConfigurationTest {
         val custom = TrackingConfiguration.fromMap(mapOf("samplingPolicyVersion" to 2))
         assertEquals(2, custom.samplingPolicyVersion)
         assertEquals(true, custom.usesSamplingPolicyV2)
+        assertEquals(false, custom.usesSamplingPolicyV3)
+        val current = TrackingConfiguration.fromMap(mapOf("samplingPolicyVersion" to 3))
+        assertEquals(true, current.usesSamplingPolicyV2)
+        assertEquals(true, current.usesSamplingPolicyV3)
+        assertEquals(
+            false,
+            TrackingConfiguration.fromMap(mapOf("samplingPolicyVersion" to 3, "accuracy" to "medium"))
+                .usesSamplingPolicyV3,
+        )
         // Resume and recovery read the persisted JSON.
+        assertEquals(3, TrackingConfiguration.fromJson(current.toJson()).samplingPolicyVersion)
         assertEquals(2, TrackingConfiguration.fromJson(custom.toJson()).samplingPolicyVersion)
         assertEquals(1, TrackingConfiguration.fromJson(TrackingConfiguration().toJson()).samplingPolicyVersion)
     }

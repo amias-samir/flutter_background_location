@@ -1,4 +1,311 @@
-## Unreleased
+## 2.0.0
+
+- **Upgrading from 1.x:** see "From 1.x to 2.0" in `MIGRATION.md`. Flutter 3.44
+  (Dart 3.12) or later is required.
+- **From a fresh install to recording in one call.** `prepareToRecord()` asks
+  for every permission in the order the platform needs, from one tap, and
+  `openSetupSettings()` opens the page that fixes what is missing.
+  - `TrackingLifecycleActions.needsSetup` and `TrackingReadiness.needsSettings`
+    tell the UI what to show. Readiness refreshes when the user returns to the
+    app.
+  - The app's explanation comes once, before the first question about the
+    location, as Google Play requires.
+  - Android notices when it will show no more dialogs for a permission and
+    sends the user to Settings instead. New issue codes:
+    `notification_permission_requires_settings` and
+    `activity_recognition_requires_settings`.
+- **More on the opened controller.** It exports, aborts and erases, so a host
+  no longer builds the services itself.
+  - Getters replace the casts: `tracking.summaries`, `maps`, `stops`,
+    `exports`, `exportFiles`, `managedExports`, `privacy`, `diagnostics`,
+    `quality`, `geometry` and `liveConfig`.
+  - `exportFiles` writes a route or a whole Trip into the app's cache for a
+    share sheet, and deletes the exports of both.
+  - `session.currentTrip` is the Trip of the day, or the one waiting for its
+    next day. `allowedActions` gained `canEndDay`, `canContinueTrip` and
+    `canCompleteTrip`.
+  - An app without accounts leaves `owner` out (`TrackingOwner.local`). An
+    app with accounts passes it to `open()` only: a `TrackStartRequest` or
+    `TripQuery` without an owner means the one the package was opened for.
+  - `currentSession` is up to date when a command returns.
+- **Guides that cannot go stale.** The README holds a complete app that CI
+  builds for both systems. CI also compiles every sample, and fails when a link
+  leads nowhere or an option or error code is undocumented. New:
+  `doc/error_codes.md`, with what to do for every code, and
+  `doc/store_release.md`, with the forms of both stores.
+- **Test fakes** cover every feature of the real controller, with the same
+  error codes. They refuse to export or share an unfinished route or Trip, as
+  the real one does.
+- **Changed: one kind of error.** `exportTrack` and `deleteExport` throw a
+  `TrackingException` with a code; Android's `PlatformException` and the
+  `StateError` for an unfinished route are gone. `TrackingPermissionException`
+  is a `TrackingException` with the code `not_ready`.
+  - Start, Pause, Resume, Complete and `dispose()` do the same for what they
+    find at run time: `no_current_track` for a route that ended a moment ago,
+    `invalid_state` for Pause on a route that is not recording and for
+    `dispose()` while one is, `tracking_already_active`,
+    `track_not_found_in_owner_scope`, and `route_storage_unavailable` when the
+    storage is full, also from `open()`. No `StateError`, `TimeoutException`
+    or database error reaches the app for these any more.
+- Fixed: a Pause or Stop that Android took and needed longer for than the app
+  waited was reported with a `TimeoutException` and then forgotten, and the
+  route ended as interrupted when the phone stopped. The command now fails
+  with `native_call_timeout` and is kept: the route is paused or completed as
+  asked once the phone has stopped. One status question that fails while the
+  phone stops no longer ends the command either.
+- Fixed: aborting a route could drop the last fixes the phone still held when
+  they could not be read at that moment. The abort now fails and the fixes
+  stay on the phone.
+- Fixed: on iOS, two files exported at the same time under one name could
+  replace each other.
+- Fixed: on Android 10 and later an export could be reported under a name it
+  does not have. When a file of that name is left from before the app was
+  installed anew, Android numbered the new one, on some phones behind its
+  ending (`walk.gpx (1)`), which other apps don't open. The package now sees
+  such a file and numbers the new one itself (`walk_1.gpx`), and the result
+  has the name and path the file really got. Deleting such an export found
+  nothing and said nothing.
+- Fixed: on Android 10 and later deleting an export could delete another
+  export of the app, after Android had built its list of files anew. The
+  package now checks the name of the file and when it was written, so an
+  export the user renamed is still found.
+  - `deleteExport`, `deleteTripExport` and `deleteManagedExport` throw
+    `delete_export_failed` when the file is still in the downloads afterwards,
+    which is so for a file the app wrote before it was installed anew.
+    `eraseEverything` then answers `partial` and tries again at the next
+    erase. Android 10 cannot see such a file and reports it as gone.
+- Fixed: on Android a stop that Pause, End day or Complete ended could end at
+  its last position, up to 40 minutes before the tap, or be missing, because a
+  phone that lies still sends no position. The package now asks for one more
+  before it stops recording at a stop.
+- Fixed: after a long stop, positions from cell towers (hundreds of metres
+  wide) on the way out no longer count as "still at the stop". The stop ends
+  when it was left, not minutes later.
+- **Changed: the Android notification's Stop ends the day of a multi-day
+  Trip** and leaves the Trip open. It still completes a route started on its
+  own. The button says which: it reads "End day" during a Trip and "Finish"
+  otherwise, unless `androidNotificationStopLabel` names it
+  (`androidNotificationPauseLabel` names the other one). On a locked phone it
+  asks for the unlock first (Android 12 and later). Pause still takes one
+  tap, and leaves a "Recording paused" notice until the route is resumed or
+  ended.
+- **Changed: routes are left out of phone backups** (Google and iCloud) unless
+  `TrackingConfiguration.includeRoutesInBackup` is set. On Android the
+  database moves once to the no-backup folder.
+- **Recording goes on, or says why it can't.**
+  - While Location is switched off, precise location is off or the permission
+    is withdrawn, a route waits instead of ending, and goes on by itself in a
+    new segment. `session.isRecordingNow` and `session.captureBlocker` say
+    what is wrong, `openSetupSettings()` opens the page that fixes it, and the
+    Android notification names the cause. When it happens while the app is not
+    on screen, a second notification says so with a sound.
+  - When a recording ends by itself, the user is told: on Android with a
+    notification in its own channel, on iOS with a notice that appears even
+    when iOS has ended the app. `prepareToRecord()` asks an iPhone user once
+    for notifications; a refusal never blocks recording.
+  - **Changed:** on iOS a new route goes on by itself after iOS ended the app,
+    once the phone has moved about 500 m, without a line in the host app
+    (`IosTerminationRecoveryMode.significantChange` is the default). It takes
+    the Always permission, Background App Refresh and, after a restart of the
+    phone, its first unlock; the hint `background_refresh_off` says when the
+    second is missing. Apple's "Keep Only While Using" no longer ends a route.
+  - A recording comes back by itself after Android ended the app for memory
+    or installed an update of it. On Android 12 and 13 an activity reading
+    could cancel the restart Android had planned, and after an update Play
+    services could drop the requests of the new version.
+  - Should Android not start a recording again within 15 minutes, a check
+    does, or asks the user to go on. The user's own "Stop" in the list of
+    running apps is respected.
+  - The battery setting "Restricted" is a setup step (`background_restricted`),
+    and Battery Saver is named when it stops the location (Android 9 to 11).
+  - GPS that falls silent on the move is noticed within five minutes
+    (`TrackingFixState.stale`). At a stop silence is normal and not reported.
+  - One fix with an invalid number, one unreadable row or one failed write of
+    the phone's journal no longer ends a recording or keeps the app from
+    opening.
+- **The app opens at once.** Fixes recorded while it was closed are stored in
+  the background (`session.unsavedFixCount`), and unfinished work of an
+  earlier run no longer keeps it from opening. History, stops and maps return
+  what is stored; totals still being calculated say so
+  (`RouteSummary.isPending`, `TripSummary.isPending`), and a
+  `TrackHistoryEvent` follows.
+- **Every fix is accounted for.** The phone counts the fixes it records per
+  route. After a route ends and on opening, the package compares them with what
+  is stored and reports a difference (`fixes_missing`).
+- **Right numbers.**
+  - Poor fixes while leaving a stop no longer split the route or drop the
+    stretch from the distance, and indoor GPS errors no longer split a stop.
+  - Without the activity permission, slow walks keep their fixes and get no
+    false stop.
+  - Walking about at one place for `minimumStopDuration`, such as a garden or
+    a market, is one stop from the arrival on, also while the phone reports
+    walking.
+  - Stops begin at the arrival and end with the first sign of leaving, also
+    when the fixes are poor, when the phone was silent for a while, or when a
+    ride begins at the stop.
+  - A fix never gets an activity reading from after it. The first fixes after
+    the app was killed could, and were then left out as a standstill.
+  - Steps of one route no longer appear in the next one; stored counts are
+    repaired.
+  - Time the phone recorded nothing counts as paused, and a route ends when
+    it was ended, not when the app opened again.
+  - `continueTrip` without a config records a new day under the current rules.
+- **Several accounts on one phone.** An account sees and changes only its own
+  routes: it no longer sees the first account's last position or finishes its
+  start, and its fixes never enter the other's route.
+- **Commands.**
+  - The phone gets a time limit for every answer, so one unanswered call no
+    longer blocks Stop (`native_call_timeout`).
+  - A command the phone refused is not run later behind the user's back.
+  - `updateTrackingConfig` no longer pauses the recording, works while the app
+    is in the background, and takes a change that failed back.
+  - A paused or interrupted day can be ended. Two taps on End day or Complete
+    Trip, or the same `operationId` twice, do it once.
+  - `continueTrip` and `completeTrip` throw `active_trip_conflict` while
+    another Trip records, also for a paused Trip.
+  - With `keepLatestOnly`, the previous route is deleted only once the new one
+    records.
+  - A route can be erased while another one records.
+  - `pauseTrack`, `resumeTrack` and `completeTrack` update history lists.
+- **Privacy.**
+  - On iOS the route database moves once from Documents to Application
+    Support, where the Files app does not show it.
+  - Routes on Android phones that keep a finished journal file now leave the
+    backed-up folder as well. A choice the phone could not apply is reported
+    (`route_backup_choice_not_applied`).
+  - Raw error texts, which can name a server or a person, are no longer stored,
+    shown or logged. The upgrade removes those older versions stored.
+  - `tracking.storage.eraseEverything()` removes everything of one person from
+    the phone, as both stores ask for when an account is deleted. Other
+    accounts keep their routes. The days of the support report
+    (`recordingDays`) go as well, and a report lists a day only for the
+    account that recorded on it alone, and none while the routes cannot be
+    read.
+  - Aborting or erasing a route that is being recorded waits until the phone
+    has stopped. Before, one status question that failed let it report
+    "completed" while the phone recorded for some more seconds.
+  - What is deleted is overwritten in the database, its log and the phone's
+    store of waiting fixes. Erasing also deletes the copies of a damaged
+    database once they have been read. One that has not been read is kept,
+    because other routes are only in it; the erased person is remembered, so
+    that nothing of them returns from it. Erasing first ends exports that
+    still run and removes the unfinished files of earlier ones.
+- **Less storage** (route database schema 21).
+  - A route takes about half the space. Older routes are converted in the
+    background, without changing a recorded value; on iOS the database file of
+    a new installation also shrinks when routes are deleted.
+  - `tracking.storage` shows what the routes take up and deletes those from
+    before a date, after a preview. It keeps and lists routes that are not
+    uploaded, have export files or belong to an open Trip.
+  - New health issues: `device_storage_low`, `route_storage_large` (above
+    `TrackingConfiguration.storageWarningBytes`) and `uploads_failing`.
+  - `keepLatestOnly` no longer deletes a route that is not uploaded yet.
+  - Unfinished cleaned views and export files an earlier crash left behind are
+    removed.
+- **Less battery** for new routes. Routes that are already recording keep
+  their rules.
+  - At a stop, GPS goes back to the low rate 90 seconds after a false alarm,
+    such as walking to the next room. On Android, long stops need no
+    satellites until something moves; an iPhone lowers its accuracy to 10 m
+    there, which can keep them on. `high` samples stops every 15 seconds after
+    10 m (preset definition 7, sampling policy 3), so a departure is noticed
+    sooner.
+  - Android: a recording no longer keeps the processor awake throughout. It
+    does so only for its work and lets the phone sleep in between. A phone
+    that wakes up too late is noticed, and is kept awake as before.
+  - Android: while the app is hidden, fixes on the move arrive in batches of
+    30 seconds. Pause, End day and opening the app fetch the waiting ones.
+    With Play services that lose positions this way, the recording goes back
+    to single ones. On Android 12 and later, Play services from before 2023
+    are never asked for batches: a version of 2021 passed on only one position
+    of every five to twenty. A pause or stop then doesn't wait for positions
+    that nobody holds back, which took these phones up to three seconds.
+  - Fixed: Android phones with old Play services (seen with versions of 2020
+    and 2021) kept GPS at the full rate for the whole route, also at stops.
+  - iOS: `high` uses the accuracy Apple recommends for apps that run on
+    battery; `precised` keeps the one for navigation.
+  - **Changed:** uploads have one trigger instead of two, and go every five
+    minutes and at the start of a stop while the app is hidden. Values you set
+    for `batchPointCount` or `batchMaxAge` always apply.
+- **iOS exports work on real devices.** They go to
+  `Documents/flutter_background_location` and are left out of backups unless
+  `includeRoutesInBackup` is set.
+- The example app shows what the package warns about: one notice under the
+  open route for a phone that is full, routes that were lost or are not
+  complete after a damage, positions that could not be stored, and Background
+  App Refresh that is off.
+- The support report names the device, the system and package version and why
+  Android last ended the app. `recordingDays` says what recording cost on each
+  of the last seven days: recording time, time at stops and, on Android, how
+  long the processor was kept awake, how long the phone slept (also at stops
+  alone), how long stops needed no satellites, how late fixes arrived, how
+  many activity readings woke the phone and how often a recording gave up
+  fixes in batches. An iPhone says how often the notice "Recording may have
+  stopped" came due although the recording went on, and how often the app
+  did not run for more than six minutes.
+- An upload that never returns is tried again after `uploadLeaseDuration`
+  instead of blocking the others.
+- **Fixed: situations after which no route could be started.**
+  - After Stop in the notification, after switching accounts, after location
+    access was revoked, and on a phone restored from a backup.
+  - One outdated notification action, one failed Pause, or a declined Always
+    request on iOS no longer blocks every later command.
+  - A route that was interrupted before a reboot stays interrupted, and a
+    route the phone is still recording is taken over instead of stopped.
+  - iOS: a relaunch while the phone is locked keeps recording.
+- **Fixed: ways to lose recorded fixes or routes.**
+  - A damaged native journal or route database is set aside for 30 days
+    instead of being deleted or blocking the app
+    (`native_journal_repaired`, `route_database_replaced`). Damage is looked
+    for once a day before the database opens, whatever its size. In between,
+    Android itself deletes a database at the first damaged page a read comes
+    across: the package keeps the file and its log open from before it opens
+    the database, writes them out whatever a check finds, and reads the routes
+    back in the same way. When the phone could not keep them,
+    as when it is full, the health report says that the earlier routes are
+    gone (`route_database_lost`). Every readable route moves into
+    the new database in the background, so one damaged page costs what is on
+    it and not the history, also a page that was written only in part; the
+    route being recorded goes on, also when the
+    phone is full at that moment and the new database can only be made or
+    filled a moment later. The damaged file is only deleted once it has been
+    read, also when the new database is damaged meanwhile, however often: its
+    30 days begin when the last route is out of it, however long that takes.
+  - A route whose fixes are not all back yet is not uploaded, exported or
+    deleted as incomplete (`routes_not_restored`).
+  - Fixes left over from one route are never stored in another one, and Android
+    hands over the fixes it still holds before a pause or an end.
+  - A full phone storage no longer makes the Android service restart in a
+    loop or the waiting fixes of an iPhone unreadable, and one failed write or
+    a silent provider no longer ends or stalls a recording.
+  - iOS: Pause and Stop count from the tap. A route that iOS ends in the middle
+    of the command does not record again.
+  - A phone without Google Play services says so
+    (`google_play_services_unavailable`) instead of retrying for two minutes.
+  - Aborting a day of a multi-day Trip keeps the earlier days, completing a
+    Trip later keeps the end time of its last day, and
+    `TripStartRequest.dayLabel` is stored.
+- **More accurate stops and distance.**
+  - Indoor visits with few GPS fixes are recorded as stops, and a stop ends
+    when the phone was last seen there, not when the next fix arrives.
+  - A restart whose first fix is rejected no longer adds a straight line to
+    the distance, also when the phone seemed to rest just then.
+  - iOS: walks are no longer thinned when Core Motion reports no change, and
+    fixes older than the start of the recording are left out.
+  - The Medium preset samples as documented on both platforms.
+  - Fixes are ordered by a clock that cannot jump, so changing the phone's
+    time does not break a route.
+  - Without the activity permission, adaptive routes still find stops.
+  - Routes recorded by 1.0.0 get their stops too.
+  - A jump nobody can have travelled, as with jammed or simulated GPS, starts
+    a new segment, and the line across it does not count as distance.
+- **Faster first open after an upgrade.** Totals of older routes are computed
+  in the background, one route that fails no longer stops the others, and an
+  export interrupted by a crash no longer blocks clean-up.
+- `FakeTrackingTripController` in the testing library drives multi-day Trips in
+  widget tests, and `FakeTrackingController.onSetupStep` plays the user's
+  answers to permission requests. The fakes refuse what the real client
+  refuses, with its error codes, and list the history page by page.
 
 - Reliability fixes (no change to what is recorded or decided):
   - Android: a temporary Google Play services failure (an update, a lost
@@ -12,8 +319,8 @@
   - Android: each fix carries one consistent activity reading, the native
     journal returns free space once it is empty, and the export thread ends
     when the Flutter engine detaches.
-  - iOS: a late "location denied" error interrupts a recording route (it no
-    longer marks it failed) and leaves paused or finished routes alone.
+  - iOS: a late "location denied" error leaves paused or finished routes
+    alone, and a recording route waits for the access instead of failing.
   - iOS: a relaunch that cannot resume no longer keeps relaunching the app
     through significant-location changes; a relaunch that resumes also
     restores the low-battery rule and asks for a fresh first fix.
@@ -25,16 +332,15 @@
   - Keeping more than 999 routes with `deleteTracksExcept` works on Android.
   - Activity readings waiting for the stop rules are kept in order instead of
     being re-sorted for every reading.
-  - iOS: the fixes that wake a terminated app are kept, and a relaunch before
-    the first unlock after a reboot waits for the unlock instead of losing
-    the route's state.
+  - iOS: a relaunch before the first unlock after a reboot waits for the
+    unlock instead of losing the route's state.
   - A fix that can never be stored (it fails the same way three times) is
     kept in a quarantine table with its values and then released from the
     native journal, instead of being replayed forever.
-- Faster, lighter recording (route database schema 20; same decisions and
-  stored routes):
-  - Each fix costs 18 SQLite statements (24 with a step count) instead of 25
-    (about 35).
+- Faster, lighter recording (route database schemas 20 and 21; same decisions
+  and stored routes):
+  - A live fix takes 5 trips to SQLite, with or without steps, instead of 25
+    (about 35 with steps); on Android each one is a platform-channel call.
   - A replay of journaled fixes acknowledges each page of up to 100 fixes at
     once instead of one by one.
   - Schema 20 drops a duplicate point index, keeps only accepted points in the
@@ -44,8 +350,8 @@
     and background reviews let new fixes go first.
   - Fixes that arrive together (a provider batch, a burst, a replay of the
     journal) are stored in one database transaction and acknowledged once,
-    with exactly the rows storing them one by one gives: about 15 statements
-    per fix instead of 18.
+    with exactly the rows storing them one by one gives: one trip to SQLite
+    for two fixes.
   - Reviews of older routes are stored in short transactions, so they no
     longer hold up recording; a review interrupted by a crash is discarded
     and the previous one stays.
@@ -91,11 +397,16 @@
   `doc/`: platform setup, integration, multi-day Trips, route details, export
   and configuration. The Android manifest listing now shows `WAKE_LOCK`.
 - Redesigned example app:
-  - a single home screen with preference pickers and a bottom bar of the
-    allowed actions;
+  - while recording, one card with a large distance, time, stops and steps, and
+    at most two buttons: **Pause** or **Resume**, and **Finish**, which asks
+    whether the day or the whole Trip is over;
+  - settings for the next route, shown only while no route is open;
   - recorded Trips on their own History screen;
-  - a full-screen map with a draggable sheet of figures and stops, using the
-    OpenFreeMap Positron style.
+  - a full-screen map with a filter by day, numbered stops, dashed lines where
+    nothing was recorded, and a draggable sheet of figures and stops, using the
+    OpenFreeMap Positron style;
+  - large text and screen readers are supported, and the notification button
+    says "End day" during a Trip.
 
 - Release and profile builds now record a clean, lightweight route; debug
   builds keep everything (route database schema 19).
@@ -227,8 +538,8 @@
   - `TrackStop`, `TrackStopKind` and the optional `TrackingStopController`
     capability (`listTrackStops`, `listTripStops`) are exported, and
     `TrackBundle.stops` carries a route's stops. Custom repositories can
-    implement the optional `TrackStopRepository`; without it, stops are not
-    recorded.
+    implement the optional `TrackStopRepository` (advanced import); without
+    it, stops are not recorded.
   - GeoJSON, GPX and KML exports include stops by default
     (`TrackExportOptions.includeStops`): a Point feature with
     `featureType: stop`, a GPX `<wpt>` with `fbl:` extensions before the
@@ -247,7 +558,8 @@
     `TrackBundle.summary` and `TripBundle.summary` carry them. The new
     `track_summaries` and `trip_summaries` tables are kept in the
     transactions that change them and equal a full recompute. Custom
-    repositories can implement the optional `RouteSummaryRepository`.
+    repositories can implement the optional `RouteSummaryRepository` (advanced
+    import).
   - Ending a day or completing a Trip now closes a current stop; it stayed
     open before.
   - Completed routes recorded without live stop records (quality policies 1
@@ -290,8 +602,8 @@
     a tolerance but never narrows it. The stop hold radius is 25–60 m.
     Nothing inside it ends a stop; a pause ends inside it only on walking
     shown by both a Doppler speed and confirmed readings. A precise Doppler
-    standstill outranks lagging moving readings. A stay counts its two
-    minutes only over evidence, so a provider silence never becomes a stop
+    standstill outranks lagging moving readings. A stay counts its
+    minimum duration only over evidence, so a provider silence never becomes a stop
     on one phone and nothing on the other. Each fix is decided only from the
     evidence stored with it, so live, restarted, journal-drained and
     offline decisions agree.

@@ -3,9 +3,8 @@
   "note": "Every TrackingConfig.toMap() key and whether each native configuration parser reads it. The Dart suite checks the key set; the ledger validator checks the native parsers.",
   "keys": {
     "accuracy": {
-      "android": "ignored",
-      "ios": "ignored",
-      "reason": "Dart resolves the preset; natives read the resolved desiredAccuracy and sampling keys."
+      "android": "parsed",
+      "ios": "parsed"
     },
     "desiredAccuracy": {
       "android": "parsed",
@@ -165,6 +164,16 @@
       "android": "parsed",
       "ios": "ignored",
       "reason": "The Android foreground-service notification; iOS has none."
+    },
+    "notificationPauseLabel": {
+      "android": "parsed",
+      "ios": "ignored",
+      "reason": "A button of the Android notification; iOS has none."
+    },
+    "notificationStopLabel": {
+      "android": "parsed",
+      "ios": "ignored",
+      "reason": "A button of the Android notification; iOS has none."
     },
     "iosTerminationRecoveryMode": {
       "android": "ignored",

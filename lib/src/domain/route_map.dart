@@ -63,7 +63,8 @@ final class RouteMap {
   /// Whether route details are still being prepared in the background: a
   /// review or stops of a route recorded under older rules, or the cleaned
   /// view of a completed route. A `TrackHistoryEvent` with
-  /// `TrackHistoryChangeKind.updated` follows when they are stored; load the
-  /// map again then.
+  /// `TrackHistoryChangeKind.updated` follows when they are stored, for this
+  /// route or, when several changed, for none in particular; load the map
+  /// again then.
   final bool preparing;
 }

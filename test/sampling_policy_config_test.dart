@@ -6,17 +6,17 @@ import 'package:flutter_background_location_tracker/src/domain/tracking_configur
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  test('new configurations and host maps use sampling policy 2', () {
+  test('new configurations and host maps use sampling policy 3', () {
     const config = TrackingConfig();
     expect(config.samplingPolicyVersion, TrackingPolicyVersions.samplingPolicy);
-    expect(config.toMap()['samplingPolicyVersion'], 2);
+    expect(config.toMap()['samplingPolicyVersion'], 3);
     // A host map without the key resolves like the constructor.
     expect(
       TrackingConfig.fromMap(const <String, Object?>{'accuracy': 'high'})
           .samplingPolicyVersion,
-      2,
+      3,
     );
-    expect(TrackingConfig.fromJson(config.toJson()).samplingPolicyVersion, 2);
+    expect(TrackingConfig.fromJson(config.toJson()).samplingPolicyVersion, 3);
   });
 
   test('configurations the package persisted before the key keep policy 1', () {
@@ -30,7 +30,7 @@ void main() {
     expect(
       decodePersistedTrackingConfig(const TrackingConfig().toJson())
           .samplingPolicyVersion,
-      2,
+      3,
     );
   });
 
@@ -62,7 +62,7 @@ void main() {
       TrackingConfig.fromMap(
         const <String, Object?>{'samplingPolicyVersion': 9},
       ).samplingPolicyVersion,
-      2,
+      3,
     );
     expect(
       TrackingConfig.fromMap(
@@ -71,7 +71,8 @@ void main() {
       1,
     );
     expect(TrackingPolicyVersions.resolveSamplingPolicy(1), 1);
-    expect(TrackingPolicyVersions.resolveSamplingPolicy(0), 2);
+    expect(TrackingPolicyVersions.resolveSamplingPolicy(2), 2);
+    expect(TrackingPolicyVersions.resolveSamplingPolicy(0), 3);
   });
 
   test('copies and preset changes keep the sampling policy', () {
@@ -84,7 +85,32 @@ void main() {
       const TrackingConfig()
           .withPreset(TrackingAccuracy.precised)
           .samplingPolicyVersion,
-      2,
+      3,
     );
+  });
+
+  test('a route recorded under policy 2 keeps it, and the next day does not',
+      () {
+    String stored({int interval = 20000, int distance = 20}) => jsonEncode(
+          const TrackingConfig().toMap()
+            ..['samplingPolicyVersion'] = 2
+            ..['stationaryIntervalMs'] = interval
+            ..['stationaryDistanceFilterMeters'] = distance,
+        );
+    final recorded = decodePersistedTrackingConfig(stored());
+    expect(recorded.samplingPolicyVersion, 2);
+    expect(recorded.stationaryInterval, const Duration(seconds: 20));
+
+    // High sampled stops every 20 s then: that was no choice of the host.
+    final next = configForNewRoute(recorded);
+    expect(next.samplingPolicyVersion, 3);
+    expect(next.toMap(), const TrackingConfig().toMap());
+
+    final chosen = configForNewRoute(
+      decodePersistedTrackingConfig(stored(interval: 45000)),
+    );
+    expect(chosen.samplingPolicyVersion, 3);
+    expect(chosen.stationaryInterval, const Duration(seconds: 45));
+    expect(chosen.stationaryDistanceFilterMeters, 20);
   });
 }

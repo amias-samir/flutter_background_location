@@ -12,11 +12,9 @@ current default branch. Older releases may not receive patches.
 
 | Version | Supported |
 | --- | --- |
-| Latest `0.1.x` release | Yes |
+| Latest `2.x` release | Yes |
 | Current default branch | Yes |
-| Older releases | No |
-
-This table will be updated when the package adopts a new release line.
+| `1.x` and older | No |
 
 ## Reporting a vulnerability
 
@@ -55,6 +53,22 @@ After a report is validated, the project will aim to:
 
 Please allow coordinated disclosure before publishing technical details or a
 proof of concept.
+
+## Where routes are stored
+
+- Recorded routes are in an unencrypted SQLite database in the app's private
+  storage. An app that needs encryption supplies its own `TrackRepository`.
+- The database is left out of phone backups unless the app sets
+  `TrackingConfiguration.includeRoutesInBackup`. The fixes still waiting to be
+  stored are never part of a backup.
+- A route database or native journal that is found damaged is set aside in
+  the same private storage. A journal's copy is deleted after 30 days, or
+  with the route it belongs to. A database's copy is read back into the new
+  database and deleted 30 days after the last route is out of it; until then
+  it is kept, however long that takes. `eraseEverything` deletes the copies
+  that have been read, and remembers the erased person so that nothing of
+  them returns from one that has not.
+- Exported files are plaintext and readable by whoever can open the folder.
 
 ## Security and privacy expectations
 

@@ -147,9 +147,15 @@ final class StepFinal {
     required this.captureGenerationId,
     required this.stepCount,
     this.coverage,
+    this.trackId,
   });
 
   final String captureGenerationId;
+
+  /// The route the generation belonged to. The phone keeps reporting the
+  /// newest final count while the next route records, so the count is only
+  /// this route's; null from native code that does not say.
+  final String? trackId;
 
   /// Steps counted in the whole generation.
   final int stepCount;
@@ -169,6 +175,10 @@ final class StepFinal {
       captureGenerationId: generation,
       stepCount: steps,
       coverage: StepCoverage.fromPayload(value['stepCoverage']),
+      trackId: switch (value['trackId']) {
+        final String id when id.isNotEmpty => id,
+        _ => null,
+      },
     );
   }
 }

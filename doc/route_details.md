@@ -20,13 +20,13 @@ These settings solve different problems:
 
 | Setting | Controls | Does not do |
 |---|---|---|
-| `accuracy` and individual sampling fields | Native request frequency, distance filter, and accepted uncertainty | Guarantee an OS callback interval |
+| `accuracy` and individual sampling fields | How often a fix is recorded, and accepted uncertainty | Guarantee an OS callback interval |
 | `captureIntent` | Moving-profile fallback when activity evidence is unknown or stale | Force a platform activity label |
 | `motionFusionMode` | Which optional motion sensors may corroborate moving/stationary state | Derive latitude/longitude from compass, gyro, or acceleration |
 | `routePresentation` | Whether truthful daily/lifecycle parts are drawn separately or joined | Recover the path travelled while capture was stopped |
 
-`RouteCaptureIntent.walking`, `cycling`, and `vehicle` resolve unset moving
-sampling values to a 3-second interval and 3 m filter. These explicit travel
+`RouteCaptureIntent.walking`, `cycling`, and `vehicle` record a fix every 3
+seconds, with `low` and `medium` accuracy also 3 m apart. These explicit travel
 intents remain in the moving profile even if a pocketed device is temporarily
 classified as stationary. `adaptive` remains the battery-aware intent that may
 enter stationary sampling. Explicit `movingInterval` and
@@ -55,7 +55,8 @@ uploads.
 
 - **What starts a stay:** a quiet fix, with no moving reading in the last
   30 s and no measured walking-pace Doppler speed. A moving fix ends a short
-  pause at once, so walking on keeps its distance.
+  pause at once, so walking on keeps its distance. A route that advances at
+  0.5 m/s or more never starts one, unless the Doppler speed shows a standstill.
 - **What makes it a stop:** at least `minimumStopDuration` (five minutes by
   default) within the hold radius with no net progress, or still evidence.
   Still evidence also lets
@@ -64,8 +65,11 @@ uploads.
 - **What keeps it:** unknown, tilting or low-confidence readings, activity
   silence, and walking about inside the place, such as between rooms.
 - **What ends it:** a fix outside the hold radius with a measured Doppler
-  speed, a second outside fix while moving evidence is current, or fixes that
-  keep moving away for a minute.
+  speed, a second outside fix while moving evidence is current, fixes that
+  keep moving away for a minute, or fixes that agree on another place. One
+  wrong indoor fix never does.
+- **Without the activity permission** a phone sends no readings. A stay then
+  starts after 45 seconds at one place, and only position and speed decide.
 - **What counts as distance:** the stop-to-departure chord. Movement within a
   site smaller than the hold radius (at least 25 m) is not measured.
 - **Scope:** new routes with the adaptive intent only. Explicit travel intents
@@ -81,11 +85,11 @@ const config = TrackingConfig(minimumStopDuration: Duration(minutes: 3));
 The duration must be at least one millisecond. Existing recorded stops are not rewritten when
 the setting changes. Stop-aware derived geometry uses the route's stored value.
 
-Each stop is recorded with its place and its start and end times. The
-owner-scoped controllers implement `TrackingStopController`:
+Each stop is recorded with its place and its start and end times.
+`tracking.stops` lists them:
 
 ```dart
-final stops = await (tracking as TrackingStopController).listTripStops(tripId);
+final stops = await tracking.stops.listTripStops(tripId);
 for (final stop in stops) {
   print('${stop.startedAt}: stayed ${stop.duration.inMinutes} min');
 }
@@ -93,8 +97,9 @@ for (final stop in stops) {
 
 `TrackStop` carries the stop's centre, hold radius, `startedAt`, `endedAt`
 (null while the stop is current), `duration`, `kind` (`TrackStopKind.still`
-or `dwell`) and the number of fixes held. A stop ends at the departure fix,
-or at its last fix when the route pauses or completes during it.
+or `dwell`) and the number of fixes held. A stop ends at the first fix that is
+away from the place, at most three minutes before the departure is certain, or
+at its last fix when the route pauses or completes during it.
 `TrackBundle.stops` carries a route's stops, and exports include them.
 
 A visit to one place is one stop, and the route database stores it as one
@@ -109,8 +114,7 @@ Routes recorded without live stop records (quality policies 1 and 2, or an
 explicit travel intent) get their stops once they complete: the package
 derives them from the stored points with the cleaned view's stay rule, stores
 them as closed `dwell` rows and marks the route
-(`RouteSummary.stopsSource`), in the background after the client opens and on
-first read. The points never change.
+(`RouteSummary.stopsSource`), in the background. The points never change.
 
 Rejected fixes that arrive while the device is at a recorded stop are stop
 evidence, not visible gaps, and `TrackingQualitySummary.stopEvidenceRunCount`
@@ -157,7 +161,7 @@ fix, it is recorded at once. The moving High and Precised profile reads an
 unfiltered fix every second, batched up to the moving interval where the
 device supports it, and records one fix per moving interval or a turn,
 whatever the distance moved, on Android and iOS alike (sampling policy 2,
-`TrackingConfig.samplingPolicyVersion`, preset definition 6), so walking,
+`TrackingConfig.samplingPolicyVersion`), so walking,
 standing and driving record at the same cadence on every phone. Set
 `turnCaptureDegrees: 0` to turn turn capture off. Routes recording across an
 upgrade keep the sampling they started with.
@@ -173,7 +177,7 @@ those anchors. Database schema 14 repairs older totals that excluded these
 same-segment edges. It does not add inferred Pause, interruption, or overnight
 connector distance.
 
-Feature-detect `TrackingQualityController` for coordinate-free accepted,
+Use `tracking.quality` for coordinate-free accepted,
 rejected, quality-run, visible-gap, lifecycle-boundary, activity-freshness,
 and uncertainty-percentile diagnostics.
 
@@ -203,18 +207,16 @@ connecting the location before a pause to the location after a resume.
 
 ### Loading a route for a map
 
-To draw a route or a Trip, feature-detect `TrackingMapController` on the
-owner-scoped controller. One call returns the route ready to draw:
+To draw a route or a Trip, use `tracking.maps`. One call returns the route
+ready to draw:
 
 ```dart
-if (tracking case final TrackingMapController maps) {
-  final map = await maps.loadTrackMap(trackId); // or loadTripMap(tripId)
-  for (final part in map.geometry.parts) {
-    drawPolyline(part.points.map((p) => (p.latitude, p.longitude)));
-  }
-  drawStops(map.stops);
-  if (map.preparing) showNote('Preparing route details…');
+final map = await tracking.maps.loadTrackMap(trackId); // or loadTripMap
+for (final part in map.geometry.parts) {
+  drawPolyline(part.points.map((p) => (p.latitude, p.longitude)));
 }
+drawStops(map.stops);
+if (map.preparing) showNote('Preparing route details…');
 ```
 
 - `map.geometry` is the route assembled by `RouteGeometryAssembler`, with each
@@ -232,7 +234,7 @@ if (tracking case final TrackingMapController maps) {
   rules. Meanwhile `map.preparing` is true and the cleaned view draws the
   route as recorded. A `TrackHistoryEvent` with
   `TrackHistoryChangeKind.updated` follows when they are stored; load the map
-  again then.
+  again then. Its `trackId` is null when several routes changed.
 - A recording route's cleaned view covers the points up to its last cleaning;
   newer points are drawn as recorded. It is refreshed in the background at
   most every 15 minutes, once 300 new points have arrived.
@@ -248,29 +250,36 @@ other renderer.
 
 The route database keeps each route's details up to date in the transaction
 that changes them, so a host shows or uploads them without computing
-anything. The owner-scoped controllers implement `TrackingSummaryController`:
+anything. `tracking.summaries` reads them:
 
 ```dart
-final details = tracking as TrackingSummaryController;
-final summary = await details.routeSummary(trackId);
+final summary = await tracking.summaries.routeSummary(trackId);
 print('${summary.displayDistanceMeters} m, moving ${summary.moving}, '
     'stopped ${summary.stopped} at ${summary.stopCount} stops, '
     '${summary.stepCount ?? 'no'} steps');
-final trip = await details.tripSummary(tripId);
+final trip = await tracking.summaries.tripSummary(tripId);
 ```
+
+Reading a summary never waits for a calculation. After an app update, totals
+of older routes may still be calculated in the background: `isPending` is then
+true, and the stored numbers are returned as they are. A
+`TrackHistoryEvent` with `TrackHistoryChangeKind.updated` follows, at most one
+a second; its `trackId` is null when several routes changed. Exports wait for
+the final numbers.
 
 `RouteSummary` carries the measured distance, accepted and rejected point
 counts, segments, first and newest fix times, and these values:
 
 | Value | Meaning |
 |---|---|
-| `recording` | Time inside the route's segments, pauses excluded; while recording, up to the newest fix |
+| `recording` | Time the route was recorded: each segment from its start to its newest fix, and stops in full. Time the phone did not record is left out |
 | `stopped`, `stopCount` | Time at the stored stops, and their number |
 | `moving` | `recording` less `stopped` |
-| `paused`, `elapsed` | Time paused, and start to end with pauses |
+| `elapsed` | From start to end. A route ends when it was ended, not when the app opened again |
+| `paused` | `elapsed` less `recording`: paused, or nothing was recorded |
 | `maxSpeedMetersPerSecond` | Fastest Doppler speed of an accepted fix with speed accuracy of 2 m/s or better, or unreported |
 | `averageMovingSpeedMetersPerSecond` | Distance over moving time |
-| `stepCount` | Steps counted while the route recorded; null when not counted |
+| `stepCount` | Steps counted while the route recorded; 0 when the counter ran and nobody walked, null when nothing counted |
 | `stepCountStoppedAt` | When the step counter stopped counting while the person walked: the count is incomplete from then, never estimated; null when complete |
 | `correctedDistanceMeters` | The distance under the current rules, for a route recorded under older ones and reviewed (see below); null otherwise |
 | `displayDistanceMeters` | The distance to show: `correctedDistanceMeters` when present, otherwise `distanceMeters` |
@@ -289,8 +298,9 @@ too.
 route should report the same stops, distance, quality events and visible
 gaps; the rules behind quality policy 5 and continuity policy 4 make them do
 so. A completed route recorded under older rules is decided again under the
-current ones, in the background after the client opens and when it is first
-read, and the review is stored beside what the route recorded: its stops,
+current ones in the background, and the review is stored beside what the route
+recorded. A route somebody looks at goes first; until it is done, a read
+returns what is stored. Its stops,
 gaps, quality runs and step decisions come from the review, and
 `correctedDistanceMeters` reports its distance. The route's points, their
 acceptance, `distanceMeters` (the measured distance) and its uploads never
@@ -304,7 +314,7 @@ cleaned view: the newest run when it covers the route's newest point under the
 current cleaning version, otherwise a new one. It stores the cleaned distance
 in the summary, then deletes older runs. The package also prepares this view
 in the background when a route completes and when a map asks for it, so most
-calls find it ready. A map load (`TrackingMapController`) never derives it.
+calls find it ready. A map load (`tracking.maps`) never derives it.
 
 ## Steps
 
@@ -347,8 +357,7 @@ Raw point coordinates are immutable. To create a separately versioned,
 post-capture smoothed route, use the additive geometry capability:
 
 ```dart
-final geometry = tracking as TrackingGeometryController;
-final run = await geometry.deriveGeometry(
+final run = await tracking.geometry.deriveGeometry(
   completedTrackId,
   request: const DerivedGeometryRequest(
     name: 'display_smoothing',
@@ -357,7 +366,7 @@ final run = await geometry.deriveGeometry(
   ),
 );
 
-final mapBundle = await geometry.loadTrackGeometry(
+final mapBundle = await tracking.geometry.loadTrackGeometry(
   completedTrackId,
   geometry: TrackGeometrySelection.derived(run.id),
 );
@@ -374,7 +383,7 @@ hold existed. Runs record the version they applied; derive again when
 export a track's cleaned view:
 
 ```dart
-final cleaned = await geometry.deriveGeometry(
+final cleaned = await tracking.geometry.deriveGeometry(
   trackId,
   request: const DerivedGeometryRequest(
     name: 'cleaned',

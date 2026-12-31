@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
+import 'package:flutter_background_location_tracker/flutter_background_location_tracker_advanced.dart';
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker_testing.dart';
 import 'package:flutter_background_location_tracker/src/storage/sqlite_track_repository.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -108,11 +108,29 @@ void main() {
       await stay(930, 1300, north: 200);
       expect(await harness.repository.listTrackStops(trackId), hasLength(3));
     });
+
+    test('a fix elsewhere does not lengthen the stop a route ends with',
+        () async {
+      final repository = harness.repository;
+      await repository.appendPoint(fix(trackId, 0));
+      await repository.appendPointWithStop(held(trackId, 330), null, open(5));
+      await repository.appendPoint(fix(trackId, 900,
+          accepted: false, north: 4000, reason: 'poor_accuracy'));
+      harness.now = t0.add(const Duration(seconds: 1000));
+      await repository.completeTrack(trackId, reason: 'finished');
+      final stop = (await repository.listTrackStops(trackId)).single;
+      expect(stop.endedAt, t0.add(const Duration(seconds: 330)));
+    });
   });
 
   group('summary', () {
     test('kept live as a route records, equal to a full recompute', () async {
-      final run = await StopReplay.start(t0, config: const TrackingConfig());
+      // The current rules, in a file the test can also open itself.
+      final run = await StopReplay.start(
+        t0,
+        config: const TrackingConfig(),
+        qualityPolicy: 5,
+      );
       final walk = syntheticWalk(
         trackId: run.trackId,
         from: -150,
@@ -149,24 +167,63 @@ void main() {
       expect(live.stopsSource, TrackStopSource.recorded);
       expect(live.acceptedPointCount, greaterThan(40));
 
-      await repository.refreshRouteSummary(run.trackId);
-      final recomputed = (await repository.routeSummary(run.trackId))!;
-      expect(recomputed.recording, live.recording);
-      expect(recomputed.stopped, live.stopped);
-      expect(recomputed.moving, live.moving);
-      expect(recomputed.stopCount, live.stopCount);
-      expect(recomputed.maxSpeedMetersPerSecond, live.maxSpeedMetersPerSecond);
-      expect(recomputed.qualityEventCount, live.qualityEventCount);
-      expect(recomputed.stopEvidenceRunCount, live.stopEvidenceRunCount);
-      expect(recomputed.visibleGapCount, live.visibleGapCount);
-      expect(recomputed.firstFixAt, live.firstFixAt);
-      expect(recomputed.lastFixAt, live.lastFixAt);
+      // Every field, as the fault matrix and the batch tests ask it.
+      expect(
+          await totalsThatDiffer(repository, <String>[run.trackId]), isEmpty);
 
       final bundle = await repository.loadTrackBundle(run.trackId);
       expect(bundle.summary?.stopCount, 1);
+
+      // The check itself: totals somebody wrote wrong are named.
+      final raw = await databaseFactoryFfi.openDatabase(
+        run.databasePath!,
+        options: OpenDatabaseOptions(singleInstance: false),
+      );
+      await raw.rawUpdate(
+        'UPDATE track_summaries SET stop_count = stop_count + 1, '
+        'recording_ms = recording_ms + 1000, max_speed_mps = NULL '
+        'WHERE track_id = ?',
+        <Object?>[run.trackId],
+      );
+      await raw.close();
+      expect(
+        (await totalsThatDiffer(repository, <String>[run.trackId]))
+            .map((difference) => difference.split(':').first),
+        <String>[
+          '${run.trackId} recording',
+          '${run.trackId} stops',
+          '${run.trackId} maxSpeed',
+        ],
+      );
+
+      // The recalculation takes these from the route's own row, so they are
+      // counted again from the fixes.
+      final again = await databaseFactoryFfi.openDatabase(
+        run.databasePath!,
+        options: OpenDatabaseOptions(singleInstance: false),
+      );
+      await again.rawUpdate(
+        'UPDATE tracks SET accepted_point_count = accepted_point_count + 1, '
+        'rejected_point_count = rejected_point_count + 2, '
+        'segment_count = segment_count + 1, '
+        'total_distance_m = total_distance_m + 5 '
+        'WHERE id = ?',
+        <Object?>[run.trackId],
+      );
+      expect(
+        (await totalsThatDiffer(repository, <String>[run.trackId]))
+            .map((difference) => difference.split(':').first),
+        containsAll(<String>[
+          '${run.trackId} acceptedPoints',
+          '${run.trackId} rejectedPoints',
+          '${run.trackId} segments',
+          '${run.trackId} distance',
+        ]),
+      );
+      await again.close();
     });
 
-    test('pausing ends the recording time; Trip totals cover the legs',
+    test('a paused route keeps its recording time; Trip totals cover the legs',
         () async {
       final harness = RepositoryHarness()..now = t0;
       await harness.initialize();
@@ -184,7 +241,8 @@ void main() {
       harness.now = t0.add(const Duration(seconds: 120));
       await repository.pauseTrack(trackId, reason: 'break');
       final paused = (await repository.routeSummary(trackId))!;
-      expect(paused.recording, const Duration(seconds: 120));
+      // Up to the newest fix: nothing says what happened after it.
+      expect(paused.recording, const Duration(seconds: 65));
       expect(paused.maxSpeedMetersPerSecond, 1.6);
       expect(paused.distanceMeters, greaterThan(70));
 
@@ -194,6 +252,138 @@ void main() {
       expect(trip.distanceMeters, paused.distanceMeters);
       expect(trip.stepCount, isNull);
     });
+  });
+
+  group('recording time', () {
+    late RepositoryHarness harness;
+    late SqliteTrackRepository repository;
+    late String trackId;
+
+    setUp(() async {
+      harness = RepositoryHarness()..now = t0;
+      await harness.initialize();
+      repository = harness.repository;
+      trackId = await harness.createActiveTrack(trackId: 'time');
+    });
+    tearDown(() => repository.close());
+
+    /// Location came back after hours: the route goes on in a new segment.
+    const continues = TrackingContinuityDecision(
+      cause: TrackingGapCause.permissionOrServiceLoss,
+      treatment: TrackingGapTreatment.startNewSegment,
+      excludeConnectorFromMeasuredDistance: true,
+      policyVersion: 4,
+    );
+
+    /// The live totals, which a full recompute must not change.
+    Future<RouteSummary> summary() async {
+      final live = (await repository.routeSummary(trackId))!;
+      await repository.refreshRouteSummary(trackId);
+      final recomputed = (await repository.routeSummary(trackId))!;
+      expect(recomputed.recording, live.recording);
+      expect(recomputed.moving, live.moving);
+      expect(recomputed.stopped, live.stopped);
+      return live;
+    }
+
+    test('leaves out the hours the phone waited for location', () async {
+      await repository.appendPoint(fix(trackId, 0));
+      await repository.appendPoint(fix(trackId, 60, north: 80));
+      await repository.appendPointWithContinuity(
+        fix(trackId, 3 * 3600, north: 500),
+        continues,
+      );
+      await repository.appendPoint(fix(trackId, 3 * 3600 + 30, north: 540));
+
+      final bundle = await repository.loadTrackBundle(trackId);
+      expect(bundle.segments, hasLength(2));
+      expect(
+        bundle.segments.first.segment.endedAt,
+        t0.add(const Duration(seconds: 60)),
+      );
+      final totals = await summary();
+      expect(totals.recording, const Duration(seconds: 90));
+      expect(totals.moving, const Duration(seconds: 90));
+    });
+
+    test('counts a stop in full, also while nothing was recorded', () async {
+      await repository.appendPoint(fix(trackId, 0));
+      await repository.appendPoint(fix(trackId, 60, north: 80));
+      await repository.appendPointWithStop(
+        held(trackId, 600, north: 80),
+        null,
+        open(60, north: 80),
+      );
+      // The phone was off for two hours and never moved.
+      await repository.appendPointWithStop(
+        fix(trackId, 7800, north: 200),
+        continues,
+        const TrackStopClose(departure: true),
+      );
+      await repository.appendPoint(fix(trackId, 7860, north: 280));
+
+      final totals = await summary();
+      expect(totals.stopped, const Duration(seconds: 7740));
+      expect(totals.recording, const Duration(seconds: 7860));
+      expect(totals.moving, const Duration(seconds: 120));
+    });
+
+    test('counts both sides of a clock that was set back', () async {
+      await repository.appendPoint(fix(trackId, 3600));
+      await repository.appendPoint(fix(trackId, 3660, north: 80));
+      await repository.appendPoint(fix(trackId, 1000, accepted: false));
+      await repository.appendPointWithContinuity(
+        fix(trackId, 1010, north: 90),
+        continues,
+      );
+      await repository.appendPoint(fix(trackId, 1070, north: 170));
+      harness.now = t0.add(const Duration(seconds: 1080));
+      await repository.completeTrack(trackId, reason: 'finished');
+
+      final bundle = await repository.loadTrackBundle(trackId);
+      expect(
+        bundle.segments.first.segment.endedAt,
+        t0.add(const Duration(seconds: 3660)),
+      );
+      // The route started an hour before its first fix.
+      expect(
+        (await summary()).recording,
+        const Duration(seconds: 3660 + 60),
+      );
+    });
+  });
+
+  test('recording time of a route stored by an older build is corrected',
+      () async {
+    final directory = await Directory.systemTemp.createTemp('fbl-time-');
+    addTearDown(() => directory.delete(recursive: true));
+    final path = '${directory.path}/route.sqlite';
+    final older = RepositoryHarness(path: path)..now = t0;
+    await older.initialize();
+    final trackId = await older.createActiveTrack(trackId: 'older');
+    await older.repository.appendPoint(fix(trackId, 0));
+    await older.repository.appendPoint(fix(trackId, 60, north: 80));
+    await older.repository.interruptTrack(trackId, reason: 'noticed_later');
+    await older.repository.close();
+    // It stored when the interruption was noticed, the next morning.
+    final noticed = const Duration(hours: 9);
+    final database = await databaseFactoryFfi.openDatabase(path);
+    await database.update('track_segments', <String, Object?>{
+      'ended_at': t0.add(noticed).toIso8601String(),
+    });
+    await database.update('track_summaries', <String, Object?>{
+      'summary_version': 2,
+      'recording_ms': noticed.inMilliseconds,
+      'moving_ms': noticed.inMilliseconds,
+    });
+    await database.close();
+
+    final newer = RepositoryHarness(path: path)..now = t0.add(noticed);
+    await newer.initialize();
+    addTearDown(newer.repository.close);
+    final totals = (await newer.repository.routeSummary(trackId))!;
+    expect(totals.recording, const Duration(seconds: 60));
+    expect(totals.moving, const Duration(seconds: 60));
   });
 
   test('ending the day closes a current stop', () async {
@@ -286,6 +476,7 @@ void main() {
 
       final upgraded = open16();
       await upgraded.initialize();
+      await upgraded.backgroundSummaryRefresh;
       final stops = await upgraded.listTrackStops(trackId);
       expect(stops, hasLength(1));
       expect(stops.single.endedAt, t0.add(const Duration(seconds: 820)));
@@ -299,7 +490,7 @@ void main() {
         path,
         options: OpenDatabaseOptions(singleInstance: false),
       );
-      expect(await inspected.getVersion(), 20);
+      expect(await inspected.getVersion(), 21);
       expect(
         await inspected.rawQuery(
           'SELECT id FROM track_quality_runs WHERE stop_evidence IS NULL',

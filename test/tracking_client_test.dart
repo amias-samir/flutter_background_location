@@ -295,23 +295,25 @@ void main() {
     await client.dispose();
   });
 
-  test('mismatched native fixes are quarantined before acknowledgement',
+  test('a fix of another route is set aside under that route, never this one',
       () async {
     final harness = RepositoryHarness();
     await harness.initialize();
+    final foreign = await harness.createActiveTrack(trackId: 'foreign-track');
+    await harness.repository.pauseTrack(foreign, reason: 'later');
     final trackId = await harness.createActiveTrack(trackId: 'active-track');
-    final tracker = _FakeTracker()
-      ..running = true
-      ..nativeTrackId = trackId
-      ..pending.add(
-        LocationSample(
+    LocationSample fix(String eventId, String sourceTrackId) => LocationSample(
           latitude: 27.71,
           longitude: 85.31,
           capturedAt: harness.now.add(const Duration(seconds: 10)),
-          eventId: 'foreign-event',
-          trackId: 'foreign-native-track',
-        ),
-      );
+          eventId: eventId,
+          trackId: sourceTrackId,
+        );
+    final tracker = _FakeTracker()
+      ..running = true
+      ..nativeTrackId = trackId
+      ..pending.add(fix('foreign-event', foreign))
+      ..pending.add(fix('erased-event', 'erased-track'));
     final client = TrackingClient(
       trackerAdapter: tracker,
       repository: harness.repository,
@@ -322,18 +324,17 @@ void main() {
     await client.initialize();
 
     await _waitUntil(
-        () async => tracker.acknowledged.contains('foreign-event'));
-    final bundle = await harness.repository.loadTrackBundle(trackId);
-    final points = bundle.segments.expand((segment) => segment.points).toList();
-    expect(points, hasLength(1));
-    expect(points.single.accepted, isFalse);
-    expect(
-      points.single.qualityFlags,
-      TrackPointQualityFlag.nativeTrackMismatch,
+      () async => tracker.acknowledged.toSet().containsAll(
+        <String>{'foreign-event', 'erased-event'},
+      ),
     );
-    expect(points.single.rejectionReason, 'native_track_mismatch');
+    for (final id in <String>[trackId, foreign]) {
+      final bundle = await harness.repository.loadTrackBundle(id);
+      expect(bundle.segments.expand((segment) => segment.points), isEmpty);
+    }
 
     await client.completeTrack(trackId: trackId);
+    await client.completeTrack(trackId: foreign);
     await client.dispose();
   });
 
@@ -1005,7 +1006,7 @@ void main() {
     await client.dispose();
   });
 
-  test('pause intent survives failure between native stop and database update',
+  test('a pause whose answer got lost counts, because the phone stopped',
       () async {
     final harness = RepositoryHarness();
     await harness.initialize();
@@ -1020,17 +1021,6 @@ void main() {
       exportFileWriter: _MemoryWriter(),
     );
     await client.initialize();
-
-    await expectLater(
-      client.pauseTrack(trackId: trackId, operationId: 'durable-pause'),
-      throwsStateError,
-    );
-    expect((await harness.repository.getTrack(trackId))!.status,
-        TrackStatus.active);
-    expect(
-      (await harness.repository.findPendingLifecycleCommand())?.type,
-      TrackCommandType.pause,
-    );
 
     await client.pauseTrack(trackId: trackId, operationId: 'durable-pause');
     expect((await harness.repository.getTrack(trackId))!.status,
@@ -1354,7 +1344,7 @@ void main() {
     await controller.dispose();
   });
 
-  test('B1-03 runtime config update fences capture and activates an epoch',
+  test('B1-03 runtime config update activates an epoch without a pause',
       () async {
     final harness = RepositoryHarness();
     await harness.initialize();
@@ -1378,9 +1368,10 @@ void main() {
     expect(update.trackId, started.trackId);
     expect(update.epoch.epochNumber, 2);
     expect(update.epoch.resolvedConfig.accuracy, TrackingAccuracy.medium);
-    expect(tracker.pauses, <String>[started.trackId]);
+    expect(tracker.pauses, isEmpty);
     expect(tracker.configUpdates, <TrackingConfig>[updatedConfig]);
-    expect(tracker.starts, <String>[started.trackId, started.trackId]);
+    expect(tracker.starts, <String>[started.trackId]);
+    expect(controller.currentSession.isRecordingNow, isTrue);
     expect((await controller.getTrack(started.trackId))!.config.accuracy,
         TrackingAccuracy.medium);
 
@@ -1429,7 +1420,7 @@ void main() {
     await (controller as TrackingConfigurationController).updateTrackingConfig(
       const TrackingConfig(accuracy: TrackingAccuracy.medium),
     );
-    // Applying the update restarts the provider: a new capture generation.
+    // Earlier versions restarted the provider: a new capture generation.
     tracker.locations.add(fix(10, 'generation-2'));
     await acceptedPoints(2);
 
@@ -1693,6 +1684,8 @@ void main() {
       clock: () => harness.now.add(const Duration(minutes: 5)),
     );
     await client.initialize();
+    // Opening does not wait for this many fixes; the session counts them.
+    await _waitUntil(() async => tracker.pending.isEmpty);
 
     final track = (await harness.repository.getTrack(trackId))!;
     expect(track.acceptedPointCount + track.rejectedPointCount, 30);

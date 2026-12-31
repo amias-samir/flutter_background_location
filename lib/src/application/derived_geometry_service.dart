@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:isolate';
 
 import '../domain/derived_geometry.dart';
@@ -255,30 +256,38 @@ final class DerivedGeometryService {
     required String runId,
     StopEpisodeDetector? stops,
   }) async {
-    final raw = <TrackPoint>[];
     // Stop cleaning also reads the points a stop hold rejected: they are the
     // evidence of the stop on routes recorded under quality policies 2 and 3.
-    final held = <TrackPoint>[];
-    String? cursor;
-    do {
-      final page = await stream.listPointPage(
-        owner: owner,
-        trackId: snapshot.trackId,
-        segmentId: segmentId,
-        limit: pageSize,
-        cursor: cursor,
-        acceptedOnly: stops == null,
-        snapshot: snapshot,
-      );
-      for (final point in page.items) {
-        (point.accepted ? raw : held).add(point);
-      }
-      cursor = page.nextCursor;
-    } while (cursor != null);
-    // A long segment is cleaned off the calling (often UI) isolate.
-    final smoothed = raw.length < _inlineCleaningPointLimit
-        ? _cleanSegment(raw, held, stops)
-        : await _cleanSegmentInIsolate(raw, held, stops);
+    final points = <TrackPoint>[];
+    _CleaningIsolate? elsewhere;
+    final List<TrackPoint> smoothed;
+    try {
+      String? cursor;
+      do {
+        final page = await stream.listPointPage(
+          owner: owner,
+          trackId: snapshot.trackId,
+          segmentId: segmentId,
+          limit: pageSize,
+          cursor: cursor,
+          acceptedOnly: stops == null,
+          snapshot: snapshot,
+        );
+        points.addAll(page.items);
+        cursor = page.nextCursor;
+        // A long segment is cleaned off the calling (often UI) isolate.
+        if (elsewhere != null || points.length >= _inlineCleaningPointLimit) {
+          elsewhere ??= await _CleaningIsolate.start(stops);
+          elsewhere.add(points.toList(growable: false));
+          points.clear();
+        }
+      } while (cursor != null);
+      smoothed = elsewhere == null
+          ? _cleanSegment(points, stops)
+          : await elsewhere.finish();
+    } finally {
+      await elsewhere?.close();
+    }
     for (var offset = 0; offset < smoothed.length; offset += pageSize) {
       final end = (offset + pageSize).clamp(0, smoothed.length);
       await store.appendDerivedGeometryPoints(
@@ -302,21 +311,18 @@ final class DerivedGeometryService {
   /// more than the work.
   static const int _inlineCleaningPointLimit = 1000;
 
-  static Future<List<TrackPoint>> _cleanSegmentInIsolate(
-    List<TrackPoint> raw,
-    List<TrackPoint> held,
-    StopEpisodeDetector? stops,
-  ) =>
-      Isolate.run(() => _cleanSegment(raw, held, stops));
-
-  /// [raw] smoothed, with each stop [stops] detects collapsed to its robust
-  /// centre; a point too far from it keeps its raw position. The 1:1 mapping
-  /// to source points is kept.
+  /// The accepted ones of [points] smoothed, with each stop [stops] detects
+  /// collapsed to its robust centre; a point too far from it keeps its raw
+  /// position. The 1:1 mapping to source points is kept.
   static List<TrackPoint> _cleanSegment(
-    List<TrackPoint> raw,
-    List<TrackPoint> held,
+    List<TrackPoint> points,
     StopEpisodeDetector? stops,
   ) {
+    final raw = <TrackPoint>[];
+    final held = <TrackPoint>[];
+    for (final point in points) {
+      (point.accepted ? raw : held).add(point);
+    }
     final smoothed = const UncertaintyWeightedRouteSmoother().smooth(raw);
     if (stops == null) return smoothed;
     for (final stop in stops.detect(raw, heldEvidence: held)) {
@@ -651,4 +657,64 @@ abstract interface class TrackingGeometryController {
   });
 
   Future<void> deleteDerivedGeometry(String trackId, String runId);
+}
+
+/// Cleans one long segment on an isolate of its own. It gets the points page
+/// by page: copying them all at once would hold up the screen.
+final class _CleaningIsolate {
+  _CleaningIsolate._(this._answers, this._points);
+
+  final StreamIterator<Object?> _answers;
+  final SendPort _points;
+
+  static Future<_CleaningIsolate> start(StopEpisodeDetector? stops) async {
+    final port = ReceivePort();
+    final answers = StreamIterator<Object?>(port);
+    // Its end or an error is an answer too, so nobody waits forever.
+    await Isolate.spawn(
+      _work,
+      (port.sendPort, stops),
+      onError: port.sendPort,
+      onExit: port.sendPort,
+    );
+    return _CleaningIsolate._(answers, await _next(answers) as SendPort);
+  }
+
+  void add(List<TrackPoint> page) => _points.send(page);
+
+  Future<List<TrackPoint>> finish() async {
+    _points.send(null);
+    return await _next(_answers) as List<TrackPoint>;
+  }
+
+  /// Without [finish] the isolate ends without anybody waiting for it.
+  Future<void> close() {
+    _points.send(null);
+    return _answers.cancel();
+  }
+
+  static Future<Object> _next(StreamIterator<Object?> answers) async {
+    await answers.moveNext();
+    return switch (answers.current) {
+      final SendPort port => port,
+      final List<TrackPoint> cleaned => cleaned,
+      _ => throw StateError('The route could not be cleaned.'),
+    };
+  }
+
+  static Future<void> _work((SendPort, StopEpisodeDetector?) start) async {
+    final (answers, stops) = start;
+    final port = ReceivePort();
+    answers.send(port.sendPort);
+    final points = <TrackPoint>[];
+    await for (final page in port) {
+      if (page is! List<TrackPoint>) break;
+      points.addAll(page);
+    }
+    // Hands the list over without copying it.
+    Isolate.exit(
+      answers,
+      DerivedGeometryService._cleanSegment(points, stops),
+    );
+  }
 }

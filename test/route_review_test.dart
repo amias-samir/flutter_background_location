@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'stop_replay_support.dart';
+import 'test_support.dart';
 
 /// D55–D58: a route recorded under older rules is decided again under the
 /// current ones and stored beside what it recorded. Nothing recorded changes,
@@ -125,8 +126,10 @@ void main() {
       isEmpty,
       reason: 'a route is reviewed only once it has completed',
     );
-    await (run.client as TrackingTripController)
-        .endCurrentDay(operationId: 'review-end-day');
+    // Ended in the repository: ending it through the client schedules the
+    // background review, which could finish before the reads below.
+    await run.adapter.stop(trackId: run.trackId, reason: 'day_ended');
+    await repository.completeTrack(run.trackId, reason: 'day_ended');
     final track = (await repository.getTrack(run.trackId))!;
     final liveStops = await repository.listTrackStops(run.trackId);
     final liveSummary = (await repository.routeSummary(run.trackId))!;
@@ -143,9 +146,12 @@ void main() {
       reason: 'owner-scoped',
     );
 
-    // A read reviews the route first.
-    final reviewed = await (run.client as TrackingSummaryController)
+    // A read returns what is stored, and has the route reviewed.
+    final stored = await (run.client as TrackingSummaryController)
         .routeSummary(run.trackId);
+    expect(stored.isPending, isTrue);
+    expect(stored.distanceMeters, liveSummary.distanceMeters);
+    final reviewed = await finalSummary(run.client, run.trackId);
     final corrected = reviewed.correctedDistanceMeters!;
     expect(
       reviewed.distanceMeters,
@@ -217,6 +223,24 @@ void main() {
     );
   });
 
+  test('reviewing a route with an explicit capture intent keeps its stops',
+      () async {
+    final run = await StopReplay.start(
+      t0,
+      config: const TrackingConfig(captureIntent: RouteCaptureIntent.walking),
+      qualityPolicy: 4,
+    );
+    await run.replay(excursion(run.trackId));
+    await run.adapter.stop(trackId: run.trackId, reason: 'day_ended');
+    final repository = run.harness.repository;
+    await repository.completeTrack(run.trackId, reason: 'day_ended');
+
+    final reviewed = await finalSummary(run.client, run.trackId);
+    expect(await repository.awaitsReview(run.trackId), isFalse);
+    expect(reviewed.stopCount, 1, reason: 'the stay at the true place');
+    expect(await repository.listTrackStops(run.trackId), hasLength(1));
+  });
+
   test('a route recorded under the current rules needs no review', () async {
     final run = await StopReplay.start(t0, config: const TrackingConfig());
     await run.replay(
@@ -248,8 +272,7 @@ void main() {
     await run.replay(excursion(run.trackId));
     await (run.client as TrackingTripController)
         .endCurrentDay(operationId: 'crash-end-day');
-    final reviewed = await (run.client as TrackingSummaryController)
-        .routeSummary(run.trackId);
+    final reviewed = await finalSummary(run.client, run.trackId);
     final geometry = run.client as TrackingGeometryController;
     Future<List<String>> reviewRuns() async => <String>[
           for (final derived in await geometry.listDerivedGeometry(run.trackId))
@@ -266,8 +289,6 @@ void main() {
       path,
       options: OpenDatabaseOptions(singleInstance: false),
     );
-    // The client's connection may be busy with its background passes.
-    await raw.rawQuery('PRAGMA busy_timeout = 5000');
     final point = (await raw.query(
       'track_points',
       where: 'track_id = ? AND accepted = 1',
@@ -275,39 +296,29 @@ void main() {
       limit: 1,
     ))
         .single;
-    // A second connection's write can meet the client's commits; retry.
-    Future<void> retried(Future<void> Function() write) async {
-      for (var attempt = 0;; attempt += 1) {
-        try {
-          return await write();
-        } on DatabaseException catch (error) {
-          if (attempt >= 100 || error.getResultCode() != 5) rethrow;
-          await Future<void>.delayed(const Duration(milliseconds: 50));
-        }
-      }
-    }
-
-    await retried(() => raw.insert('derived_geometry_runs', <String, Object?>{
-          'id': 'abandoned-review',
-          'track_id': run.trackId,
-          'name': 'reviewed',
-          'algorithm': 'route_quality_review',
-          'algorithm_version': '1',
-          'configuration_json': '{}',
-          'source_maximum_sequence': 1,
-          'status': 'processing',
-          'point_count': 1,
-          'created_at': DateTime.utc(2030).toIso8601String(),
-        }));
-    await retried(() => raw.insert('derived_geometry_points', <String, Object?>{
-          'run_id': 'abandoned-review',
-          'source_point_id': point['id'],
-          'segment_id': point['segment_id'],
-          'sequence': point['sequence'],
-          'latitude': point['latitude'],
-          'longitude': point['longitude'],
-          'matched': 1,
-        }));
+    await retryWhileLocked(
+        () => raw.insert('derived_geometry_runs', <String, Object?>{
+              'id': 'abandoned-review',
+              'track_id': run.trackId,
+              'name': 'reviewed',
+              'algorithm': 'route_quality_review',
+              'algorithm_version': '1',
+              'configuration_json': '{}',
+              'source_maximum_sequence': 1,
+              'status': 'processing',
+              'point_count': 1,
+              'created_at': DateTime.utc(2030).toIso8601String(),
+            }));
+    await retryWhileLocked(
+        () => raw.insert('derived_geometry_points', <String, Object?>{
+              'run_id': 'abandoned-review',
+              'source_point_id': point['id'],
+              'segment_id': point['segment_id'],
+              'sequence': point['sequence'],
+              'latitude': point['latitude'],
+              'longitude': point['longitude'],
+              'matched': 1,
+            }));
     await raw.close();
     expect(await reviewRuns(), current,
         reason: 'a processing review is never listed');

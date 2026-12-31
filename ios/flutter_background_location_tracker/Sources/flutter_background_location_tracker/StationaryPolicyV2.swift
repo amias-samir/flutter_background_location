@@ -35,7 +35,8 @@ struct StationaryPolicyV2 {
     let observedAtMs: Double
   }
 
-  private struct Evidence {
+  /// Where a usable fix was, or the centre of several.
+  struct Evidence {
     let latitude: Double
     let longitude: Double
     let sigmaMeters: Double
@@ -74,6 +75,11 @@ struct StationaryPolicyV2 {
   static let reasonDoppler = "doppler"
   static let reasonSustainedDisplacement = "sustained_displacement"
   static let reasonActivityUnavailable = "activity_unavailable"
+
+  // Sampling policy 3 only.
+  static let reasonSpeedAtStop = "speed_at_stop"
+  static let reasonReturned = "returned_to_stop"
+
   static let entryMaximumAccuracyMeters = 50.0
 
   // Uncertainty model v1, mirrored from Dart `UncertaintyModel`.
@@ -89,6 +95,12 @@ struct StationaryPolicyV2 {
   let maximumAcceptedAccuracyMeters: Double
 
   private(set) var profile: Profile = .moving
+
+  /// Where the phone stands during the stationary profile, once it is known.
+  var place: Evidence? { anchor }
+
+  /// Where it stood when the stationary profile last ended.
+  private(set) var leftPlace: Evidence?
 
   /// Whether a still episode is current.
   var stillEpisodeActive: Bool { episodeStartedAtMs != nil }
@@ -218,6 +230,22 @@ struct StationaryPolicyV2 {
     return evaluate(nowMs: fix.observedAtMs)
   }
 
+  /// Back to the stop at `place`: what looked like a departure was none
+  /// (``StopSamplingPolicy``).
+  mutating func returnTo(_ place: Evidence, nowMs: Double) {
+    window.removeAll()
+    movingRun = 0
+    mediumMovingSinceMs = nil
+    candidateSinceMs = nowMs
+    episodeStartedAtMs = nowMs
+    enterStationary(place, reason: Self.reasonReturned)
+  }
+
+  /// Ends the stop at a fix that shows movement inside its radius.
+  mutating func endForSpeed(atMs: Double) {
+    _ = endEpisode(atMs: atMs, reason: Self.reasonSpeedAtStop)
+  }
+
   /// Advances time-based rules: medium Core Motion persistence, episode
   /// promotion and stationary entry.
   mutating func evaluate(nowMs: Double) -> Profile {
@@ -311,7 +339,10 @@ struct StationaryPolicyV2 {
   }
 
   private mutating func endEpisode(atMs: Double, reason: String) -> Profile {
-    if profile == .stationary { lastTransitionReason = reason }
+    if profile == .stationary {
+      lastTransitionReason = reason
+      leftPlace = anchor
+    }
     episodeStartedAtMs = nil
     candidateSinceMs = nil
     mediumMovingSinceMs = nil
@@ -326,7 +357,7 @@ struct StationaryPolicyV2 {
     return profile
   }
 
-  private func isMovingReading(_ reading: Reading) -> Bool {
+  func isMovingReading(_ reading: Reading) -> Bool {
     guard Self.movingTypes.contains(reading.type) else { return false }
     let threshold =
       reading.type == Self.automotiveType
@@ -335,7 +366,7 @@ struct StationaryPolicyV2 {
     return reading.confidence >= threshold
   }
 
-  private func evidenceOf(_ fix: Fix) -> Evidence? {
+  func evidenceOf(_ fix: Fix) -> Evidence? {
     guard let accuracy = fix.accuracyMeters, !fix.mocked, accuracy.isFinite, accuracy > 0,
       accuracy <= max(maximumAcceptedAccuracyMeters, Self.entryMaximumAccuracyMeters)
     else {
@@ -403,11 +434,21 @@ struct StationaryPolicyV2 {
     return sorted.count % 2 == 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2
   }
 
+  /// Whether `fix` can still be at `place`.
+  static func isInside(_ place: Evidence, _ fix: Evidence) -> Bool {
+    distanceMeters(place, fix)
+      <= holdRadiusMeters(anchorSigmaMeters: place.sigmaMeters, fixSigmaMeters: fix.sigmaMeters)
+  }
+
   private static func distanceMeters(_ from: Evidence, _ to: Evidence) -> Double {
+    distanceMeters(from, latitude: to.latitude, longitude: to.longitude)
+  }
+
+  static func distanceMeters(_ from: Evidence, latitude: Double, longitude: Double) -> Double {
     let phi1 = from.latitude * .pi / 180
-    let phi2 = to.latitude * .pi / 180
+    let phi2 = latitude * .pi / 180
     let deltaPhi = phi2 - phi1
-    let deltaLambda = (to.longitude - from.longitude) * .pi / 180
+    let deltaLambda = (longitude - from.longitude) * .pi / 180
     let h = sin(deltaPhi / 2) * sin(deltaPhi / 2)
       + cos(phi1) * cos(phi2) * sin(deltaLambda / 2) * sin(deltaLambda / 2)
     return 2 * earthRadiusMeters * asin(min(1, h.squareRoot()))

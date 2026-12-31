@@ -1,4 +1,7 @@
+import 'dart:convert';
+
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
+import 'package:flutter_background_location_tracker/src/domain/persisted_tracking_config.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -27,8 +30,8 @@ void main() {
     expect(config.locationAccuracy, TrackingAccuracy.precised);
     expect(config.movingInterval, const Duration(seconds: 5));
     expect(config.movingDistanceFilterMeters, 5);
-    expect(config.stationaryInterval, const Duration(seconds: 20));
-    expect(config.stationaryDistanceFilterMeters, 20);
+    expect(config.stationaryInterval, const Duration(seconds: 15));
+    expect(config.stationaryDistanceFilterMeters, 10);
     expect(config.maximumAcceptedAccuracyMeters, 20);
     expect(config.maximumProviderFixAge, const Duration(minutes: 5));
     expect(config.movingConfirmationCount, 1);
@@ -58,8 +61,8 @@ void main() {
       TrackingAccuracy.high: (
         Duration(seconds: 5),
         5,
-        Duration(seconds: 20),
-        20,
+        Duration(seconds: 15),
+        10,
         20.0,
         TrackingAccuracy.precised,
       ),
@@ -180,17 +183,58 @@ void main() {
     expect(restored.toMap()['desiredAccuracy'], 'precised');
   });
 
-  test('iOS termination recovery is explicit and round-trips', () {
-    const defaultConfig = TrackingConfig();
-    const recoveryConfig = TrackingConfig(
-      iosTerminationRecoveryMode: IosTerminationRecoveryMode.significantChange,
-    );
+  test('notification button labels are optional and round-trip', () {
+    const defaults = TrackingConfig();
+    expect(defaults.toMap(), isNot(contains('notificationPauseLabel')));
+    expect(defaults.toMap(), isNot(contains('notificationStopLabel')));
 
-    expect(defaultConfig.iosTerminationRecoveryMode,
-        IosTerminationRecoveryMode.interrupted);
+    const labelled = TrackingConfig(
+      androidNotificationPauseLabel: 'Pausieren',
+      androidNotificationStopLabel: 'Tag beenden',
+    );
+    final restored = TrackingConfig.fromJson(labelled.toJson());
+    expect(restored.androidNotificationPauseLabel, 'Pausieren');
+    expect(restored.androidNotificationStopLabel, 'Tag beenden');
     expect(
-      TrackingConfig.fromJson(recoveryConfig.toJson())
+      restored.copyWith(androidNotificationTitle: 'x').toMap(),
+      containsPair('notificationStopLabel', 'Tag beenden'),
+    );
+    expect(
+      const TrackingConfig(androidNotificationStopLabel: ' ').validate,
+      throwsA(isA<TrackingConfigurationException>()),
+    );
+  });
+
+  test('new routes restart by themselves on iOS; stored ones keep theirs', () {
+    const defaults = TrackingConfig();
+    expect(
+      defaults.iosTerminationRecoveryMode,
+      IosTerminationRecoveryMode.significantChange,
+    );
+    for (final mode in IosTerminationRecoveryMode.values) {
+      final config = TrackingConfig(iosTerminationRecoveryMode: mode);
+      expect(
+        TrackingConfig.fromJson(config.toJson()).iosTerminationRecoveryMode,
+        mode,
+      );
+      expect(
+        decodePersistedTrackingConfig(config.toJson())
+            .iosTerminationRecoveryMode,
+        mode,
+      );
+    }
+
+    // The key used to be left out for the default of its time.
+    final older = Map<String, Object?>.of(defaults.toMap())
+      ..remove('iosTerminationRecoveryMode');
+    expect(
+      decodePersistedTrackingConfig(jsonEncode(older))
           .iosTerminationRecoveryMode,
+      IosTerminationRecoveryMode.interrupted,
+    );
+    // A map from the host resolves like the constructor.
+    expect(
+      TrackingConfig.fromMap(older).iosTerminationRecoveryMode,
       IosTerminationRecoveryMode.significantChange,
     );
   });
@@ -233,7 +277,7 @@ void main() {
     expect(config.locationAccuracy, TrackingAccuracy.precised);
     expect(config.movingInterval, const Duration(seconds: 12));
     expect(config.movingDistanceFilterMeters, 5);
-    expect(config.stationaryInterval, const Duration(seconds: 20));
+    expect(config.stationaryInterval, const Duration(seconds: 15));
     expect(config.stationaryDistanceFilterMeters, 45);
     expect(config.maximumAcceptedAccuracyMeters, 20);
   });

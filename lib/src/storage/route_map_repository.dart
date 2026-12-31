@@ -56,7 +56,6 @@ final class RouteMapLegSource {
     this.summary,
     this.reviewRunId,
     this.cleanedRun,
-    this.awaitsReview = false,
   })  : segments = List<TrackSegment>.unmodifiable(segments),
         stops = List<TrackStop>.unmodifiable(stops),
         gaps = List<TrackingContinuityGap>.unmodifiable(gaps),
@@ -83,12 +82,6 @@ final class RouteMapLegSource {
   /// The newest completed stop-aware cleaning run under the current
   /// cleaning version, if any. It may end before [upperSequence].
   final DerivedGeometryRun? cleanedRun;
-
-  /// Whether the route still waits for a review under the current rules.
-  final bool awaitsReview;
-
-  /// Whether the route's stops are still to be derived.
-  bool get stopsPending => summary?.stopsSource == TrackStopSource.pending;
 }
 
 /// A map point and, for a cleaned view, its cleaned coordinates.

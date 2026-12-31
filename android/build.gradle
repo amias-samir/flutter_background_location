@@ -55,6 +55,11 @@ android {
         main.java.srcDirs += "src/main/kotlin"
     }
 
+    testOptions {
+        // State-store tests pass a stub Context they never call.
+        unitTests.returnDefaultValues = true
+    }
+
     dependencies {
         implementation "androidx.core:core-ktx:1.13.1"
         implementation "com.google.android.gms:play-services-location:21.3.0"

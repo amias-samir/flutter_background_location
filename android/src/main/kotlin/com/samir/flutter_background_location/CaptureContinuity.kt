@@ -15,6 +15,14 @@ internal data class CaptureSessionEvidence(
     }
 
     companion object {
+        // Values of `captureStartReason` in the status.
+        const val REASON_NEW_TRACK = "new_track"
+        const val REASON_RESUME = "resume"
+        const val REASON_PROCESS_RECOVERY = "process_recovery"
+
+        /** The phone withheld location for a while and gives it again. */
+        const val REASON_ACCESS_RESTORED = "access_restored"
+
         fun create(
             startReason: String,
             startedAt: Long = System.currentTimeMillis(),
@@ -24,6 +32,37 @@ internal data class CaptureSessionEvidence(
             startedAt = startedAt,
             startReason = startReason,
         )
+    }
+}
+
+/** Whether a provider fix names a place at all; some chipsets send NaN. */
+internal object FixCoordinates {
+    fun areValid(latitude: Double, longitude: Double): Boolean =
+        latitude in -90.0..90.0 && longitude in -180.0..180.0
+}
+
+/** When a fix was captured, on the phone's own clock. */
+internal object FixCaptureTime {
+    /**
+     * [receivedAtMs] less the fix's age on the steady clock.
+     *
+     * A provider may stamp fixes with satellite time and others with the
+     * phone's, and the phone's clock can change between capture and delivery:
+     * such a fix looked minutes old, or in the future, and was rejected. The
+     * steady clock says how old it really is. [providerTimeMs] is used only
+     * when the provider gives no steady time.
+     */
+    fun ofFix(
+        providerTimeMs: Long,
+        fixNanos: Long,
+        receivedAtMs: Long,
+        receivedNanos: Long,
+    ): Long {
+        val ageNanos = receivedNanos - fixNanos
+        if (fixNanos <= 0L || ageNanos < 0L) {
+            return providerTimeMs.takeIf { it > 0L } ?: receivedAtMs
+        }
+        return receivedAtMs - ageNanos / 1_000_000L
     }
 }
 

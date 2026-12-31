@@ -144,6 +144,156 @@ abstract interface class NativeRecordingDetailAdapter {
   void applyRecordingDetail(RouteRecordingDetail detail);
 }
 
+/// Optional adapter capability (`route_backup_control`): keeps the route
+/// database in or out of the phone's backup.
+abstract interface class RouteBackupAdapter {
+  /// Where to open the database whose usual place is [path].
+  ///
+  /// Android keeps it in the no-backup folder and moves an existing one there
+  /// once; whatever goes wrong, the answer is the place the routes are in.
+  Future<String> prepareRouteDatabase({
+    required String path,
+    required bool includeInBackup,
+  });
+
+  /// Marks the files of the open database at [path]. SQLite creates some of
+  /// them at every open, so this follows each one.
+  Future<void> applyRouteDatabaseBackup({
+    required String path,
+    required bool includeInBackup,
+  });
+}
+
+/// Where the phone keeps the route database, and whether that is where the
+/// host's backup choice wants it.
+final class RouteDatabasePlacement {
+  const RouteDatabasePlacement({
+    required this.path,
+    this.backupProtected = true,
+    this.reason,
+    this.routesLost = false,
+  });
+
+  /// Where to open the database.
+  final String path;
+
+  /// Whether the file lies, or is marked, as the backup choice asks.
+  final bool backupProtected;
+
+  /// Stable code for why it is not [backupProtected]: `open_elsewhere`,
+  /// `log_not_settled`, `rename_failed`, `protected_data_unavailable` or
+  /// `mark_failed`.
+  final String? reason;
+
+  /// Whether the database that was here is gone and nothing of it could be
+  /// kept: Android deleted it at a damaged page, and the copy the phone tried
+  /// to write out failed or the app ended first. True until the app has
+  /// opened the new one.
+  final bool routesLost;
+}
+
+/// Optional adapter capability (`route_database_status`): what
+/// [RouteBackupAdapter.prepareRouteDatabase] does, and whether it worked.
+abstract interface class RouteDatabaseStatusAdapter {
+  Future<RouteDatabasePlacement> placeRouteDatabase({
+    required String path,
+    required bool includeInBackup,
+  });
+}
+
+/// Optional adapter capability (`route_database_check`): finding damage in the
+/// route database before a read stumbles over it.
+///
+/// `prepareRouteDatabase` checks the database once a day before it is opened,
+/// whatever its size. A check that takes longer than the app waits is given
+/// up and done again while the app runs.
+abstract interface class RouteDatabaseCheckAdapter {
+  /// Whether SQLite finds damage in the open database at [path]. It reads the
+  /// whole file on a connection of its own, unless that was done within the
+  /// last day; the answer is false then.
+  Future<bool> isRouteDatabaseDamaged(String path);
+
+  /// Moves the closed, damaged database at [path] aside, as
+  /// `prepareRouteDatabase` does; returns whether the place is free.
+  Future<bool> setAsideRouteDatabase(String path);
+
+  /// Says that the app closes the database at [path] next
+  /// (`route_database_closing`).
+  ///
+  /// Android's own error handler deletes a database at the first damaged
+  /// page a read comes across. The phone keeps the file from
+  /// `prepareRouteDatabase` on and writes out what is deleted while the app
+  /// uses it, whatever a check finds. A file that goes after this call the
+  /// app deleted itself, and it stays deleted unless SQLite finds damage.
+  Future<void> routeDatabaseClosing(String path);
+}
+
+/// Optional adapter capability (`storage_report`): how many bytes the phone
+/// has free, and how many the files in the export folder take up.
+abstract interface class StorageReportAdapter {
+  /// A part the phone does not know is null. Apple forbids sending the free
+  /// space, or anything derived from it, off the phone.
+  Future<({int? freeBytes, int? exportBytes})> storageReport({
+    required String exportDirectoryName,
+  });
+}
+
+/// Fixes native code journaled in one capture generation of a route.
+final class JournaledFixCount {
+  const JournaledFixCount({
+    required this.captureGenerationId,
+    required this.count,
+  });
+
+  final String captureGenerationId;
+
+  /// Every fix ever written to the journal, acknowledged or not.
+  final int count;
+}
+
+/// Optional adapter capability (`journaled_fix_counts`): how many fixes native
+/// code recorded of a route, so that Dart can tell whether each one arrived.
+abstract interface class JournaledFixCountAdapter {
+  /// One count per capture generation of [trackId]. A missing generation is
+  /// unknown, not zero: an older native build or a repaired journal.
+  Future<List<JournaledFixCount>> journaledFixCounts(String trackId);
+}
+
+/// Optional adapter capability (`device_report`): the device, its system and
+/// why the system last ended the app, for support reports. It holds no IDs,
+/// coordinates or free text from the system.
+abstract interface class DeviceReportAdapter {
+  Future<Map<String, Object?>> deviceReport();
+}
+
+/// Optional adapter capability (`recording_days_clear`): forgets the days a
+/// [DeviceReportAdapter] lists under `recordingDays`. They say when somebody
+/// recorded, so they go when that person erases everything.
+abstract interface class RecordingDaysAdapter {
+  Future<void> clearRecordingDays();
+}
+
+/// Optional adapter capability: phones whose recording notification names its
+/// Stop button by what it does, "End day" during a multi-day Trip and "Finish"
+/// for any other route, unless the app named the button itself.
+abstract interface class StopMeaningAdapter {
+  /// Whether Stop in the notification of [trackId] ends a day of a Trip.
+  ///
+  /// Not a call to the phone: it goes along with the next start, resume or
+  /// settings of that route.
+  void noteStopMeaning(String trackId, {required bool endsDay});
+}
+
+/// Optional adapter capability (`processor_hold`): keeps the phone awake for
+/// one upload while a route records. Android may let it sleep in between.
+abstract interface class ProcessorHoldAdapter {
+  /// What to give [releaseProcessor], or null when nothing needs to be held.
+  /// The phone ends a hold by itself after 30 seconds.
+  Future<int?> holdProcessor();
+
+  Future<void> releaseProcessor(int hold);
+}
+
 /// Optional destructive native-journal capability used by confirmed erase.
 abstract interface class TrackScopedNativeDataAdapter {
   Future<int> clearNativeTrackData(String trackId);

@@ -18,6 +18,11 @@ abstract final class TrackPointQualityFlag {
   /// Quality policy 3: rejected while a stop was current. Such rejections are
   /// expected stop evidence, not a quality gap in the route.
   static const int duringStop = 1 << 7;
+
+  /// The first fix after the phone withheld location: it was switched off, not
+  /// permitted, or stopped by the battery saver. Says nothing about the fix
+  /// itself.
+  static const int afterCaptureBlock = 1 << 8;
 }
 
 final class TrackPoint {
@@ -71,6 +76,7 @@ final class TrackPoint {
     this.screenInteractive,
     this.batterySaverActive,
     this.motionEvidenceId,
+    this.isProducedByAccessory,
   });
 
   final String id;
@@ -107,6 +113,10 @@ final class TrackPoint {
   final bool? screenInteractive;
   final bool? batterySaverActive;
   final String? motionEvidenceId;
+
+  /// See [LocationSample.isProducedByAccessory]; null on rows stored before
+  /// route database schema 21.
+  final bool? isProducedByAccessory;
   final MotionState motionState;
   final String? provider;
   final bool isMocked;
@@ -204,6 +214,7 @@ final class TrackPoint {
         screenInteractive: screenInteractive,
         batterySaverActive: batterySaverActive,
         motionEvidenceId: motionEvidenceId,
+        isProducedByAccessory: isProducedByAccessory,
         motionState: motionState,
         provider: provider,
         isMocked: isMocked,
@@ -268,6 +279,7 @@ final class TrackPoint {
         screenInteractive: _nullableBool(row['screen_interactive']),
         batterySaverActive: _nullableBool(row['battery_saver_active']),
         motionEvidenceId: row['motion_evidence_id'] as String?,
+        isProducedByAccessory: _nullableBool(row['produced_by_accessory']),
         motionState: MotionState.values.firstWhere(
           (state) => state.name == row['motion_state'],
           orElse: () => MotionState.unknown,

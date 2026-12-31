@@ -8,29 +8,42 @@ import 'stop_replay_support.dart';
 
 /// The 2026-10-24 two-phone field test as a regression test, with generated
 /// coordinates: one walk recorded by two phones that differ the way the two
-/// Xiaomi phones did. The five-minute minimum gives both the same stops and nearly
-/// the same distance.
+/// Xiaomi phones did. Both must record the same stops and nearly the same
+/// distance.
 ///
-/// The truth: walk 300 m east, stop 4 minutes, walk 200 m, stop 3.5 minutes,
-/// walk 200 m. Phone A samples every 10 s with a precise Doppler speed and
+/// The truth: walk 300 m east, stop, walk 200 m, stop, walk 200 m, once with
+/// stops shorter than the five-minute minimum and once with longer ones.
+/// Phone A samples every 10 s with a precise Doppler speed and
 /// falls silent at the second stop until shortly after leaving it. Phone B
 /// samples every 6 s, runs 5 m to one side, and after a 24 s silence on
 /// arrival at the first stop reports three wrong fixes 100–140 m away.
 void main() {
+  group('stops of 4 and 3.5 minutes', () => _twoPhones(240, 210, stops: 0));
+  group('stops of 7 and 6.5 minutes', () => _twoPhones(420, 390, stops: 2));
+}
+
+void _twoPhones(int firstStop, int secondStop, {required int stops}) {
   final t0 = DateTime.utc(2026, 10, 24, 3);
   const walkSpeed = 1.25;
+  const arrive1 = 240;
+  final leave1 = arrive1 + firstStop;
+  final arrive2 = leave1 + 160;
+  final leave2 = arrive2 + secondStop;
+  final end = leave2 + 160;
 
   /// Truth: where the person is at [second], in metres east.
   double eastAt(double second) {
-    if (second <= 240) return -300 + walkSpeed * second;
-    if (second <= 480) return 0;
-    if (second <= 640) return walkSpeed * (second - 480);
-    if (second <= 850) return 200;
-    return 200 + walkSpeed * (second - 850);
+    if (second <= arrive1) return -300 + walkSpeed * second;
+    if (second <= leave1) return 0;
+    if (second <= arrive2) return walkSpeed * (second - leave1);
+    if (second <= leave2) return 200;
+    return 200 + walkSpeed * (second - leave2);
   }
 
   bool walkingAt(double second) =>
-      second < 240 || (second > 480 && second < 640) || second > 850;
+      second < arrive1 ||
+      (second > leave1 && second < arrive2) ||
+      second > leave2;
 
   LocationSample fix(
     String trackId,
@@ -79,10 +92,10 @@ void main() {
 
   SyntheticTrackingRoute phoneA(String trackId) {
     final fixes = <LocationSample>[];
-    for (var second = 0; second <= 1010; second += 10) {
+    for (var second = 0; second <= end; second += 10) {
       // Silent at the second stop after its first two fixes, until shortly
       // after leaving it.
-      if (second > 660 && second < 870) continue;
+      if (second > arrive2 + 20 && second < leave2 + 20) continue;
       final walking = walkingAt(second.toDouble());
       fixes.add(
         fix(
@@ -107,7 +120,7 @@ void main() {
   SyntheticTrackingRoute phoneB(String trackId) {
     const offset = 5.0;
     final fixes = <LocationSample>[];
-    for (var second = 0; second <= 1008; second += 6) {
+    for (var second = 0; second <= end; second += 6) {
       // Silent for 24 s after its last moving fix before the first stop,
       // while its last walking reading is still fresh.
       if (second > 234 && second < 258) continue;
@@ -133,7 +146,7 @@ void main() {
         continue;
       }
       final walking = walkingAt(second.toDouble());
-      final secondStop = second > 640 && second <= 850;
+      final atSecondStop = second > arrive2 && second <= leave2;
       fixes.add(
         fix(
           trackId,
@@ -148,10 +161,10 @@ void main() {
               : (second.isEven ? 2.9 : 1.8),
           activity: walking
               ? TrackingActivityType.walking
-              : secondStop
+              : atSecondStop
                   ? TrackingActivityType.stationary
                   : TrackingActivityType.unknown,
-          confidence: walking ? 90 : (secondStop ? 90 : 40),
+          confidence: walking ? 90 : (atSecondStop ? 90 : 40),
         ),
       );
     }
@@ -180,8 +193,28 @@ void main() {
 
     final stopsA = await a.harness.repository.listTrackStops(a.trackId);
     final stopsB = await b.harness.repository.listTrackStops(b.trackId);
-    expect(stopsA, isEmpty, reason: 'both pauses are under five minutes');
-    expect(stopsB, isEmpty, reason: 'both pauses are under five minutes');
+    expect(stopsA, hasLength(stops), reason: 'phone A');
+    expect(stopsB, hasLength(stops), reason: 'phone B');
+    for (var index = 0; index < stops; index += 1) {
+      expect(
+        stopsA[index].startedAt.difference(stopsB[index].startedAt).abs(),
+        lessThanOrEqualTo(const Duration(seconds: 60)),
+        reason: 'stop ${index + 1} starts together',
+      );
+      expect(
+        stopsA[index].endedAt!.difference(stopsB[index].endedAt!).abs(),
+        lessThanOrEqualTo(const Duration(seconds: 60)),
+        reason: 'stop ${index + 1} ends together',
+      );
+      final truth = index == 0 ? firstStop : secondStop;
+      for (final stop in <TrackStop>[stopsA[index], stopsB[index]]) {
+        expect(
+          stop.endedAt!.difference(stop.startedAt).inSeconds,
+          closeTo(truth, 60),
+          reason: 'stop ${index + 1} is as long as it was',
+        );
+      }
+    }
 
     final distanceA =
         (await a.harness.repository.getTrack(a.trackId))!.totalDistanceMeters;
@@ -192,11 +225,16 @@ void main() {
 
     final summaryA = (await a.harness.repository.routeSummary(a.trackId))!;
     final summaryB = (await b.harness.repository.routeSummary(b.trackId))!;
-    // Different callback silence can produce a different quality event even
-    // when both phones correctly omit these sub-five-minute pauses.
-    expect(summaryA.qualityEventCount, lessThanOrEqualTo(1));
-    expect(summaryB.qualityEventCount, lessThanOrEqualTo(1));
-    expect(summaryA.visibleGapCount, lessThanOrEqualTo(1));
-    expect(summaryB.visibleGapCount, lessThanOrEqualTo(1));
+    if (stops == 0) {
+      // Different callback silence can produce a different quality event even
+      // when both phones correctly omit these sub-five-minute pauses.
+      expect(summaryA.qualityEventCount, lessThanOrEqualTo(1));
+      expect(summaryB.qualityEventCount, lessThanOrEqualTo(1));
+      expect(summaryA.visibleGapCount, lessThanOrEqualTo(1));
+      expect(summaryB.visibleGapCount, lessThanOrEqualTo(1));
+    } else {
+      expect(summaryA.qualityEventCount, summaryB.qualityEventCount);
+      expect(summaryA.visibleGapCount, summaryB.visibleGapCount);
+    }
   });
 }

@@ -123,4 +123,28 @@ abstract final class UncertaintyModel {
     }
     return FixOriginClass.unknown;
   }
+
+  /// Whether a fix came from satellites, also where the platform reports no
+  /// accuracy for its speed or height, as Android before 8.0: only satellite
+  /// fixes carry a speed.
+  static bool isSatelliteFix({
+    required double? horizontalAccuracy,
+    required double? speed,
+    required bool hasSpeedAccuracy,
+    required bool hasVerticalAccuracy,
+    bool? producedByAccessory,
+  }) {
+    final origin = inferOriginFromEvidence(
+      horizontalAccuracy: horizontalAccuracy,
+      hasSpeedAccuracy: hasSpeedAccuracy,
+      hasVerticalAccuracy: hasVerticalAccuracy,
+      producedByAccessory: producedByAccessory,
+    );
+    if (origin == FixOriginClass.gnss) return true;
+    return origin != FixOriginClass.accessory &&
+        speed != null &&
+        horizontalAccuracy != null &&
+        horizontalAccuracy > 0 &&
+        horizontalAccuracy <= maximumGnssAccuracyMeters;
+  }
 }

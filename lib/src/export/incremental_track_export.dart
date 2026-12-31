@@ -23,6 +23,7 @@ import '../domain/tracking_start.dart';
 import '../storage/track_repository.dart';
 import 'track_export_service.dart';
 import 'export_diagnostics.dart';
+import 'export_files.dart';
 import 'export_stops.dart';
 import 'export_summary.dart';
 
@@ -304,19 +305,11 @@ final class FileSystemIncrementalExportSink implements IncrementalExportSink {
     }
     final directory = Directory(directoryPath);
     await directory.create(recursive: true);
+    await deleteUnfinishedExports(directory);
     final safeName = sanitizeExportFileName(descriptor.fileName);
-    var destination = File(path_util.join(directory.path, safeName));
-    var counter = 1;
-    final extension = path_util.extension(safeName);
-    final base = path_util.basenameWithoutExtension(safeName);
-    while (await destination.exists()) {
-      destination = File(
-        path_util.join(directory.path, '${base}_$counter$extension'),
-      );
-      counter += 1;
-    }
-    final temporary = File('${destination.path}.${const Uuid().v4()}.tmp');
-    _destination = destination;
+    final temporary = File(
+      path_util.join(directory.path, '$safeName.${const Uuid().v4()}.tmp'),
+    );
     _temporary = temporary;
     _descriptor = descriptor;
     _file = await temporary.open(mode: FileMode.write);
@@ -335,21 +328,23 @@ final class FileSystemIncrementalExportSink implements IncrementalExportSink {
   Future<TrackExportDestination> commit() async {
     final file = _file;
     final temporary = _temporary;
-    final destination = _destination;
-    if (file == null ||
-        temporary == null ||
-        destination == null ||
-        _committed) {
+    final descriptor = _descriptor;
+    if (file == null || temporary == null || descriptor == null || _committed) {
       throw StateError('Incremental export sink cannot be committed.');
     }
     await file.flush();
     await file.close();
     _file = null;
-    await temporary.rename(destination.path);
+    final destination = moveToFreeName(
+      temporary,
+      directoryPath,
+      sanitizeExportFileName(descriptor.fileName),
+    );
+    _destination = destination;
     _committed = true;
     return TrackExportDestination(
       displayName: path_util.basename(destination.path),
-      mimeType: _descriptor!.mimeType,
+      mimeType: descriptor.mimeType,
       localFilePath: destination.path,
       displayPath: destination.path,
       userVisible: userVisible,

@@ -61,9 +61,9 @@ void main() {
   /// background preparation runs (or running it), so a later read meets no
   /// background write.
   Future<DerivedGeometryRun> settle(StopReplay run) async {
-    final summaries = run.client as TrackingSummaryController;
-    await summaries.routeSummary(run.trackId);
-    return summaries.currentCleanedGeometry(run.trackId);
+    await finalSummary(run.client, run.trackId);
+    return (run.client as TrackingSummaryController)
+        .currentCleanedGeometry(run.trackId);
   }
 
   List<(String, double, double)> coordinates(RouteGeometryReport report) =>
@@ -175,6 +175,23 @@ void main() {
         hasLength(1),
         reason: 'the background prepared exactly one cleaned view',
       );
+    });
+
+    test('settings changed twice before the end do not prepare it for ever',
+        () async {
+      final run = await walkStopWalk();
+      final settings = run.client as TrackingConfigurationController;
+      await settings.updateTrackingConfig(
+        const TrackingConfig(accuracy: TrackingAccuracy.medium),
+      );
+      // No fix came in between, so the second change skips a sequence.
+      await settings.updateTrackingConfig(const TrackingConfig());
+      await completeTrip(run);
+      final prepared = await settle(run);
+      final map =
+          await (run.client as TrackingMapController).loadTrackMap(run.trackId);
+      expect(map.preparing, isFalse);
+      expect((await settle(run)).id, prepared.id, reason: 'derived only once');
     });
 
     test('a cancelled load stops with route_map_cancelled', () async {
@@ -355,7 +372,8 @@ void main() {
     );
     final clearing = log.statements
         .where((statement) =>
-            statement.$1.contains('SET activity_readings_json = NULL'))
+            statement.$1.contains('DELETE FROM track_point_readings') &&
+            statement.$1.contains('sequence'))
         .length;
     expect(clearing, greaterThanOrEqualTo(3),
         reason: 'three 1,000-fix chunks, then the claiming transaction');

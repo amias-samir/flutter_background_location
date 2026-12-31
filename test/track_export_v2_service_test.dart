@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path_provider/path_provider.dart';
 
 import 'test_support.dart';
 
@@ -39,6 +40,22 @@ void main() {
     await harness.repository.completeTrack(trackId, reason: 'finished');
     return trackId;
   }
+
+  test('without a folder for exports there is nothing unfinished', () async {
+    // What a phone, a Mac and Linux say when they have none.
+    for (final error in <Object>[
+      MissingPlatformDirectoryException('none'),
+      MissingPluginException(),
+      UnsupportedError('macOS only'),
+    ]) {
+      await TrackExportServiceV2(
+        repository: harness.repository,
+        owner: TrackingOwner.local,
+        useAndroidNativeDestination: false,
+        exportDirectoryProvider: () async => throw error,
+      ).deleteUnfinished();
+    }
+  });
 
   test('S1-02 local V2 export is inventoried, collision-safe, and shareable',
       () async {
@@ -118,6 +135,9 @@ void main() {
     final trackId = await completedRoute('native-v2');
     const channel = MethodChannel('test/export-v2');
     final chunks = <Uint8List>[];
+    final deletions = <Object?>[];
+    // A file from before the app was installed anew has the name already.
+    const systemsPath = 'Download/flutter_background_location/native (1).gpx';
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
       switch (call.method) {
@@ -134,10 +154,10 @@ void main() {
           return true;
         case 'commitExportToDownloadsV2':
           return <String, Object?>{
-            'displayName': 'native.gpx',
+            'displayName': 'native (1).gpx',
             'mimeType': 'application/gpx+xml',
             'contentUri': 'content://media/external/downloads/42',
-            'displayPath': 'Download/flutter_background_location/native.gpx',
+            'displayPath': systemsPath,
             'userVisible': true,
           };
         case 'copyExportToCacheV2':
@@ -148,6 +168,10 @@ void main() {
         case 'abortExportToDownloadsV2':
           return true;
         case 'deleteExportDestinationV2':
+          deletions.add(call.arguments);
+          if (deletions.length == 1) {
+            throw PlatformException(code: 'delete_export_failed');
+          }
           return true;
       }
       return null;
@@ -185,12 +209,41 @@ void main() {
     expect(utf8.decode(chunks.expand((chunk) => chunk).toList()),
         contains('<gpx'));
 
+    // The name the system gave, which is the one the user finds.
+    expect(result.destination.displayName, 'native (1).gpx');
+    expect(result.destination.displayPath, systemsPath);
+
     final prepared = await service.prepareExportForSharing(result);
     expect(await File(prepared.path).readAsString(), contains('<gpx'));
     await prepared.delete();
+    // The phone could not delete the file: it stays an export to delete.
+    await expectLater(
+      service.deleteManagedExport(result.managedExportId),
+      throwsA(
+        isA<TrackingExportException>()
+            .having((error) => error.code, 'code', 'delete_export_failed'),
+      ),
+    );
+    expect(
+      (await service.listManagedExports(trackId)).single.state,
+      ManagedExportState.committed.name,
+    );
     final deletion = await service.deleteManagedExport(result.managedExportId);
     expect(deletion.status, 'deleted');
     expect(deletion.artifactRemoved, isTrue);
+    expect(deletions, hasLength(2));
+    // With the name the phone looks whether a file it deleted nothing of is
+    // there, and with the times whether it is this export at all.
+    final record = (await harness.repository.getManagedExport(
+      owner: service.owner,
+      exportId: result.managedExportId,
+    ))!;
+    expect(deletions.last, <String, Object?>{
+      'contentUri': 'content://media/external/downloads/42',
+      'displayPath': systemsPath,
+      'writtenFromMs': record.createdAt.millisecondsSinceEpoch,
+      'writtenToMs': record.committedAt!.millisecondsSinceEpoch,
+    });
   });
 
   test('S1-02 refuses an old Android binary instead of fabricating a path',

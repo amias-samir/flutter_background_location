@@ -22,7 +22,10 @@ Trip instead of several unrelated routes.
 
 Use ordinary `pauseCurrentTrack()` and `resumeCurrentTrack()` for a temporary
 break during the same day. Use `endCurrentDay()` only when the current daily leg
-should be completed.
+should be completed. It also ends a paused or interrupted day.
+
+Without a `config`, `continueTrip()` records the next day with the choices of
+the last one, under the rules of the installed version of the package.
 
 ## Open one owner-scoped Trip controller
 
@@ -49,11 +52,23 @@ Future<void> initializeTripTracking() async {
   );
 
   tracking.sessionStream.listen((session) {
-    // Drive Pause/Resume and native capture state from allowedActions.
-    print(session.status.lifecycle);
+    // Every button follows from the session; see the table below.
+    showButtons(session.currentTrip, session.allowedActions);
   });
 }
 ```
+
+The session also knows the Trip, after a restart too:
+
+| Session | Meaning |
+|---|---|
+| `currentTrip` | The Trip of the open day, or the newest one waiting for its next day. Null when no Trip is open and for a route started on its own |
+| `currentTrip.dayNumber`, `currentTrip.isBetweenDays` | The open day, or the one that ended last while the Trip waits |
+| `allowedActions.canStartNew` | Offer **Start** (`startTrip`) |
+| `allowedActions.canPause`, `canResume` | Offer **Pause**, **Resume** |
+| `allowedActions.canEndDay` | Offer **End day** (`endCurrentDay`) |
+| `allowedActions.canContinueTrip` | Offer **Start day n** (`continueTrip(currentTrip.id)`) |
+| `allowedActions.canCompleteTrip` | Offer **Complete Trip** (`completeTrip(currentTrip.id)`) |
 
 `keepAll` is recommended for multi-day history. Trip-aware retention preserves
 every leg belonging to the retained Trip; it does not delete yesterday's leg
@@ -66,11 +81,11 @@ recording. Supply a stable `operationId` when your application may retry a
 command after a timeout or process restart.
 
 ```dart
-Future<Trip> startJourney() async {
-  final readiness = await tracking.checkReadiness();
-  if (!readiness.canStart) {
-    throw StateError('Present readiness.nextAction before starting.');
-  }
+Future<Trip?> startJourney() async {
+  final readiness = await tracking.prepareToRecord(
+    explainBackground: () => showBackgroundLocationDialog(context),
+  );
+  if (!readiness.canStart) return null; // See the integration guide.
 
   final result = await tracking.startTrip(
     const TripStartRequest(
@@ -116,6 +131,20 @@ Future<void> finishWholeJourney(String tripId) async {
 }
 ```
 
+### Stop in the Android notification
+
+**Stop** in the notification of a route that `startTrip` or `continueTrip`
+started ends the day, like `endCurrentDay()`. The Trip becomes `suspended`, so
+the user can continue it tomorrow or complete it in the app; a tap in the
+notification shade never finishes a whole journey. It works the same when the
+app is closed: the Trip is updated the next time it opens.
+
+The button says so by itself: it reads **End day** during a Trip and **Finish**
+for a route that `startNewTrack` started, which it still completes. Set
+`androidNotificationStopLabel` only when you want one text of your own for
+both. On a locked phone the button asks for the unlock first (Android 12 and
+later); **Pause** works with one tap and leaves a "Recording paused" notice.
+
 ## Route presentation
 
 Route presentation is persisted with the Trip:
@@ -142,34 +171,34 @@ Lifecycle summary:
 |---|---|---|
 | Active Trip | `pauseCurrentTrack()` | Pauses the current leg; resumable in place |
 | Paused leg | `resumeCurrentTrack()` | Resumes the same Track leg |
-| Active Trip | `endCurrentDay()` | Completes the leg, stops capture, suspends Trip |
+| Active Trip, also with a paused or interrupted leg | `endCurrentDay()`, or **Stop** in the Android notification | Completes the leg, stops capture, suspends Trip |
 | Suspended Trip | `continueTrip(tripId)` | Starts the next daily leg |
 | Active Trip | `completeTrip(tripId)` | Completes the leg and terminal Trip |
 | Completed Trip | confirmed `continueTrip(...)` | Adds a new leg without changing old legs |
 
 ## Restore Trip UI after an application restart
 
-`openWithTrips()` reconciles durable database and native state before it
-returns. Rebuild Trip history from owner-scoped pages instead of keeping the
-Trip only in widget memory or shared preferences.
+`openWithTrips()` settles what the phone and the database say about the
+current route before it returns. Fixes the phone recorded meanwhile are then
+stored in the background (`session.unsavedFixCount`). `session.currentTrip` is
+the Trip to go on with, so there is nothing to keep in widget memory or shared
+preferences. Read the history in pages:
 
 ```dart
 Future<List<Trip>> loadRecentTrips() async {
-  final page = await tracking.listTripPage(
-    const TripQuery(owner: trackingOwner, limit: 20),
-  );
+  // The Trips of the owner the package was opened for.
+  final page = await tracking.listTripPage(const TripQuery(limit: 20));
   return page.items;
 }
 
-Future<Trip?> loadTripToContinue() async {
+Future<List<Trip>> loadOpenTrips() async {
+  // Also those older than session.currentTrip.
   final page = await tracking.listTripPage(
     const TripQuery(
-      owner: trackingOwner,
-      limit: 1,
-      statuses: <TripStatus>{TripStatus.suspended},
+      statuses: <TripStatus>{TripStatus.active, TripStatus.suspended},
     ),
   );
-  return page.items.isEmpty ? null : page.items.first;
+  return page.items;
 }
 ```
 

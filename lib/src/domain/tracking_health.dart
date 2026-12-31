@@ -16,6 +16,10 @@ final class TrackingHealthIssue {
     this.message,
   });
 
+  /// The phone has almost no free space left. Apple lets this stay on the
+  /// phone only, so [TrackingHealthSnapshot.toRedactedMap] leaves it out.
+  static const deviceStorageLow = 'device_storage_low';
+
   final String code;
   final bool blocking;
   final String? message;
@@ -77,6 +81,8 @@ final class TrackingHealthSnapshot {
         'pendingNativeEvents': pendingNativeEvents,
         'pendingNativeBytes': pendingNativeBytes,
         'issues': issues
+            .where(
+                (issue) => issue.code != TrackingHealthIssue.deviceStorageLow)
             .map((issue) => <String, Object?>{
                   'code': issue.code,
                   'blocking': issue.blocking,
@@ -128,9 +134,66 @@ final class TrackingSupportReport {
     required Iterable<String> capabilities,
     required this.health,
     required this.batteryOptimization,
-  }) : capabilities = UnmodifiableListView<String>(
+    this.packageVersion,
+    Map<String, Object?> device = const <String, Object?>{},
+    Iterable<Map<String, Object?>> recordingDays =
+        const <Map<String, Object?>>[],
+  })  : capabilities = UnmodifiableListView<String>(
           List<String>.of(capabilities)..sort(),
+        ),
+        device = UnmodifiableMapView<String, Object?>(
+          <String, Object?>{
+            for (final key in _deviceKeys)
+              if (device[key] case final value?) key: value,
+          },
+        ),
+        recordingDays = List<Map<String, int>>.unmodifiable(
+          <Map<String, int>>[
+            for (final day in recordingDays)
+              if (day['epochDay'] is int)
+                Map<String, int>.unmodifiable(<String, int>{
+                  for (final key in _recordingDayKeys)
+                    if (day[key] case final int value) key: value,
+                }),
+          ],
         );
+
+  /// What a report says about the phone. Anything else is left out.
+  static const _deviceKeys = <String>[
+    'platform',
+    'osVersion',
+    'apiLevel',
+    'manufacturer',
+    'model',
+    'lastExitReason',
+    'lastExitAt',
+    'processorHeldBecause',
+  ];
+
+  /// What a report says about a day of recording. Anything else is left out.
+  static const _recordingDayKeys = <String>[
+    'epochDay',
+    'recordingMs',
+    'processorHeldMs',
+    'stopProfileMs',
+    'deliveries',
+    'lateDeliveries',
+    'slowestDeliveryMs',
+    'alarms',
+    'lateAlarms',
+    'slowestAlarmMs',
+    'lowPowerMs',
+    'satelliteWakes',
+    'lateSatelliteWakes',
+    'slowestSatelliteWakeMs',
+    'asleepMs',
+    'uncoveredWork',
+    'asleepAtStopMs',
+    'readings',
+    'batchesGivenUp',
+    'noticesDue',
+    'lateRenewals',
+  ];
 
   final DateTime createdAt;
   final int protocolVersion;
@@ -138,8 +201,43 @@ final class TrackingSupportReport {
   final TrackingHealthSnapshot health;
   final BatteryOptimizationState batteryOptimization;
 
+  /// Version of this package.
+  final String? packageVersion;
+
+  /// The phone and why its system last ended the app: `platform`,
+  /// `osVersion`, `apiLevel`, `manufacturer`, `model`, `lastExitReason` and
+  /// `lastExitAt` (milliseconds since the epoch), as far as they are known.
+  /// `processorHeldBecause` says why a recording keeps this Android phone's
+  /// processor awake instead of letting it sleep: `late_fixes`,
+  /// `late_alarms`, `silent_while_asleep` or `uncovered_work`.
+  final UnmodifiableMapView<String, Object?> device;
+
+  /// What recording cost the phone on the last days it recorded, at most
+  /// seven, oldest first. Each has `epochDay` (days since 1970, UTC),
+  /// `recordingMs` and `stopProfileMs` (recording with the settings for
+  /// stops). Android adds `processorHeldMs` (the app kept the processor
+  /// awake), `deliveries`, `lateDeliveries` and `slowestDeliveryMs` of fixes,
+  /// `alarms`, `lateAlarms` and `slowestAlarmMs`, `lowPowerMs` (long stops
+  /// without satellites), and how long the satellites took to answer when one
+  /// ended: `satelliteWakes`, `lateSatelliteWakes`, `slowestSatelliteWakeMs`.
+  /// `asleepMs` is how long the phone slept while it recorded,
+  /// `asleepAtStopMs` how much of that at stops, and `uncoveredWork` counts
+  /// work of this package that ran without keeping it awake, which should
+  /// stay 0. `readings` counts the activity readings, each of which wakes
+  /// the phone, and `batchesGivenUp` how often a recording stopped asking
+  /// for fixes in batches because the phone dropped most of them.
+  ///
+  /// An iPhone adds `noticesDue`, how often the notice "Recording may have
+  /// stopped" came due while the recording went on (it appeared, if the user
+  /// allows notices, and went away again), and `lateRenewals`, how often the
+  /// app did not run for more than six minutes without that.
+  final List<Map<String, int>> recordingDays;
+
   Map<String, Object?> toRedactedMap() => <String, Object?>{
         'createdAt': createdAt.toIso8601String(),
+        'packageVersion': packageVersion,
+        'device': device,
+        'recordingDays': recordingDays,
         'protocolVersion': protocolVersion,
         'capabilities': capabilities,
         'health': health.toRedactedMap(),

@@ -34,6 +34,9 @@ final class MotionGate {
   DateTime? _episodeStartedAt;
   DateTime? _endedAt;
   DateTime? _mediumMovingSince;
+  DateTime? _movingRunStartedAt;
+  DateTime? _lastEpisodeStartedAt;
+  DateTime? _lastEpisodeEndedAt;
   final Map<String, DateTime> _lastReadingAt = <String, DateTime>{};
 
   MotionState get state => _state;
@@ -48,6 +51,15 @@ final class MotionGate {
 
   /// Evidence time at which the current still episode started.
   DateTime? get stillEpisodeStartedAt => _episodeStartedAt;
+
+  /// Evidence times at which the newest finished still episode started and
+  /// ended, or null before the first one: its end is the first moving reading
+  /// of the run that ended it.
+  (DateTime, DateTime)? get lastStillEpisode {
+    final start = _lastEpisodeStartedAt;
+    final end = _lastEpisodeEndedAt;
+    return start == null || end == null ? null : (start, end);
+  }
 
   MotionState add(ActivitySnapshot activity, DateTime now) => policyVersion >= 2
       ? _addVersion2(activity, now)
@@ -178,6 +190,7 @@ final class MotionGate {
         _mediumMovingSince ??= recordedAt;
         return evaluate(now);
       }
+      if (_movingEvidence == 0) _movingRunStartedAt = recordedAt;
       _movingEvidence += 1;
       if (_movingEvidence >=
           math.max(
@@ -204,6 +217,22 @@ final class MotionGate {
   }
 
   void _endEpisode(DateTime at) {
+    var start = _episodeStartedAt;
+    final candidate = _stillCandidateSince;
+    final run = _movingEvidence > 0 ? _movingRunStartedAt : null;
+    var end = run ?? _mediumMovingSince ?? at;
+    if (end.isAfter(at)) end = at;
+    // Readings alone end an episode no fix had time to start.
+    if (start == null &&
+        candidate != null &&
+        end.difference(candidate) >= MotionPolicyV2.stillEpisodeMinimumSpan) {
+      start = candidate;
+    }
+    if (start != null && end.isAfter(start)) {
+      _lastEpisodeStartedAt = start;
+      _lastEpisodeEndedAt = end;
+    }
+    _movingRunStartedAt = null;
     _episodeStartedAt = null;
     _stillCandidateSince = null;
     _mediumMovingSince = null;

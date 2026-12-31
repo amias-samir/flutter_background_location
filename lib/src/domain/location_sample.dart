@@ -58,6 +58,7 @@ final class LocationSample {
     this.activityReadingsDropped,
     this.stepCoverage,
     this.profileTransitions = const <SamplingProfileTransition>[],
+    this.captureBlockedBy,
   });
 
   /// Latitude in decimal degrees.
@@ -181,6 +182,12 @@ final class LocationSample {
   /// (capability `journaled_decision_inputs`), oldest first.
   final List<SamplingProfileTransition> profileTransitions;
 
+  /// Why no fix could be captured before this one: the error code of a lost
+  /// permission, disabled Location Services or a battery saver that stops
+  /// location, on the first fix after it (`captureBlockedBy`). Null on every
+  /// other fix and from a native build that does not report it.
+  final String? captureBlockedBy;
+
   /// Three-state interpretation of the available mock-location evidence.
   MockLocationAssessment get mockAssessment {
     // A positive platform signal is authoritative even if an older adapter
@@ -277,6 +284,10 @@ final class LocationSample {
       stepCoverage: StepCoverage.fromPayload(map['stepCoverage']),
       profileTransitions:
           SamplingProfileTransition.listFromPayload(map['profileTransitions']),
+      captureBlockedBy: switch (map['captureBlockedBy']) {
+        final String code when code.trim().isNotEmpty => code.trim(),
+        _ => null,
+      },
       capturedActivity: _activityFromLocationPayload(map),
       capturedMotionState: switch (rawMotion?.toString().toLowerCase()) {
         'moving' => MotionState.moving,

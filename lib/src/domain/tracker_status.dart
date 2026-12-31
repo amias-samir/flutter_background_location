@@ -63,6 +63,8 @@ final class TrackerStatus {
     this.captureGenerationId,
     this.stepCoverage,
     this.stepFinal,
+    this.captureBlocker,
+    this.captureBlockedSince,
   });
 
   /// Current native capture lifecycle.
@@ -108,6 +110,17 @@ final class TrackerStatus {
   /// read as it stopped; present after a pause or stop until capture starts
   /// again.
   final StepFinal? stepFinal;
+
+  /// Why the phone cannot record right now, or null when it can: one of
+  /// [CaptureBlocker]'s codes, or a newer one this package does not know
+  /// (capability `capture_blocker`).
+  ///
+  /// The recording goes on by itself once the cause is gone, so [lifecycle]
+  /// stays [TrackerLifecycle.tracking] meanwhile.
+  final String? captureBlocker;
+
+  /// When [captureBlocker] began.
+  final DateTime? captureBlockedSince;
 
   /// Decodes a native status-channel payload.
   factory TrackerStatus.fromMap(Map<Object?, Object?> map) {
@@ -158,6 +171,34 @@ final class TrackerStatus {
       },
       stepCoverage: StepCoverage.fromPayload(map['stepCoverage']),
       stepFinal: StepFinal.fromPayload(map['stepFinal']),
+      captureBlocker: switch (map['captureBlocker']) {
+        final String code when code.trim().isNotEmpty => code.trim(),
+        _ => null,
+      },
+      captureBlockedSince: switch (map['captureBlockedSince']) {
+        final num ms when ms.isFinite && ms > 0 =>
+          DateTime.fromMillisecondsSinceEpoch(ms.toInt(), isUtc: true),
+        _ => null,
+      },
     );
   }
+}
+
+/// Known values of [TrackerStatus.captureBlocker].
+///
+/// Strings rather than an enum, so a cause a newer native side reports
+/// survives as itself instead of breaking an exhaustive switch.
+abstract final class CaptureBlocker {
+  /// The phone's location switch is off.
+  static const locationServicesDisabled = 'location_services_disabled';
+
+  /// The app may no longer use the location.
+  static const foregroundLocationRequired = 'foreground_location_required';
+
+  /// Only the approximate location is allowed.
+  static const preciseLocationRequired = 'precise_location_required';
+
+  /// Android's Battery Saver delivers no location while the screen is off.
+  /// Fixes still arrive while it is on.
+  static const batterySaverStopsLocation = 'battery_saver_stops_location';
 }

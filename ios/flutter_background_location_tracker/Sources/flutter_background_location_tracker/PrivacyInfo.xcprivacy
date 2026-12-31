@@ -22,6 +22,15 @@
 				<string>35F9.1</string>
 			</array>
 		</dict>
+		<!-- Free space decides whether the app warns that routes soon can't be stored; the value never leaves the device. -->
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryDiskSpace</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>E174.1</string>
+			</array>
+		</dict>
 	</array>
 	<key>NSPrivacyCollectedDataTypes</key>
 	<array/>

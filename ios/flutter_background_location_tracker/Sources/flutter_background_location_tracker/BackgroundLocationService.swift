@@ -2,6 +2,7 @@ import CoreLocation
 import CoreMotion
 import Foundation
 import UIKit
+import UserNotifications
 
 protocol BackgroundLocationServiceDelegate: AnyObject {
   func backgroundLocationService(
@@ -31,6 +32,7 @@ enum BackgroundLocationServiceError: LocalizedError {
   case permissionRequestInProgress
   case invalidArguments(String)
   case locationJournalCapacity(current: Int, maximum: Int)
+  case locationJournalStorageFull
   case locationJournalFailure(String)
   case nativeJournalCursorInvalid
 
@@ -48,6 +50,7 @@ enum BackgroundLocationServiceError: LocalizedError {
     case .permissionRequestInProgress: return "permission_request_in_progress"
     case .invalidArguments: return "invalid_arguments"
     case .locationJournalCapacity: return "location_journal_capacity"
+    case .locationJournalStorageFull: return "location_journal_storage_full"
     case .locationJournalFailure: return "location_journal_failure"
     case .nativeJournalCursorInvalid: return "native_journal_cursor_invalid"
     }
@@ -79,10 +82,32 @@ enum BackgroundLocationServiceError: LocalizedError {
       return message
     case .locationJournalCapacity(let current, let maximum):
       return "The durable location journal is full (\(current)/\(maximum) pending fixes)."
+    case .locationJournalStorageFull:
+      return "The phone has no storage space left for new fixes."
     case .locationJournalFailure(let message):
       return message
     case .nativeJournalCursorInvalid:
       return "The native journal cursor is invalid; restart paging from the first page."
+    }
+  }
+
+  /// What the caller of a journal operation is told about its error.
+  init(journalError error: Error) {
+    guard let error = error as? NativeLocationJournalError else {
+      self = .locationJournalFailure(
+        "The durable location journal failed (\(redactedErrorSummary(error)))."
+      )
+      return
+    }
+    switch error {
+    case .capacity(let current, let maximum):
+      self = .locationJournalCapacity(current: current, maximum: maximum)
+    case .storageFull:
+      self = .locationJournalStorageFull
+    case .invalidCursor:
+      self = .nativeJournalCursorInvalid
+    default:
+      self = .locationJournalFailure(error.localizedDescription)
     }
   }
 }
@@ -126,6 +151,9 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
   }
 
   private enum PersistenceKey {
+    /// Present once any state was written; tells an empty state from an
+    /// unreadable one.
+    static let stateMarker = "flutter_background_location.state_marker"
     static let lifecycle = "flutter_background_location.lifecycle"
     static let trackId = "flutter_background_location.track_id"
     static let configuration = "flutter_background_location.configuration"
@@ -141,35 +169,57 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     static let lastProbeRequestedAt = "flutter_background_location.last_probe_requested_at"
     static let lastProbeCompletedAt = "flutter_background_location.last_probe_completed_at"
     static let lastProbeOutcome = "flutter_background_location.last_probe_outcome"
+    /// iOS asks for Always once; from then on only Settings can grant it.
+    static let alwaysPromptUsed = "flutter_background_location.always_prompt_used"
     static let stepFinal = "flutter_background_location.step_final"
     static let stepCheckpoint = "flutter_background_location.step_checkpoint"
+    static let captureBlocker = "flutter_background_location.capture_blocker"
+    static let captureBlockedSince = "flutter_background_location.capture_blocked_since"
+    static let blockerBeforeNextFix = "flutter_background_location.blocker_before_next_fix"
   }
 
   /// A capture generation that ended without its final step count.
   private struct ClosedStepGeneration {
     let generationId: String
+    let trackId: String?
     let startedAt: Date
     let endedAt: Date
     /// The live count persisted before the process ended, if any.
     let checkpoint: StepCountRecord?
   }
 
-  private let locationManager = CLLocationManager()
+  private let locationManager: LocationProvider
   private let userDefaults: UserDefaults
   private let locationJournalQueue: NativeLocationJournalQueue
+  private let notifications: NotificationClient
+  private let notifier: RecordingNotifier
+  /// Created with the first state it counts, once `userDefaults` can be read.
+  private lazy var meter = CaptureMeter(userDefaults: userDefaults)
+  private let recordingMarker: RecordingMarker
+  private let notificationCenter: NotificationCenter
+  private var appObservers: [NSObjectProtocol] = []
 
   private var motionManager: CMMotionActivityManager?
   private var motionPermissionProbe: CMMotionActivityManager?
-  private var pendingPermissionResult: (([String: Any]) -> Void)?
-  private var pendingPermissionWantsMotion = false
   private var stationaryTransitionWorkItem: DispatchWorkItem?
   // Motion policy 2 state machine; nil while motion policy 1 applies.
-  private var stationaryPolicy: StationaryPolicyV2?
+  private var stationaryPolicy: StopSamplingPolicy?
   private var stationaryPolicyTick: DispatchWorkItem?
-  private static let stationaryPolicyTickInterval: TimeInterval = 5
+  private var stationaryPolicyTickAt = Date.distantFuture
+  private let clock: () -> Date
+  /// Whether the current stop does without the best accuracy.
+  private var lowPowerStop = false
 
   private var lifecycle: TrackingLifecycle = .idle
   private var profile: TrackingProfile = .idle
+  /// Why the running route records nothing right now (``CaptureBlocker``).
+  /// While it is set the lifecycle stays `tracking`, but no capture
+  /// generation runs.
+  private var captureBlocker: String?
+  private var captureBlockedSince: Date?
+  /// The blocker the next journaled fix reports: it explains the gap before
+  /// that fix, also when the user paused or iOS ended the app in between.
+  private var blockerBeforeNextFix: String?
   private var trackId: String?
   private var configuration = TrackingConfiguration.defaults
   private var lastLocationEvent: [String: Any]?
@@ -188,15 +238,15 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
   }
   private static let continuityHealthPersistInterval: TimeInterval = 15
   private var lastMotionEvidence: [String: Any]?
-  private let stepCounter = StepCounter()
+  private let stepCounter: StepCounter
   private var lastStepCounterAttemptAt = Date.distantPast
   private static let stepCounterRetryInterval: TimeInterval = 60
-  /// The newest ended generation's final step count, kept until a new
-  /// generation starts.
+  /// The newest ended generation's final step count, kept until a newer
+  /// generation ends.
   private var stepFinal: StepCountRecord?
-  /// Rotates when a new generation clears `stepFinal`, so a late pedometer
-  /// answer for an older generation is ignored.
-  private var stepFinalEpoch = 0
+  /// The generation that ended last. A late pedometer answer for an older one
+  /// is ignored.
+  private var endedStepGenerationId: String?
   /// A generation the previous process left without a final step count.
   private var closedStepGeneration: ClosedStepGeneration?
   private static let closedSpanQueryTimeout: TimeInterval = 10
@@ -210,7 +260,7 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
       guard let self, self.lifecycle == .tracking || self.lifecycle == .starting else { return }
       self.lastMotionEvidence = evidence
       if evidence["state"] as? String == "moving", self.stationaryPolicy != nil {
-        if let next = self.stationaryPolicy?.onMovingEvidence(nowMs: Self.nowMs()) {
+        if let next = self.stationaryPolicy?.onMovingEvidence(nowMs: self.nowMs()) {
           self.applyStationaryPolicy(next)
         }
       } else if evidence["state"] as? String == "moving" {
@@ -229,7 +279,7 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
   /// `locationServicesEnabled()` is a synchronous call Apple warns can block
   /// the main thread, so it is read once and again whenever Core Location
   /// reports an authorization change, which a switch change also triggers.
-  private lazy var locationServicesEnabledCache = CLLocationManager.locationServicesEnabled()
+  private lazy var locationServicesEnabledCache = locationManager.servicesEnabled
   private var cachedLocationServicesEnabled: Bool { locationServicesEnabledCache }
   /// Records a fix at sharp turns while the moving profile captures them;
   /// under sampling policy 2 it alone chooses the moving profile's fixes.
@@ -267,6 +317,9 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
   /// woke the app used to be dropped. Bounded; replayed once recovery tracks.
   private var relaunchFixBuffer: [CLLocation] = []
   private static let maximumRelaunchFixes = 5
+  /// After this long without a fix a relaunched route doesn't go on by itself:
+  /// the user may have ended the day long ago, and is asked instead.
+  static let maximumUnattendedGap: TimeInterval = 12 * 60 * 60
   private var replayingRelaunchFixes = false
   private var recoveredFromTermination = false
   private var terminationRecoveryGapStartedAt: Date?
@@ -277,6 +330,8 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
 
   var nativeCommandTrackId: String? { trackId }
   var nativeCommandLifecycleIsIdle: Bool { lifecycle == .idle }
+  /// `failed` always means capture has stopped (see `failCapture`).
+  var nativeCommandLifecycleIsFailed: Bool { lifecycle == .failed }
   var nativeSessionControlToken: String? {
     userDefaults.string(forKey: PersistenceKey.sessionControlToken)
   }
@@ -285,6 +340,12 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
   }
   var nativeLastCommandId: String? {
     userDefaults.string(forKey: PersistenceKey.lastCommandId)
+  }
+
+  /// Puts the service in a session state without capturing, for tests.
+  func setSessionForTesting(lifecycle: String, trackId: String?) {
+    self.lifecycle = TrackingLifecycle(rawValue: lifecycle) ?? .idle
+    self.trackId = trackId
   }
 
   func claimNativeSessionControl(_ token: String) throws {
@@ -318,13 +379,38 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
 
   init(
     userDefaults: UserDefaults = .standard,
-    locationJournal: NativeLocationJournal = NativeLocationJournal()
+    locationManager: LocationProvider = CLLocationManager(),
+    locationJournalQueue: NativeLocationJournalQueue = NativeLocationJournalQueue(
+      journal: NativeLocationJournal()),
+    notifications: NotificationClient = SystemNotificationClient(),
+    recordingMarker: RecordingMarker = RecordingMarker(),
+    stepCounter: StepCounter = StepCounter(),
+    notificationCenter: NotificationCenter = .default,
+    clock: @escaping () -> Date = Date.init,
+    protectedDataAvailable: @escaping () -> Bool = BackgroundLocationService.protectedDataAvailable,
+    isCovered: @escaping () -> Bool = PermissionDialogWatch.appIsCovered
   ) {
     self.userDefaults = userDefaults
-    locationJournalQueue = NativeLocationJournalQueue(journal: locationJournal)
+    self.locationManager = locationManager
+    self.locationJournalQueue = locationJournalQueue
+    self.notifications = notifications
+    notifier = RecordingNotifier(client: notifications)
+    self.recordingMarker = recordingMarker
+    self.stepCounter = stepCounter
+    self.notificationCenter = notificationCenter
+    self.clock = clock
+    permissionDialog = PermissionDialogWatch(center: notificationCenter, isCovered: isCovered)
+    self.protectedDataAvailable = protectedDataAvailable
     super.init()
     locationManager.delegate = self
-    if Self.protectedDataAvailable() {
+    stepCounter.onSteps = { [weak self] generationId, steps in
+      self?.handleSteps(steps, generationId: generationId)
+    }
+    notifier.onLate = { [weak self] lateness in
+      self?.count(lateness)
+    }
+    observeApp()
+    if persistedStateReadable() {
       restorePersistedState()
       persistedStateRestored = true
     } else {
@@ -332,7 +418,7 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
       // UserDefaults (protected until first user authentication). Restoring
       // then would leave the service idle for the life of the process, and
       // persisting would overwrite the real route state, so both wait.
-      protectedDataObserver = NotificationCenter.default.addObserver(
+      protectedDataObserver = notificationCenter.addObserver(
         forName: UIApplication.protectedDataDidBecomeAvailableNotification,
         object: nil,
         queue: .main
@@ -342,32 +428,96 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     }
   }
 
+  deinit {
+    (appObservers + [protectedDataObserver].compactMap { $0 })
+      .forEach(notificationCenter.removeObserver)
+  }
+
+  private func observeApp() {
+    // Without a queue the blocks run before `post` returns, on the main thread
+    // for UIKit. The process ends right after `willTerminate`.
+    let observe = { [notificationCenter] (name: Notification.Name, run: @escaping () -> Void) in
+      notificationCenter.addObserver(forName: name, object: nil, queue: nil) { _ in run() }
+    }
+    appObservers = [
+      // iOS reports a change of access by itself; this only makes sure that a
+      // waiting route goes on when the user comes back from Settings.
+      observe(UIApplication.didBecomeActiveNotification) { [weak self] in
+        guard let self, self.captureBlocker != nil else { return }
+        self.reviewAccess(reason: "app_active")
+      },
+      observe(UIApplication.willTerminateNotification) { [weak self] in
+        self?.appWillTerminate()
+      },
+    ]
+  }
+
+  /// iOS calls this only while the app still runs, as it does while recording.
+  private func appWillTerminate() {
+    guard lifecycle == .tracking || lifecycle == .starting else { return }
+    persistContinuityHealth()
+    userDefaults.synchronize()
+    let handedOver = DispatchSemaphore(value: 0)
+    notifier.show(.appClosed) { handedOver.signal() }
+    _ = handedOver.wait(timeout: .now() + 1)
+  }
+
   private var persistedStateRestored = false
   private var protectedDataObserver: NSObjectProtocol?
   private var initializeRequested = false
 
-  private static func protectedDataAvailable() -> Bool {
+  private let protectedDataAvailable: () -> Bool
+
+  /// Whether the persisted state can be read now. `isProtectedDataAvailable`
+  /// is false whenever the phone is locked, but UserDefaults stays readable
+  /// from the first unlock after a boot on; waiting for the next unlock lost
+  /// every route iOS relaunched the app for in a pocket. Any value of ours
+  /// proves that it is readable: the marker is written with the state and
+  /// never removed.
+  private func persistedStateReadable() -> Bool {
+    if protectedDataAvailable() { return true }
+    return [
+      PersistenceKey.stateMarker, PersistenceKey.lifecycle, PersistenceKey.sessionControlToken,
+    ].contains { userDefaults.object(forKey: $0) != nil }
+  }
+
+  static func protectedDataAvailable() -> Bool {
     // UIApplication may only be read on the main thread; elsewhere keep the
     // previous behavior and restore immediately.
     guard Thread.isMainThread else { return true }
     return UIApplication.shared.isProtectedDataAvailable
   }
 
+  /// Restores the state left unread at launch as soon as it can be read, or
+  /// at once for a [command]: Dart only sends one with its own database open,
+  /// which has the same protection, so an absent state is really empty.
+  private func restoreStateIfPending(forCommand command: Bool = false) {
+    guard !persistedStateRestored, command || persistedStateReadable() else { return }
+    restoreAfterFirstUnlock()
+  }
+
   private func restoreAfterFirstUnlock() {
     if let observer = protectedDataObserver {
-      NotificationCenter.default.removeObserver(observer)
+      notificationCenter.removeObserver(observer)
       protectedDataObserver = nil
     }
     guard !persistedStateRestored else { return }
-    // A journal that could not open while locked failed only in memory
-    // (nothing was persisted); the persisted state decides from here.
-    if lifecycle == .failed, journalFailureMessage != nil {
-      lifecycle = .idle
-      profile = .idle
-      journalFailureMessage = nil
-    }
+    // Reads again what could not be read at launch.
+    userDefaults.synchronize()
     restorePersistedState()
     persistedStateRestored = true
+    if !pendingTerminationRecovery {
+      // Nothing goes on, so iOS need not start the app again.
+      relaunchFixBuffer.removeAll()
+      locationManager.stopMonitoringSignificantLocationChanges()
+      if recordingMarker.exists, userDefaults.object(forKey: PersistenceKey.stateMarker) == nil {
+        // A route was being recorded, but its settings cannot be read. Some
+        // iOS versions answer with nothing in an app they started before the
+        // first unlock; opened again, it can go on.
+        recordingMarker.set(false)
+        notifier.show(.askToContinue)
+      }
+    }
     // Dart may have initialized while the data was locked; prepare the
     // journal and recover now that the route state is known.
     if initializeRequested {
@@ -378,70 +528,211 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
   }
 
   func initialize(completion: @escaping (Result<[String: Any], Error>) -> Void) {
+    restoreStateIfPending()
     initializeRequested = true
+    if !persistedStateRestored, recordingMarker.exists {
+      // iOS started the app before the phone was first unlocked. Nothing about
+      // the route can be read or stored yet. Asking for the next relaunch keeps
+      // the app in reach until it can.
+      locationManager.startMonitoringSignificantLocationChanges()
+    }
     locationJournalQueue.prepare { [weak self] result in
       guard let self else { return }
       switch result {
       case .success(let pendingCount):
-        DispatchQueue.main.async {
-          self.journalPendingCount = pendingCount
-          self.journalFailureMessage = nil
-          self.attemptTerminationRecoveryIfNeeded()
-          self.resolveRelaunchStepFinal {
-            self.emitStatus(message: self.recoveryStatusMessage)
-            completion(.success(self.stateMap()))
-          }
+        self.journalPendingCount = pendingCount
+        self.journalFailureMessage = nil
+        self.attemptTerminationRecoveryIfNeeded()
+        self.resolveRelaunchStepFinal {
+          self.emitStatus(message: self.recoveryStatusMessage)
+          completion(.success(self.stateMap()))
         }
       case .failure(let error):
-        completion(.failure(self.failLocationJournal(error)))
+        // The route iOS started the app for cannot go on without the journal.
+        if self.pendingTerminationRecovery {
+          self.pendingTerminationRecovery = false
+          self.relaunchFixBuffer.removeAll()
+          self.failCapture(error)
+        }
+        completion(.failure(BackgroundLocationServiceError(journalError: error)))
       }
     }
   }
+
+  // MARK: - Permissions
+
+  private let permissionDialog: PermissionDialogWatch
+  /// The request iOS is being asked for, one question after the other.
+  private var permissionRequest: PermissionRequest?
+  private var permissionCompletion: (([String: Any]) -> Void)?
+  private var remainingPermissionSteps: [PermissionRequest.Step] = []
+  private var permissionStep: PermissionRequest.Step?
+  /// Rotates with every question, so a late answer to an earlier one is
+  /// ignored.
+  private var permissionStepNumber = 0
+  private var notificationAuthorization = UNAuthorizationStatus.notDetermined
+  /// How long iOS may take to say whether notifications are allowed.
+  private static let notificationStatusTimeout: TimeInterval = 1
 
   func requestPermissions(
-    background: Bool,
-    motion: Bool,
+    _ request: PermissionRequest,
     completion: @escaping ([String: Any]) -> Void
   ) throws {
-    if pendingPermissionResult != nil {
+    guard permissionCompletion == nil else {
       throw BackgroundLocationServiceError.permissionRequestInProgress
     }
-
+    var steps: [PermissionRequest.Step] = []
     switch currentAuthorizationStatus() {
-    case .notDetermined:
+    case .notDetermined where request.location || request.background:
       try requireUsageDescription("NSLocationWhenInUseUsageDescription")
-      pendingPermissionResult = completion
-      pendingPermissionWantsMotion = motion
-      locationManager.requestWhenInUseAuthorization()
-    case .authorizedWhenInUse where background:
+      steps.append(.whileUsing)
+    case .authorizedWhenInUse where request.background:
       try requireUsageDescription("NSLocationAlwaysAndWhenInUseUsageDescription")
-      pendingPermissionResult = completion
-      pendingPermissionWantsMotion = motion
-      locationManager.requestAlwaysAuthorization()
-    case .denied, .restricted:
-      completion(permissionMap())
+      steps.append(.always)
     default:
-      if motion {
-        requestMotionAuthorizationIfPossible()
+      break
+    }
+    if request.motion { steps.append(.motion) }
+    if request.notifications { steps.append(.notifications) }
+    permissionRequest = request
+    permissionCompletion = completion
+    remainingPermissionSteps = steps
+    askNextPermission()
+  }
+
+  /// Asks one question at a time. iOS answers each in its own way, or not at
+  /// all when nothing changed; ``PermissionDialogWatch`` notices that.
+  private func askNextPermission() {
+    permissionStepNumber += 1
+    let number = permissionStepNumber
+    guard let request = permissionRequest, !remainingPermissionSteps.isEmpty else {
+      finishPermissionRequest()
+      return
+    }
+    let step = remainingPermissionSteps.removeFirst()
+    permissionStep = step
+    let answered = { [weak self] in
+      DispatchQueue.main.async { self?.permissionAnswered(number) }
+    }
+    switch step {
+    case .whileUsing:
+      // Undetermined again, for example after "Allow Once": iOS will ask.
+      userDefaults.removeObject(forKey: PersistenceKey.alwaysPromptUsed)
+      permissionDialog.begin(answered)
+      locationManager.requestWhenInUseAuthorization()
+    case .always:
+      permissionDialog.begin(
+        appearLimit: PermissionDialogWatch.repeatedQuestionLimit, answered)
+      locationManager.requestAlwaysAuthorization()
+    case .motion:
+      let refused = !hasLocationAuthorization && (request.location || request.background)
+      guard !refused, CMMotionActivityManager.isActivityAvailable(),
+        CMMotionActivityManager.authorizationStatus() == .notDetermined,
+        MotionAccess.isDescribed
+      else {
+        askNextPermission()
+        return
       }
-      completion(permissionMap())
+      permissionDialog.begin(answered)
+      askForMotion(answered)
+    case .notifications:
+      notifications.readAuthorization { [weak self] status in
+        DispatchQueue.main.async {
+          guard let self, number == self.permissionStepNumber else { return }
+          guard status == .notDetermined else {
+            self.askNextPermission()
+            return
+          }
+          self.permissionDialog.begin(answered)
+          self.notifications.requestAuthorization(answered)
+        }
+      }
     }
   }
 
-  func permissionMap() -> [String: Any] {
+  private func permissionAnswered(_ number: Int) {
+    guard number == permissionStepNumber, permissionCompletion != nil else { return }
+    permissionDialog.end()
+    if permissionStep == .always, currentAuthorizationStatus() == .authorizedWhenInUse {
+      userDefaults.set(true, forKey: PersistenceKey.alwaysPromptUsed)
+    }
+    askNextPermission()
+  }
+
+  /// iOS reported a new authorization, which may be the answer.
+  private func locationAuthorizationReported() {
     let authorization = currentAuthorizationStatus()
-    let authorized = authorization == .authorizedAlways || authorization == .authorizedWhenInUse
+    if authorization == .authorizedAlways {
+      userDefaults.removeObject(forKey: PersistenceKey.alwaysPromptUsed)
+    }
+    switch permissionStep {
+    case .whileUsing where authorization != .notDetermined,
+      .always where authorization != .authorizedWhenInUse:
+      permissionAnswered(permissionStepNumber)
+    default:
+      break
+    }
+  }
+
+  private func finishPermissionRequest() {
+    let completion = permissionCompletion
+    permissionRequest = nil
+    permissionCompletion = nil
+    permissionStep = nil
+    if let completion { permissionStatus(completion: completion) }
+  }
+
+  /// The query's answer comes once the user has answered the question.
+  private func askForMotion(_ answered: @escaping () -> Void) {
+    let probe = CMMotionActivityManager()
+    motionPermissionProbe = probe
+    probe.queryActivityStarting(
+      from: Date(timeIntervalSinceNow: -60),
+      to: Date(),
+      to: .main
+    ) { [weak self] _, _ in
+      self?.motionPermissionProbe = nil
+      answered()
+    }
+  }
+
+  func permissionStatus(completion: @escaping ([String: Any]) -> Void) {
+    var waiting = true
+    let answer = { [weak self] (status: UNAuthorizationStatus?) in
+      guard waiting, let self else { return }
+      waiting = false
+      if let status { self.notificationAuthorization = status }
+      completion(self.permissionMap())
+    }
+    notifications.readAuthorization { status in
+      DispatchQueue.main.async { answer(status) }
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + Self.notificationStatusTimeout) {
+      answer(nil)
+    }
+  }
+
+  private var hasLocationAuthorization: Bool {
+    [.authorizedAlways, .authorizedWhenInUse].contains(currentAuthorizationStatus())
+  }
+
+  private func permissionMap() -> [String: Any] {
+    let authorization = currentAuthorizationStatus()
+    let authorized = hasLocationAuthorization
     let motionStatus = CMMotionActivityManager.authorizationStatus()
 
     let activityGranted = motionStatus == .authorized
-    let notificationsGranted = true
-    let serviceEnabled = CLLocationManager.locationServicesEnabled()
+    let notificationsGranted =
+      notificationAuthorization != .notDetermined && notificationAuthorization != .denied
+    let serviceEnabled = locationManager.servicesEnabled
     let preciseLocation = authorized && hasPreciseLocationAuthorization()
     let requiresSettings =
       !serviceEnabled || authorization == .denied
       || authorization == .restricted || (authorized && !preciseLocation)
     let canRequestBackground =
-      (authorization == .notDetermined || authorization == .authorizedWhenInUse)
+      (authorization == .notDetermined
+        || (authorization == .authorizedWhenInUse
+          && !userDefaults.bool(forKey: PersistenceKey.alwaysPromptUsed)))
       && hasUsageDescription("NSLocationAlwaysAndWhenInUseUsageDescription")
 
     var permissions: [String: Any] = [
@@ -453,13 +744,22 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
       "preciseLocation": preciseLocation,
       "backgroundLocation": authorization == .authorizedAlways,
       "backgroundModeConfigured": hasLocationBackgroundMode(),
+      // Off for this app, or for every app in Low Power Mode, iOS does not
+      // start an app again for its location.
+      "backgroundRefreshAvailable": UIApplication.shared.backgroundRefreshStatus == .available,
       "activityRecognition": activityGranted,
       "activityRecognitionGranted": activityGranted,
       "motionAuthorization": motionAuthorizationStatus(motionStatus),
       "notifications": notificationsGranted,
       "notificationGranted": notificationsGranted,
+      // iOS asks about notifications once.
+      "notificationRequiresSettings": notificationAuthorization == .denied,
+      // They only tell the user that a recording ended.
+      "notificationRequired": false,
       "canRequestBackground": canRequestBackground,
       "requiresSettings": requiresSettings,
+      // iOS asks about Motion & Fitness once.
+      "activityRequiresSettings": motionStatus == .denied || motionStatus == .restricted,
     ]
     if let message = permissionMessage(
       authorization: authorization,
@@ -492,6 +792,8 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
       "durableNativeHandoff": true,
       "nativeJournalCapacity": NativeLocationJournal.maximumPendingEvents,
       "terminatedRecovery": true,
+      // Whether that works without a line in the host app.
+      "launchObserverActive": LaunchRecovery.isObserving,
       "terminationRecoveryModes": [
         IOSTerminationRecoveryMode.interrupted.rawValue,
         IOSTerminationRecoveryMode.significantChange.rawValue,
@@ -505,6 +807,7 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     configuration: TrackingConfiguration,
     completion: @escaping (Result<[String: Any], Error>) -> Void
   ) {
+    restoreStateIfPending(forCommand: true)
     guard lifecycle != .tracking && lifecycle != .starting else {
       completion(.failure(BackgroundLocationServiceError.alreadyTracking))
       return
@@ -529,7 +832,7 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
         self.journalFailureMessage = nil
         completion(.success(self.startAfterJournalPrepared(trackId: trackId, configuration: configuration)))
       case .failure(let error):
-        completion(.failure(self.failLocationJournal(error)))
+        completion(.failure(BackgroundLocationServiceError(journalError: error)))
       }
     }
   }
@@ -550,15 +853,25 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     if self.trackId != trackId {
       lastLocationEvent = nil
       lastActivityEvent = nil
+      blockerBeforeNextFix = nil
     }
     self.trackId = trackId
     self.configuration = configuration
+    startCapture(mayAskForMotion: true)
+    emitStatus()
+    return stateMap()
+  }
+
+  /// Starts a capture generation for the current route: when the user starts
+  /// or resumes it, when iOS started the app again for it, and when the access
+  /// it was waiting for is back. Only the first may ask for a permission.
+  private func startCapture(mayAskForMotion: Bool) {
     sessionGeneration += 1
-    // The previous generation's final step count is kept until this one.
-    stepFinalEpoch += 1
-    setStepFinal(nil)
     rotateCaptureGeneration()
-    lifecycle = .starting
+    captureBlocker = nil
+    captureBlockedSince = nil
+    // A route that waited is `tracking` all along.
+    if lifecycle != .tracking { lifecycle = .starting }
     profile = .moving
     persistState()
     emitStatus()
@@ -566,18 +879,17 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     configureLocationManager(for: .moving)
     UIDevice.current.isBatteryMonitoringEnabled = true
     startBackgroundActivitySessionIfNeeded()
-    startMotionUpdatesIfPossible()
-    motionSensorFusion.start(configuration: configuration)
+    startMotionUpdatesIfPossible(mayAsk: mayAskForMotion)
+    motionSensorFusion.start(configuration: configuration, mayAsk: mayAskForMotion)
     startStepCounter()
     startConfiguredLocationUpdates()
-    // Start/Continue should actively acquire a fresh fix instead of waiting
-    // for a cached or deferred standard-location callback.
+    // Actively acquire a fresh fix instead of waiting for a cached or deferred
+    // standard-location callback.
     requestStationaryExitProbe()
 
     lifecycle = .tracking
     persistState()
-    emitStatus()
-    return stateMap()
+    notifier.recordingRuns(atStop: false)
   }
 
   func pause(completion: @escaping (Result<[String: Any], Error>) -> Void) {
@@ -594,7 +906,7 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
       return
     }
 
-    lifecycle = .stopping
+    beginEnding()
     emitStatus(message: "user_paused")
     lifecycleRequest += 1
     let request = lifecycleRequest
@@ -610,11 +922,22 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
         guard let self else { return }
         self.lifecycle = .paused
         self.profile = .paused
+        self.captureBlocker = nil
+        self.captureBlockedSince = nil
         self.persistState()
         self.emitStatus()
         completion(.success(self.stateMap()))
       }
     }
+  }
+
+  /// The user ended the recording. Stored at once: should the app end before
+  /// the last steps and fixes are in, iOS must not start it again to record.
+  private func beginEnding() {
+    lifecycle = .stopping
+    locationManager.stopMonitoringSignificantLocationChanges()
+    persistState()
+    notifier.clear()
   }
 
   func resume(
@@ -662,7 +985,7 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
       return
     }
 
-    lifecycle = .stopping
+    beginEnding()
     emitStatus(message: reason)
     lifecycleRequest += 1
     let request = lifecycleRequest
@@ -686,28 +1009,34 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     }
   }
 
+  /// Applies new settings to the running or waiting capture, in place: iOS may
+  /// refuse to start location updates that were stopped in the background.
   func update(configuration: TrackingConfiguration) -> [String: Any] {
     // A new state machine starts its evidence over, so a stationary route
     // governed by motion policy 2 fails open to moving.
     let usedStationaryPolicy = stationaryPolicy != nil
     self.configuration = configuration
     resetStationaryPolicy()
-    if (usedStationaryPolicy || configuration.usesStationaryPolicyV2)
-      && lifecycle == .tracking && profile == .stationary
-    {
-      transition(to: .moving, reason: Self.profileReasonConfigurationUpdate)
-    }
-    if lifecycle == .tracking {
-      locationManager.stopUpdatingLocation()
-      locationManager.stopMonitoringSignificantLocationChanges()
-      configureLocationManager(for: profile)
+    if captureBlocker != nil {
+      // The rest applies once access is back.
+      monitorForRelaunch()
+    } else if lifecycle == .tracking {
+      if (usedStationaryPolicy || configuration.usesStationaryPolicyV2) && profile == .stationary {
+        transition(to: .moving, reason: Self.profileReasonConfigurationUpdate)
+      } else {
+        configureLocationManager(for: profile)
+      }
       if configuration.allowBackgroundLocationUpdates {
         startBackgroundActivitySessionIfNeeded()
       } else {
         stopBackgroundActivitySession()
       }
-      startConfiguredLocationUpdates()
-      motionSensorFusion.start(configuration: configuration)
+      monitorForRelaunch()
+      // Core Motion reports changes only. Started again it says what the
+      // person does now, which the new evidence begins with.
+      motionManager?.stopActivityUpdates()
+      startMotionUpdatesIfPossible(mayAsk: false)
+      motionSensorFusion.start(configuration: configuration, mayAsk: false)
       startStepCounter()
     }
     persistState()
@@ -718,6 +1047,8 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
   func stateMap(message: String? = nil) -> [String: Any] {
     let motionState: String
     switch profile {
+    case _ where captureBlocker != nil:
+      motionState = "unknown"
     case .stationary:
       motionState = "stationary"
     case .moving where lifecycle == .tracking || lifecycle == .starting:
@@ -748,6 +1079,8 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
       "iosTerminationRecoveryMode": configuration.terminationRecoveryMode.rawValue,
       "recoveredFromTermination": recoveredFromTermination,
     ]
+    state["captureBlocker"] = captureBlocker ?? NSNull()
+    state["captureBlockedSince"] = captureBlockedSince.map(epochMilliseconds) ?? NSNull()
     if let lastMotionEvidence {
       state["motionEvidence"] = lastMotionEvidence
     }
@@ -826,7 +1159,7 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
         self.journalFailureMessage = nil
         completion(.success(events))
       case .failure(let error):
-        completion(.failure(self.failLocationJournal(error)))
+        completion(.failure(BackgroundLocationServiceError(journalError: error)))
       }
     }
   }
@@ -851,11 +1184,7 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
         self.journalFailureMessage = nil
         completion(.success(page.map))
       case .failure(let error):
-        if case NativeLocationJournalError.invalidCursor = error {
-          completion(.failure(BackgroundLocationServiceError.nativeJournalCursorInvalid))
-        } else {
-          completion(.failure(self.failLocationJournal(error)))
-        }
+        completion(.failure(BackgroundLocationServiceError(journalError: error)))
       }
     }
   }
@@ -886,7 +1215,7 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
             "remaining": acknowledgement.remaining,
           ]))
       case .failure(let error):
-        completion(.failure(self.failLocationJournal(error)))
+        completion(.failure(BackgroundLocationServiceError(journalError: error)))
       }
     }
   }
@@ -903,86 +1232,122 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
           self.journalPendingCount = max(0, pendingCount - deleted)
         }
         self.journalFailureMessage = nil
+        if self.stepFinal?.trackId == trackId {
+          self.stepFinal = nil
+          self.userDefaults.removeObject(forKey: PersistenceKey.stepFinal)
+        }
         completion(.success(deleted))
       case .failure(let error):
-        completion(.failure(self.failLocationJournal(error)))
+        completion(.failure(BackgroundLocationServiceError(journalError: error)))
       }
     }
   }
 
+  /// How many fixes of a route each capture generation has journaled, so Dart
+  /// can tell whether every one of them arrived.
+  func journaledFixCounts(
+    trackId: String,
+    completion: @escaping (Result<[[String: Any]], Error>) -> Void
+  ) {
+    locationJournalQueue.fixCounts(trackId: trackId) { result in
+      completion(result.mapError { BackgroundLocationServiceError(journalError: $0) })
+    }
+  }
+
   private func validateTrackingPreconditions(_ configuration: TrackingConfiguration) throws {
-    guard CLLocationManager.locationServicesEnabled() else {
+    guard locationManager.servicesEnabled else {
       throw BackgroundLocationServiceError.locationServicesDisabled
     }
-    let authorization = currentAuthorizationStatus()
-    guard
-      authorization != .denied && authorization != .restricted && authorization != .notDetermined
-    else {
+    guard hasLocationAuthorization else {
       throw BackgroundLocationServiceError.locationPermissionDenied
     }
-    if configuration.requireAlwaysAuthorization && authorization != .authorizedAlways {
+    if configuration.requireAlwaysAuthorization
+      && currentAuthorizationStatus() != .authorizedAlways
+    {
       throw BackgroundLocationServiceError.backgroundPermissionRequired
     }
-    if configuration.allowBackgroundLocationUpdates {
-      try requireUsageDescription("NSLocationAlwaysAndWhenInUseUsageDescription")
-      guard hasLocationBackgroundMode() else {
-        throw BackgroundLocationServiceError.backgroundModeMissing
-      }
-    }
+    try validateHostSetup(configuration)
     guard hasPreciseLocationAuthorization() else {
       throw BackgroundLocationServiceError.preciseLocationRequired
     }
   }
 
-  private func enforceActiveTrackingPreconditions(reason: String) {
-    guard lifecycle == .tracking || lifecycle == .starting else {
-      emitStatus(message: reason)
-      return
-    }
-    do {
-      try validateTrackingPreconditions(configuration)
-      emitStatus(message: reason)
-    } catch let error as BackgroundLocationServiceError {
-      stopNativeUpdates()
-      lifecycle = .interrupted
-      profile = .paused
-      persistState()
-      emitStatus(message: "tracking_interrupted_\(error.code)")
-    } catch {
-      stopNativeUpdates()
-      lifecycle = .interrupted
-      profile = .paused
-      persistState()
-      emitStatus(message: "tracking_interrupted_prerequisite_lost")
+  /// Without the background mode, asking for background updates ends the app.
+  private func validateHostSetup(_ configuration: TrackingConfiguration) throws {
+    guard configuration.allowBackgroundLocationUpdates else { return }
+    try requireUsageDescription("NSLocationAlwaysAndWhenInUseUsageDescription")
+    guard hasLocationBackgroundMode() else {
+      throw BackgroundLocationServiceError.backgroundModeMissing
     }
   }
 
-  @discardableResult
-  private func failLocationJournal(_ error: Error) -> BackgroundLocationServiceError {
-    let serviceError: BackgroundLocationServiceError
-    if let journalError = error as? NativeLocationJournalError,
-      case .capacity(let current, let maximum) = journalError
-    {
-      serviceError = .locationJournalCapacity(current: current, maximum: maximum)
-    } else {
-      serviceError = .locationJournalFailure(
-        error is NativeLocationJournalError
-          ? error.localizedDescription
-          : "The durable location journal failed (\(redactedErrorSummary(error)))."
-      )
-    }
+  // MARK: - Waiting for access
 
-    journalFailureMessage = serviceError.localizedDescription
-    if lifecycle == .tracking || lifecycle == .starting {
-      stopNativeUpdates()
+  /// Compares the access to the location with what a running route needs. The
+  /// route waits while something is missing and goes on by itself afterwards.
+  private func reviewAccess(reason: String) {
+    locationServicesEnabledCache = locationManager.servicesEnabled
+    // A relaunched route looks for itself once it can go on.
+    guard lifecycle == .tracking, !pendingTerminationRecovery else {
+      emitStatus(message: reason)
+      return
     }
+    let blocker = CaptureBlocker.current(locationManager)
+    if let blocker, blocker != captureBlocker {
+      waitForAccess(blocker)
+    } else if blocker == nil, captureBlocker != nil {
+      startCapture(mayAskForMotion: false)
+      emitStatus(message: "capture_continued")
+    } else {
+      emitStatus(message: reason)
+    }
+  }
+
+  /// Ends the capture generation but not the route. Also what a relaunched
+  /// route does when it cannot record.
+  private func waitForAccess(_ blocker: String) {
+    // The user is told once; iOS may start the app many times.
+    let isKnown = blocker == captureBlocker
+    stopNativeUpdates(waiting: true)
+    lifecycle = .tracking
+    captureBlocker = blocker
+    captureBlockedSince = captureBlockedSince ?? Date()
+    blockerBeforeNextFix = blocker
+    persistState()
+    monitorForRelaunch()
+    if !isKnown { notifier.show(.waiting(blocker)) }
+    emitStatus(message: "capture_waiting")
+  }
+
+  /// Ends a recording whose fixes can no longer be stored.
+  private func failCapture(_ error: Error) {
+    let failure = BackgroundLocationServiceError(journalError: error)
+    journalFailureMessage = failure.localizedDescription
+    stopNativeUpdates()
     lifecycle = .failed
     profile = .paused
-    if trackId != nil {
-      persistState()
+    captureBlocker = nil
+    captureBlockedSince = nil
+    persistState()
+    if case .locationJournalStorageFull = failure {
+      notifier.show(.storageFull)
+    } else {
+      notifier.show(.notStored)
     }
-    emitStatus(message: serviceError.localizedDescription)
-    return serviceError
+    emitStatus(message: failure.localizedDescription)
+  }
+
+  private func newTurnSampler(for profile: TrackingProfile) -> TurnCaptureSampler? {
+    guard profile == .moving,
+      configuration.samplesUnfilteredMovingStream || configuration.turnCaptureDegrees > 0
+    else {
+      return nil
+    }
+    return TurnCaptureSampler(
+      intervalMs: configuration.movingIntervalMs,
+      turnDegrees: configuration.turnCaptureDegrees,
+      minimumDistanceMeters: configuration.movingDistanceFilterMeters
+    )
   }
 
   private func configureLocationManager(for profile: TrackingProfile) {
@@ -990,20 +1355,15 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     // Sampling policy 2 takes every fix the moving profile delivers and
     // records one per interval or a turn, whatever the distance moved.
     let unfilteredMoving = profile == .moving && configuration.samplesUnfilteredMovingStream
-    turnSampler =
-      profile == .moving && (unfilteredMoving || configuration.turnCaptureDegrees > 0)
-      ? TurnCaptureSampler(
-        intervalMs: configuration.movingIntervalMs,
-        turnDegrees: configuration.turnCaptureDegrees,
-        minimumDistanceMeters: configuration.movingDistanceFilterMeters
-      )
-      : nil
+    turnSampler = newTurnSampler(for: profile)
     // Reconfiguring never emits an extra fix: turns are measured from the
     // last emitted one.
     if let last = lastEmittedLocation { turnSampler?.record(Self.turnFix(last)) }
     locationManager.desiredAccuracy =
       useStationaryProfile
-      ? configuration.stationaryDesiredAccuracy
+      ? lowPowerStop
+        ? max(configuration.stationaryDesiredAccuracy, TrackingConfiguration.lowPowerStopAccuracy)
+        : configuration.stationaryDesiredAccuracy
       : configuration.movingDesiredAccuracy
     if useStationaryProfile {
       locationManager.distanceFilter = configuration.stationaryDistanceFilterMeters
@@ -1017,26 +1377,29 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     // obtain stationary savings from accuracy, distance, and event throttling.
     locationManager.pausesLocationUpdatesAutomatically = false
     locationManager.allowsBackgroundLocationUpdates = configuration.allowBackgroundLocationUpdates
-    if #available(iOS 11.0, *) {
-      locationManager.showsBackgroundLocationIndicator =
-        configuration.allowBackgroundLocationUpdates
-        && configuration.showBackgroundLocationIndicator
-    }
+    // iOS 16.4 and later may suspend an app that also monitors significant
+    // changes unless its indicator is on.
+    locationManager.showsBackgroundLocationIndicator =
+      configuration.allowBackgroundLocationUpdates
+      && (configuration.showBackgroundLocationIndicator || goesOnAfterRelaunch)
   }
 
-  private func startMotionUpdatesIfPossible() {
+  private var goesOnAfterRelaunch: Bool {
+    configuration.terminationRecoveryMode == .significantChange
+  }
+
+  /// `mayAsk`: see ``MotionAccess``.
+  private func startMotionUpdatesIfPossible(mayAsk: Bool) {
     guard CMMotionActivityManager.isActivityAvailable() else {
       emitStatus(message: "motion_activity_unavailable")
       return
     }
-    guard CMMotionActivityManager.authorizationStatus() != .denied,
-      CMMotionActivityManager.authorizationStatus() != .restricted
-    else {
-      emitStatus(message: "motion_permission_unavailable")
+    guard MotionAccess.isDescribed else {
+      emitStatus(message: "motion_usage_description_missing")
       return
     }
-    guard Bundle.main.object(forInfoDictionaryKey: "NSMotionUsageDescription") != nil else {
-      emitStatus(message: "motion_usage_description_missing")
+    guard MotionAccess.isAllowed(mayAsk: mayAsk) else {
+      emitStatus(message: "motion_permission_unavailable")
       return
     }
 
@@ -1087,6 +1450,7 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
       return coverage
     }
     guard lifecycle == .tracking || lifecycle == .starting,
+      captureBlocker == nil,
       captureGeneration.id != nil,
       StepCounter.isAvailable
     else {
@@ -1095,10 +1459,15 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     return StepCoverage(state: StepCoverage.unavailable)
   }
 
-  /// Keeps [record] as `stepFinal`, durably, until a new generation starts.
-  private func setStepFinal(_ record: StepCountRecord?) {
-    stepFinal = record
-    userDefaults.set(record?.propertyList, forKey: PersistenceKey.stepFinal)
+  /// Keeps [record] as `stepFinal`, durably, until a newer generation ends.
+  /// [trackId] is the route the generation belonged to.
+  private func setStepFinal(_ record: StepCountRecord, trackId: String?) {
+    var final = record
+    final.trackId = trackId
+    guard final != stepFinal else { return }
+    stepFinal = final
+    endedStepGenerationId = final.captureGenerationId
+    userDefaults.set(final.propertyList, forKey: PersistenceKey.stepFinal)
   }
 
   /// Reads the generation's final step count before capture stops, keeps it
@@ -1109,29 +1478,34 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
       then()
       return
     }
+    let trackId = trackId
     stepCounter.finalize { [weak self] record in
       guard let self else { return }
-      if let record { self.setStepFinal(record) }
+      if let record { self.setStepFinal(record, trackId: trackId) }
       self.emitStatus()
       then()
     }
   }
 
   /// Keeps the final step count of a generation that stops without a flush,
-  /// such as on a lost permission or a journal failure: the count so far at
+  /// such as on lost access or a journal failure: the count so far at
   /// once, then the pedometer's answer for the generation's whole span.
   private func closeStepGeneration() {
     guard let generationId = captureGeneration.id,
       let startedAt = captureGeneration.startedAt,
       stepCounter.isCounting(generationId),
-      stepFinal?.captureGenerationId != generationId
+      endedStepGenerationId != generationId
     else {
       return
     }
-    if let record = stepCounter.record(for: generationId) { setStepFinal(record) }
+    endedStepGenerationId = generationId
+    if let record = stepCounter.record(for: generationId) {
+      setStepFinal(record, trackId: trackId)
+    }
     resolveClosedStepGeneration(
       ClosedStepGeneration(
         generationId: generationId,
+        trackId: trackId,
         startedAt: startedAt,
         endedAt: Date(),
         checkpoint: nil
@@ -1150,6 +1524,7 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
       return
     }
     closedStepGeneration = nil
+    endedStepGenerationId = closed.generationId
     var waiting = true
     let proceed = {
       guard waiting else { return }
@@ -1167,49 +1542,32 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     timeout: TimeInterval,
     then: @escaping () -> Void = {}
   ) {
-    let epoch = stepFinalEpoch
     stepCounter.querySpan(from: closed.startedAt, to: closed.endedAt, timeout: timeout) {
       [weak self] answer in
       defer { then() }
-      guard let self, epoch == self.stepFinalEpoch else { return }
-      let known = self.stepFinal?.captureGenerationId == closed.generationId ? self.stepFinal : nil
+      guard let self, closed.generationId == self.endedStepGenerationId else { return }
+      let before = self.stepFinal
+      let known = before?.captureGenerationId == closed.generationId ? before : nil
       guard
         let final = StepCountRecord.closing(
           generationId: closed.generationId,
           answer: answer,
           known: known ?? closed.checkpoint,
           knownFromCheckpoint: known == nil && closed.checkpoint != nil
-        ),
-        final != self.stepFinal
+        )
       else {
         return
       }
-      self.setStepFinal(final)
-      self.emitStatus()
+      self.setStepFinal(final, trackId: closed.trackId)
+      if self.stepFinal != before { self.emitStatus() }
     }
   }
 
-  private func requestMotionAuthorizationIfPossible() {
-    guard CMMotionActivityManager.isActivityAvailable(),
-      CMMotionActivityManager.authorizationStatus() == .notDetermined,
-      Bundle.main.object(forInfoDictionaryKey: "NSMotionUsageDescription") != nil
-    else {
-      return
-    }
-
-    let probe = CMMotionActivityManager()
-    motionPermissionProbe = probe
-    probe.queryActivityStarting(
-      from: Date(timeIntervalSinceNow: -60),
-      to: Date(),
-      to: .main
-    ) { [weak self] _, _ in
-      self?.motionPermissionProbe = nil
-    }
-  }
-
-  private func stopNativeUpdates() {
-    sessionGeneration += 1
+  /// Ends the capture generation. A route that waits for access keeps what
+  /// lets it go on by itself: the session that counts the app as in use, and
+  /// the relaunch by iOS. Its last fixes still reach Dart.
+  private func stopNativeUpdates(waiting: Bool = false) {
+    if !waiting { sessionGeneration += 1 }
     // Before the pedometer stops: the generation keeps a final step count on
     // every stop path, not only on a flushed pause or stop.
     closeStepGeneration()
@@ -1217,12 +1575,12 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     probeTimeoutWorkItem = nil
     probeBurstEndsAt = nil
     locationManager.stopUpdatingLocation()
-    locationManager.stopMonitoringSignificantLocationChanges()
     locationManager.allowsBackgroundLocationUpdates = false
-    if #available(iOS 11.0, *) {
-      locationManager.showsBackgroundLocationIndicator = false
+    locationManager.showsBackgroundLocationIndicator = false
+    if !waiting {
+      locationManager.stopMonitoringSignificantLocationChanges()
+      stopBackgroundActivitySession()
     }
-    stopBackgroundActivitySession()
     motionManager?.stopActivityUpdates()
     motionManager = nil
     motionSensorFusion.stop()
@@ -1254,8 +1612,15 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     // monitoring is an additional relaunch safety net, never a replacement
     // for the configured interval/distance capture while the route is active.
     locationManager.startUpdatingLocation()
-    if configuration.terminationRecoveryMode == .significantChange {
+    monitorForRelaunch()
+  }
+
+  /// Lets iOS start the app again, after about 500 m, if it ends.
+  private func monitorForRelaunch() {
+    if goesOnAfterRelaunch {
       locationManager.startMonitoringSignificantLocationChanges()
+    } else {
+      locationManager.stopMonitoringSignificantLocationChanges()
     }
   }
 
@@ -1266,51 +1631,39 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     return lifecycle == .interrupted ? "previous_session_interrupted" : nil
   }
 
+  /// Goes on with the route that was recording when the app ended.
   private func attemptTerminationRecoveryIfNeeded() {
     guard pendingTerminationRecovery else { return }
     pendingTerminationRecovery = false
-    guard configuration.terminationRecoveryMode == .significantChange,
-      trackId != nil,
-      currentAuthorizationStatus() == .authorizedAlways,
-      CLLocationManager.locationServicesEnabled()
-    else {
+    let blocker = CaptureBlocker.current(locationManager)
+    let asks = blocker == nil && isUnattendedGapTooLong
+    guard trackId != nil, !asks, (try? validateHostSetup(configuration)) != nil else {
       // Significant-change monitoring would keep relaunching the app for a
-      // route that cannot resume here.
+      // route that does not go on.
       relaunchFixBuffer.removeAll()
       locationManager.stopMonitoringSignificantLocationChanges()
       lifecycle = .interrupted
       profile = .paused
+      captureBlocker = nil
+      captureBlockedSince = nil
       persistState()
+      if asks { notifier.show(.askToContinue) }
       return
     }
-    do {
-      try validateTrackingPreconditions(configuration)
-      sessionGeneration += 1
-      rotateCaptureGeneration()
-      profile = .moving
-      lifecycle = .starting
-      persistState()
-      configureLocationManager(for: .moving)
-      // As a fresh start does: the low-battery durability rule reads the
-      // battery level, and the first fix after a relaunch is acquired fresh.
-      UIDevice.current.isBatteryMonitoringEnabled = true
-      startBackgroundActivitySessionIfNeeded()
-      startMotionUpdatesIfPossible()
-      motionSensorFusion.start(configuration: configuration)
-      startStepCounter()
-      startConfiguredLocationUpdates()
-      requestStationaryExitProbe()
-      lifecycle = .tracking
-      recoveredFromTermination = true
-      persistState()
-      replayRelaunchFixes()
-    } catch {
+    if let blocker {
       relaunchFixBuffer.removeAll()
-      locationManager.stopMonitoringSignificantLocationChanges()
-      lifecycle = .interrupted
-      profile = .paused
-      persistState()
+      waitForAccess(blocker)
+      return
     }
+    startCapture(mayAskForMotion: false)
+    recoveredFromTermination = true
+    replayRelaunchFixes()
+  }
+
+  private var isUnattendedGapTooLong: Bool {
+    guard let last = [lastProviderCallbackAt, captureGeneration.startedAt].compactMap({ $0 }).max()
+    else { return false }
+    return Date().timeIntervalSince(last) > Self.maximumUnattendedGap
   }
 
   /// Journals the fixes the relaunch delivered before recovery, under the
@@ -1321,7 +1674,7 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     relaunchFixBuffer.removeAll()
     replayingRelaunchFixes = true
     defer { replayingRelaunchFixes = false }
-    locationManager(locationManager, didUpdateLocations: buffered)
+    receive(buffered)
   }
 
   private func stopBackgroundActivitySession() {
@@ -1349,16 +1702,13 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
       } else if !StationaryPolicyV2.movingTypes.contains(type) {
         motionSensorFusion.requestAmbiguityProbe()
       }
-      let recordedAtMs = (event["timestamp"] as? NSNumber)?.doubleValue ?? Self.nowMs()
-      let reading = StationaryPolicyV2.Reading(
-        type: type,
-        confidence: confidence,
-        recordedAtMs: recordedAtMs,
-        source: event["source"] as? String ?? StationaryPolicyV2.coreMotionSource
-      )
-      if let next = stationaryPolicy?.onReading(reading, nowMs: Self.nowMs()) {
-        applyStationaryPolicy(next)
-      }
+      noteReading(
+        StationaryPolicyV2.Reading(
+          type: type,
+          confidence: confidence,
+          recordedAtMs: (event["timestamp"] as? NSNumber)?.doubleValue ?? nowMs(),
+          source: event["source"] as? String ?? StationaryPolicyV2.coreMotionSource
+        ))
       return
     }
 
@@ -1473,15 +1823,28 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
   private func ensureStationaryPolicy() -> Bool {
     guard configuration.usesStationaryPolicyV2 else { return false }
     if stationaryPolicy == nil {
-      stationaryPolicy = StationaryPolicyV2(
-        stationaryConfidenceThreshold: configuration.stationaryConfidenceThreshold,
-        movingConfidenceThreshold: configuration.movingConfidenceThreshold,
-        movingConfirmationCount: configuration.movingConfirmationCount,
-        confirmationMs: configuration.stationaryTimeoutMs,
-        maximumAcceptedAccuracyMeters: configuration.maximumAcceptedAccuracyMeters
+      stationaryPolicy = StopSamplingPolicy(
+        motion: StationaryPolicyV2(
+          stationaryConfidenceThreshold: configuration.stationaryConfidenceThreshold,
+          movingConfidenceThreshold: configuration.movingConfidenceThreshold,
+          movingConfirmationCount: configuration.movingConfirmationCount,
+          confirmationMs: configuration.stationaryTimeoutMs,
+          maximumAcceptedAccuracyMeters: configuration.maximumAcceptedAccuracyMeters
+        ),
+        adaptsStops: configuration.usesSamplingPolicyV3
       )
     }
     return true
+  }
+
+  /// An activity reading for the stop rules.
+  func noteReading(_ reading: StationaryPolicyV2.Reading) {
+    guard ensureStationaryPolicy(),
+      let next = stationaryPolicy?.onReading(reading, nowMs: nowMs())
+    else {
+      return
+    }
+    applyStationaryPolicy(next)
   }
 
   private func handleStationaryPolicyFix(_ location: CLLocation) {
@@ -1500,14 +1863,29 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
       mocked: mocked,
       observedAtMs: location.timestamp.timeIntervalSince1970 * 1_000
     )
-    if let next = stationaryPolicy?.onFix(fix) {
+    stationaryPolicy?.countsSteps = stepCounter.isCounting(captureGeneration.id)
+    if let next = stationaryPolicy?.onFix(fix, nowMs: nowMs()) {
       applyStationaryPolicy(next)
     }
   }
 
-  private func applyStationaryPolicy(_ next: StationaryPolicyV2.Profile) {
-    let target: TrackingProfile = next == .stationary ? .stationary : .moving
+  private func handleSteps(_ steps: Int, generationId: String) {
+    guard lifecycle == .tracking, generationId == captureGeneration.id,
+      let next = stationaryPolicy?.onSteps(steps, nowMs: nowMs())
+    else {
+      return
+    }
+    applyStationaryPolicy(next)
+  }
+
+  private func applyStationaryPolicy(_ next: StopSamplingPolicy.Rate) {
+    let target: TrackingProfile = next.isStop ? .stationary : .moving
+    let changesPower = lowPowerStop != (next == .lowPower)
+    lowPowerStop = next == .lowPower
     if profile == .moving || profile == .stationary {
+      if changesPower, profile == target, lifecycle == .tracking {
+        configureLocationManager(for: profile)
+      }
       transition(to: target, reason: stationaryPolicy?.lastTransitionReason)
     }
     scheduleStationaryPolicyTick()
@@ -1516,26 +1894,34 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
   /// Core Motion reports only changes and a still phone may deliver no fix, so
   /// a pending entry or persistence check needs its own clock.
   private func scheduleStationaryPolicyTick() {
-    guard stationaryPolicyTick == nil, lifecycle == .tracking,
-      stationaryPolicy?.needsEvaluation == true
+    guard lifecycle == .tracking,
+      let delayMs = stationaryPolicy?.evaluationDelayMs(nowMs: nowMs())
     else {
       return
     }
+    let dueAt = Date(timeIntervalSinceNow: delayMs / 1_000)
+    guard stationaryPolicyTick == nil || dueAt < stationaryPolicyTickAt.addingTimeInterval(-1)
+    else {
+      return
+    }
+    stationaryPolicyTick?.cancel()
+    stationaryPolicyTickAt = dueAt
     let workItem = DispatchWorkItem { [weak self] in
       guard let self else { return }
       self.stationaryPolicyTick = nil
       self.evaluateStationaryPolicy()
     }
     stationaryPolicyTick = workItem
+    // The other clock stands still while the phone sleeps.
     DispatchQueue.main.asyncAfter(
-      deadline: .now() + Self.stationaryPolicyTickInterval,
+      wallDeadline: .now() + delayMs / 1_000,
       execute: workItem
     )
   }
 
   private func evaluateStationaryPolicy() {
     guard lifecycle == .tracking,
-      let next = stationaryPolicy?.evaluate(nowMs: Self.nowMs())
+      let next = stationaryPolicy?.evaluate(nowMs: nowMs())
     else {
       return
     }
@@ -1546,10 +1932,12 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     stationaryPolicyTick?.cancel()
     stationaryPolicyTick = nil
     stationaryPolicy = nil
+    lowPowerStop = false
   }
 
-  private static func nowMs() -> Double {
-    Date().timeIntervalSince1970 * 1_000
+  /// The stop rules' clock.
+  private func nowMs() -> Double {
+    clock().timeIntervalSince1970 * 1_000
   }
 
   private func transition(to newProfile: TrackingProfile, reason: String?) {
@@ -1575,6 +1963,7 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     if newProfile == .moving {
       requestStationaryExitProbe()
     }
+    notifier.recordingRuns(atStop: newProfile == .stationary)
     emitStatus(message: "tracking_profile_changed")
   }
 
@@ -1964,17 +2353,11 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
   }
 
   private func currentAuthorizationStatus() -> CLAuthorizationStatus {
-    if #available(iOS 14.0, *) {
-      return locationManager.authorizationStatus
-    }
-    return CLLocationManager.authorizationStatus()
+    locationManager.authorization
   }
 
   private func hasPreciseLocationAuthorization() -> Bool {
-    if #available(iOS 14.0, *) {
-      return locationManager.accuracyAuthorization == .fullAccuracy
-    }
-    return true
+    locationManager.isPrecise
   }
 
   private var isMockDetectionAvailable: Bool {
@@ -2045,8 +2428,11 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
       return "Location permission has not been requested."
     }
     if authorization == .authorizedWhenInUse {
-      return canRequestBackground
-        ? "Always location access is required. Explain background tracking, then request permission again."
+      if canRequestBackground {
+        return "Always location access is required. Explain background tracking, then request permission again."
+      }
+      return hasUsageDescription("NSLocationAlwaysAndWhenInUseUsageDescription")
+        ? "Always location access is required. iOS asks for it only once; choose Always under Location in the app's settings."
         : "Add NSLocationAlwaysAndWhenInUseUsageDescription before requesting Always access."
     }
     if !preciseLocation {
@@ -2063,9 +2449,27 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     return modes.contains("location")
   }
 
+  /// Forgets the days the support report lists (`clearRecordingDays`).
+  func forgetRecordingDays() {
+    meter.clear()
+  }
+
+  /// A notice that was pushed back late. The app may be suspended again
+  /// before anything else is saved.
+  private func count(_ lateness: RecordingNotifier.Lateness) {
+    guard persistedStateRestored else { return }
+    meter.noticePushedBack(due: lateness == .noticeDue)
+    meter.save()
+  }
+
   private func persistState() {
     // Until the persisted state is read, writing would replace it.
     guard persistedStateRestored else { return }
+    meter.note(
+      recording: lifecycle == .tracking && captureBlocker == nil,
+      stopProfile: profile == .stationary)
+    meter.save()
+    userDefaults.set(true, forKey: PersistenceKey.stateMarker)
     userDefaults.set(lifecycle.rawValue, forKey: PersistenceKey.lifecycle)
     userDefaults.set(trackId, forKey: PersistenceKey.trackId)
     userDefaults.set(configuration.dictionary, forKey: PersistenceKey.configuration)
@@ -2074,7 +2478,15 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
       captureGeneration.startedAt?.timeIntervalSince1970,
       forKey: PersistenceKey.nativeSessionStartedAt
     )
+    userDefaults.set(captureBlocker, forKey: PersistenceKey.captureBlocker)
+    userDefaults.set(
+      captureBlockedSince?.timeIntervalSince1970,
+      forKey: PersistenceKey.captureBlockedSince
+    )
+    userDefaults.set(blockerBeforeNextFix, forKey: PersistenceKey.blockerBeforeNextFix)
     persistContinuityHealth()
+    recordingMarker.set(
+      goesOnAfterRelaunch && (lifecycle == .tracking || lifecycle == .starting))
     // Native capture may start immediately after this write. Make the
     // generation/lifecycle evidence durable before asking Core Location for
     // callbacks so process recovery cannot confuse two provider sessions.
@@ -2097,6 +2509,7 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
       return
     }
     lastContinuityHealthPersistedAt = now
+    meter.save()
     userDefaults.set(
       lastProviderCallbackAt?.timeIntervalSince1970,
       forKey: PersistenceKey.lastProviderCallbackAt
@@ -2146,6 +2559,8 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     stepFinal = StepCountRecord(
       propertyList: userDefaults.dictionary(forKey: PersistenceKey.stepFinal)
     )
+    endedStepGenerationId = stepFinal?.captureGenerationId
+    blockerBeforeNextFix = userDefaults.string(forKey: PersistenceKey.blockerBeforeNextFix)
 
     guard let savedValue = userDefaults.string(forKey: PersistenceKey.lifecycle),
       let savedLifecycle = TrackingLifecycle(rawValue: savedValue)
@@ -2159,10 +2574,12 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
       profile = .paused
     case .starting, .tracking:
       terminationRecoveryGapStartedAt = Date()
-      if configuration.terminationRecoveryMode == .significantChange {
+      if goesOnAfterRelaunch {
         lifecycle = .starting
         profile = .moving
         pendingTerminationRecovery = true
+        captureBlocker = userDefaults.string(forKey: PersistenceKey.captureBlocker)
+        captureBlockedSince = persistedDate(forKey: PersistenceKey.captureBlockedSince)
       } else {
         lifecycle = .interrupted
         profile = .paused
@@ -2199,6 +2616,7 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     }
     closedStepGeneration = ClosedStepGeneration(
       generationId: generationId,
+      trackId: trackId,
       startedAt: startedAt,
       endedAt: [startedAt, lastProviderCallbackAt, checkpointEnd].compactMap { $0 }.max()
         ?? startedAt,
@@ -2218,8 +2636,15 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     userDefaults.removeObject(forKey: PersistenceKey.lastProbeRequestedAt)
     userDefaults.removeObject(forKey: PersistenceKey.lastProbeCompletedAt)
     userDefaults.removeObject(forKey: PersistenceKey.lastProbeOutcome)
-    // The final step count outlives the session until a new generation.
+    // The final step count outlives the session until a newer generation ends.
     userDefaults.removeObject(forKey: PersistenceKey.stepCheckpoint)
+    userDefaults.removeObject(forKey: PersistenceKey.captureBlocker)
+    userDefaults.removeObject(forKey: PersistenceKey.captureBlockedSince)
+    userDefaults.removeObject(forKey: PersistenceKey.blockerBeforeNextFix)
+    recordingMarker.set(false)
+    captureBlocker = nil
+    captureBlockedSince = nil
+    blockerBeforeNextFix = nil
     captureGeneration.clear()
     lastProviderCallbackAt = nil
     lastProfileTransitionAt = nil
@@ -2249,8 +2674,26 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
   // MARK: - CLLocationManagerDelegate
 
   func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-    guard lifecycle == .tracking else {
-      if pendingTerminationRecovery && lifecycle == .starting {
+    receive(locations)
+  }
+
+  /// Core Location marks a position it doesn't have with a negative accuracy.
+  private static func hasPosition(_ location: CLLocation) -> Bool {
+    let place = location.coordinate
+    return location.horizontalAccuracy >= 0
+      && place.latitude.isFinite && place.longitude.isFinite
+      && CLLocationCoordinate2DIsValid(place)
+      && location.timestamp.timeIntervalSince1970.isFinite
+  }
+
+  private func receive(_ locations: [CLLocation]) {
+    let locations = locations.filter(Self.hasPosition)
+    // Location updates only stop while a route waits, so iOS delivering one
+    // again means that something changed.
+    if captureBlocker != nil { reviewAccess(reason: "location_delivered") }
+    restoreStateIfPending()
+    guard lifecycle == .tracking, captureBlocker == nil else {
+      if !persistedStateRestored || (pendingTerminationRecovery && lifecycle == .starting) {
         relaunchFixBuffer.append(contentsOf: locations)
         if relaunchFixBuffer.count > Self.maximumRelaunchFixes {
           relaunchFixBuffer.removeFirst(relaunchFixBuffer.count - Self.maximumRelaunchFixes)
@@ -2258,9 +2701,10 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
       }
       return
     }
-    let now = Date()
+    let now = clock()
     lastProviderCallbackAt = now
     persistContinuityHealth(throttled: true)
+    notifier.recordingRuns(atStop: profile == .stationary)
     // Motion & Fitness granted while capturing starts the count.
     if !stepCounter.isCounting(captureGeneration.id),
       now.timeIntervalSince(lastStepCounterAttemptAt) >= Self.stepCounterRetryInterval
@@ -2275,8 +2719,27 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
       completeStationaryExitProbe(outcome: "succeeded")
     }
     let inVehicle = isInVehicleOrOnBicycle
+    if let previous = lastEmittedLocation,
+      FixCaptureTime.clockMovedBack(previousFixAt: previous.timestamp, now: now)
+    {
+      // Compared with fixes of the old clock, every new one would be out of
+      // order until the clock caught up.
+      lastEmittedLocation = nil
+      lastReliableLocation = nil
+      turnSampler = newTurnSampler(for: profile)
+      resetStationaryPolicy()
+    }
     var events: [(event: [String: Any], generation: Int64)] = []
     for location in locations {
+      if !replayingRelaunchFixes,
+        FixCaptureTime.predatesCapture(
+          fixAt: location.timestamp,
+          captureStartedAt: captureGeneration.startedAt,
+          now: now
+        )
+      {
+        continue
+      }
       let generation = sessionGeneration
       let fixKey = providerFixKey(location)
       guard rememberProviderFix(fixKey) else { continue }
@@ -2310,7 +2773,10 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
         replayingRelaunchFixes ? "relaunchBuffer" : (inBurst ? "probeBurst" : "providerStream")
       // The capture-time stamp replaces the current profile's.
       event.merge(decisionInputs.take(inputsMark)) { _, captured in captured }
-      events.append((event, generation))
+      event["captureBlockedBy"] = blockerBeforeNextFix
+      blockerBeforeNextFix = nil
+      // Dart must read the same fix now and from the journal.
+      events.append((NativeLocationJournal.withoutInvalidNumbers(event), generation))
     }
     if let endsAt = probeBurstEndsAt,
       now >= endsAt || probeBurstConvergedFixes >= Self.probeBurstConvergedFixTarget
@@ -2334,6 +2800,9 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
         case .success(let pendingCount):
           self.journalPendingCount = pendingCount
           self.journalFailureMessage = nil
+          if event["captureBlockedBy"] != nil, self.blockerBeforeNextFix == nil {
+            self.userDefaults.removeObject(forKey: PersistenceKey.blockerBeforeNextFix)
+          }
           guard generation == self.sessionGeneration,
             self.lifecycle == .tracking || self.lifecycle == .starting
           else {
@@ -2344,8 +2813,12 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
             $0.backgroundLocationService(self, didReceiveLocation: event)
           }
         case .failure(let error):
-          guard generation == self.sessionGeneration else { continue }
-          self.failLocationJournal(error)
+          // One fix that cannot be written says nothing about the next.
+          let onlyThisFix = (error as? NativeLocationJournalError)?.isInvalidEvent == true
+          guard !onlyThisFix, generation == self.sessionGeneration,
+            self.lifecycle == .tracking || self.lifecycle == .starting
+          else { continue }
+          self.failCapture(error)
           return
         }
       }
@@ -2362,17 +2835,12 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
 
     completeStationaryExitProbe(outcome: "failed")
 
-    if coreLocationError?.code == .denied {
-      // Only a capturing route reacts. The authorization callback usually
-      // got here first and interrupted it; a late denial must not turn that,
-      // or a paused or idle route, into a failure. Revoked permission leaves
-      // the route resumable, the same state a relaunch restores.
-      if lifecycle == .tracking || lifecycle == .starting {
-        stopNativeUpdates()
-        lifecycle = .interrupted
-        profile = .paused
-        persistState()
-      }
+    // Only a route that records reacts. The authorization callback usually got
+    // here first; a late denial changes nothing for a route that waits already,
+    // or is paused or idle.
+    if coreLocationError?.code == .denied, lifecycle == .tracking, captureBlocker == nil {
+      waitForAccess(
+        CaptureBlocker.current(locationManager) ?? CaptureBlocker.foregroundLocationRequired)
     }
     emitStatus(message: DiagnosticsMode.detail("Location updates failed", error))
   }
@@ -2386,9 +2854,8 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
   }
 
   func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-    locationServicesEnabledCache = CLLocationManager.locationServicesEnabled()
-    finishPermissionRequestIfNeeded()
-    enforceActiveTrackingPreconditions(reason: "authorization_changed")
+    locationAuthorizationReported()
+    reviewAccess(reason: "authorization_changed")
   }
 
   func locationManager(
@@ -2398,25 +2865,7 @@ final class BackgroundLocationService: NSObject, CLLocationManagerDelegate {
     if #available(iOS 14.0, *) {
       return
     }
-    locationServicesEnabledCache = CLLocationManager.locationServicesEnabled()
-    finishPermissionRequestIfNeeded()
-    enforceActiveTrackingPreconditions(reason: "authorization_changed")
-  }
-
-  private func finishPermissionRequestIfNeeded() {
-    guard currentAuthorizationStatus() != .notDetermined,
-      let result = pendingPermissionResult
-    else {
-      return
-    }
-    pendingPermissionResult = nil
-    let authorization = currentAuthorizationStatus()
-    if pendingPermissionWantsMotion
-      && (authorization == .authorizedAlways || authorization == .authorizedWhenInUse)
-    {
-      requestMotionAuthorizationIfPossible()
-    }
-    pendingPermissionWantsMotion = false
-    result(permissionMap())
+    locationAuthorizationReported()
+    reviewAccess(reason: "authorization_changed")
   }
 }

@@ -11,10 +11,16 @@
 		0EE496670DA6E3C838A25C62 /* turn_capture_v1.json in Resources */ = {isa = PBXBuildFile; fileRef = 77E460DD4E23FF7129E22EAD /* turn_capture_v1.json */; };
 		1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */ = {isa = PBXBuildFile; fileRef = 1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */; };
 		29073C2F6807B8D9FF4AF6E7 /* DecisionInputJournalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2304B2D072A400D6FD202820 /* DecisionInputJournalTests.swift */; };
+		5A3C10F2B7E64D0190A1C3E1 /* stop_sampling_v1.json in Resources */ = {isa = PBXBuildFile; fileRef = 5A3C10F2B7E64D0190A1C3E2 /* stop_sampling_v1.json */; };
+		5A3C10F2B7E64D0190A1C3E3 /* StopSamplingPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A3C10F2B7E64D0190A1C3E4 /* StopSamplingPolicyTests.swift */; };
 		2B5815EE991843A901921B90 /* turn_capture_v2.json in Resources */ = {isa = PBXBuildFile; fileRef = 66FE107429F91D70C16C2079 /* turn_capture_v2.json */; };
 		331C808B294A63AB00263BE5 /* RunnerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 331C807B294A618700263BE5 /* RunnerTests.swift */; };
 		3694E2F1654CBC8CE1BD703F /* StepCounterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 243A3ECC7D3F56CDD9016EEA /* StepCounterTests.swift */; };
 		3B3967161E833CAA004F5970 /* AppFrameworkInfo.plist in Resources */ = {isa = PBXBuildFile; fileRef = 3B3967151E833CAA004F5970 /* AppFrameworkInfo.plist */; };
+		41B6D872AF21B101AEFCABA3 /* RecordingNotifierTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FF5633D3F89C546C7BD67A1 /* RecordingNotifierTests.swift */; };
+		474ADE1D244019AD6B90CDF9 /* WaitingRouteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0887BCD67594B11619AF59A6 /* WaitingRouteTests.swift */; };
+		61B5C10AE6409E26EC31F5E4 /* NativeCommandCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90F344DAFE484CB2C2D57851 /* NativeCommandCoordinatorTests.swift */; };
+		65F414BE37F04B6FCE44CD01 /* PermissionRequestTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5820AA993A5C8D5E9F46EF7 /* PermissionRequestTests.swift */; };
 		74858FAF1ED2DC5600515810 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74858FAE1ED2DC5600515810 /* AppDelegate.swift */; };
 		7884E8682EC3CC0700C636F2 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */; };
 		78A318202AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage in Frameworks */ = {isa = PBXBuildFile; productRef = 78A3181F2AECB46A00862997 /* FlutterGeneratedPluginSwiftPackage */; };
@@ -26,10 +32,15 @@
 		97C146FE1CF9000F007C117D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FD1CF9000F007C117D /* Assets.xcassets */; };
 		97C147011CF9000F007C117D /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FF1CF9000F007C117D /* LaunchScreen.storyboard */; };
 		9F3198F52FCC7AA76CC969A8 /* TrackingConfigurationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37BD10FD97B34E682842ACFF /* TrackingConfigurationTests.swift */; };
+		AFF0D31EA0B1B4B1A783EDA4 /* command_lease_v1.json in Resources */ = {isa = PBXBuildFile; fileRef = 38FFD7B6ECE2CB7B6BE914F5 /* command_lease_v1.json */; };
+		AFF0D31EA0B1B4B1A783EDA5 /* dart_presets_v1.json in Resources */ = {isa = PBXBuildFile; fileRef = 38FFD7B6ECE2CB7B6BE914F6 /* dart_presets_v1.json */; };
 		B92FA08CED6AD21CE6BB380E /* Pods_Runner.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C07349B2A4F325D040D8553A /* Pods_Runner.framework */; };
+		BFC3F124FFB1642DEF14557E /* TestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8948B3B2EC5D585B1E1FF396 /* TestSupport.swift */; };
 		D043A8BEE6541BA7A272132B /* Pods_RunnerTests.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 61B183E8861CE08E027CB6CC /* Pods_RunnerTests.framework */; };
+		D38121A33738B80769F46358 /* RelaunchRecoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38044C62F0F16FBD8D98A780 /* RelaunchRecoveryTests.swift */; };
 		D6F3B9F01134B9F388582C1F /* MotionEvidenceWindowsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA3D885A5ABEE28F3EF8149F /* MotionEvidenceWindowsTests.swift */; };
 		E9F7567C24DC0ECBC7BB2EB5 /* TurnCaptureSamplerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6764010DFF3442225FA367C /* TurnCaptureSamplerTests.swift */; };
+		F195B2DA7DEA4E0A90E73A55 /* RouteDatabaseFileTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2062A807CA3FCCB960E6A99B /* RouteDatabaseFileTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -56,18 +67,25 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		0887BCD67594B11619AF59A6 /* WaitingRouteTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WaitingRouteTests.swift; sourceTree = "<group>"; };
 		0B32DBD925298E00582B3851 /* Pods-RunnerTests.profile.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-RunnerTests.profile.xcconfig"; path = "Target Support Files/Pods-RunnerTests/Pods-RunnerTests.profile.xcconfig"; sourceTree = "<group>"; };
 		1498D2321E8E86230040F4C2 /* GeneratedPluginRegistrant.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GeneratedPluginRegistrant.h; sourceTree = "<group>"; };
 		1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = GeneratedPluginRegistrant.m; sourceTree = "<group>"; };
 		1C3D9B55D6831EADEC89BEB0 /* Pods-Runner.profile.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Runner.profile.xcconfig"; path = "Target Support Files/Pods-Runner/Pods-Runner.profile.xcconfig"; sourceTree = "<group>"; };
+		2062A807CA3FCCB960E6A99B /* RouteDatabaseFileTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RouteDatabaseFileTests.swift; sourceTree = "<group>"; };
 		2304B2D072A400D6FD202820 /* DecisionInputJournalTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DecisionInputJournalTests.swift; sourceTree = "<group>"; };
 		243A3ECC7D3F56CDD9016EEA /* StepCounterTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = StepCounterTests.swift; sourceTree = "<group>"; };
 		2A86522B1E97A252CFF8BFC3 /* activity_reading_compaction_v1.json */ = {isa = PBXFileReference; includeInIndex = 1; path = activity_reading_compaction_v1.json; sourceTree = "<group>"; };
 		331C807B294A618700263BE5 /* RunnerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunnerTests.swift; sourceTree = "<group>"; };
 		331C8081294A63A400263BE5 /* RunnerTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = RunnerTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		37BD10FD97B34E682842ACFF /* TrackingConfigurationTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TrackingConfigurationTests.swift; sourceTree = "<group>"; };
+		38044C62F0F16FBD8D98A780 /* RelaunchRecoveryTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RelaunchRecoveryTests.swift; sourceTree = "<group>"; };
+		38FFD7B6ECE2CB7B6BE914F5 /* command_lease_v1.json */ = {isa = PBXFileReference; includeInIndex = 1; path = command_lease_v1.json; sourceTree = "<group>"; };
+		38FFD7B6ECE2CB7B6BE914F6 /* dart_presets_v1.json */ = {isa = PBXFileReference; includeInIndex = 1; path = dart_presets_v1.json; sourceTree = "<group>"; };
 		3B3967151E833CAA004F5970 /* AppFrameworkInfo.plist */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.xml; name = AppFrameworkInfo.plist; path = Flutter/AppFrameworkInfo.plist; sourceTree = "<group>"; };
 		61B183E8861CE08E027CB6CC /* Pods_RunnerTests.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_RunnerTests.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		5A3C10F2B7E64D0190A1C3E2 /* stop_sampling_v1.json */ = {isa = PBXFileReference; includeInIndex = 1; path = stop_sampling_v1.json; sourceTree = "<group>"; };
+		5A3C10F2B7E64D0190A1C3E4 /* StopSamplingPolicyTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = StopSamplingPolicyTests.swift; sourceTree = "<group>"; };
 		66FE107429F91D70C16C2079 /* turn_capture_v2.json */ = {isa = PBXFileReference; includeInIndex = 1; path = turn_capture_v2.json; sourceTree = "<group>"; };
 		6AC9A1137C1190618B148403 /* BackgroundLocationServiceTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = BackgroundLocationServiceTests.swift; sourceTree = "<group>"; };
 		7011D34100B5F1950CF546A3 /* Pods-RunnerTests.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-RunnerTests.debug.xcconfig"; path = "Target Support Files/Pods-RunnerTests/Pods-RunnerTests.debug.xcconfig"; sourceTree = "<group>"; };
@@ -79,6 +97,8 @@
 		78E0A7A72DC9AD7400C4905E /* FlutterGeneratedPluginSwiftPackage */ = {isa = PBXFileReference; lastKnownFileType = wrapper; name = FlutterGeneratedPluginSwiftPackage; path = Flutter/ephemeral/Packages/FlutterGeneratedPluginSwiftPackage; sourceTree = "<group>"; };
 		7AFA3C8E1D35360C0083082E /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Release.xcconfig; path = Flutter/Release.xcconfig; sourceTree = "<group>"; };
 		7DD29D8DF724297438A4000D /* NativeLocationJournalTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NativeLocationJournalTests.swift; sourceTree = "<group>"; };
+		8948B3B2EC5D585B1E1FF396 /* TestSupport.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TestSupport.swift; sourceTree = "<group>"; };
+		90F344DAFE484CB2C2D57851 /* NativeCommandCoordinatorTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NativeCommandCoordinatorTests.swift; sourceTree = "<group>"; };
 		9740EEB21CF90195004384FC /* Debug.xcconfig */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.xcconfig; name = Debug.xcconfig; path = Flutter/Debug.xcconfig; sourceTree = "<group>"; };
 		9740EEB31CF90195004384FC /* Generated.xcconfig */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.xcconfig; name = Generated.xcconfig; path = Flutter/Generated.xcconfig; sourceTree = "<group>"; };
 		97C146EE1CF9000F007C117D /* Runner.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Runner.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -86,14 +106,17 @@
 		97C146FD1CF9000F007C117D /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		97C147001CF9000F007C117D /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/LaunchScreen.storyboard; sourceTree = "<group>"; };
 		97C147021CF9000F007C117D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		9FF5633D3F89C546C7BD67A1 /* RecordingNotifierTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RecordingNotifierTests.swift; sourceTree = "<group>"; };
 		AAC6833B9E1B63D1529C88EE /* Pods-Runner.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Runner.release.xcconfig"; path = "Target Support Files/Pods-Runner/Pods-Runner.release.xcconfig"; sourceTree = "<group>"; };
 		B2A9F5C211C722765392F5F3 /* StationaryPolicyV2Tests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = StationaryPolicyV2Tests.swift; sourceTree = "<group>"; };
 		BA3D885A5ABEE28F3EF8149F /* MotionEvidenceWindowsTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MotionEvidenceWindowsTests.swift; sourceTree = "<group>"; };
 		BCA35804DE08761175DCAACE /* Pods-Runner.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Runner.debug.xcconfig"; path = "Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"; sourceTree = "<group>"; };
 		C07349B2A4F325D040D8553A /* Pods_Runner.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_Runner.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		C740C9453BBAED7E346010B6 /* motion_policy_v2.json */ = {isa = PBXFileReference; includeInIndex = 1; path = motion_policy_v2.json; sourceTree = "<group>"; };
+		D5820AA993A5C8D5E9F46EF7 /* PermissionRequestTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PermissionRequestTests.swift; sourceTree = "<group>"; };
 		D6764010DFF3442225FA367C /* TurnCaptureSamplerTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = TurnCaptureSamplerTests.swift; sourceTree = "<group>"; };
 		FB9CF0A5045F39CF2CB5A981 /* Pods-RunnerTests.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-RunnerTests.release.xcconfig"; path = "Target Support Files/Pods-RunnerTests/Pods-RunnerTests.release.xcconfig"; sourceTree = "<group>"; };
+		78DABEA22ED26510000E7860 /* flutter_background_location_tracker */ = {isa = PBXFileReference; lastKnownFileType = wrapper; name = flutter_background_location_tracker; path = ../../ios/flutter_background_location_tracker; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -125,6 +148,8 @@
 				BA3D885A5ABEE28F3EF8149F /* MotionEvidenceWindowsTests.swift */,
 				B2A9F5C211C722765392F5F3 /* StationaryPolicyV2Tests.swift */,
 				C740C9453BBAED7E346010B6 /* motion_policy_v2.json */,
+				5A3C10F2B7E64D0190A1C3E4 /* StopSamplingPolicyTests.swift */,
+				5A3C10F2B7E64D0190A1C3E2 /* stop_sampling_v1.json */,
 				D6764010DFF3442225FA367C /* TurnCaptureSamplerTests.swift */,
 				77E460DD4E23FF7129E22EAD /* turn_capture_v1.json */,
 				243A3ECC7D3F56CDD9016EEA /* StepCounterTests.swift */,
@@ -133,6 +158,15 @@
 				66FE107429F91D70C16C2079 /* turn_capture_v2.json */,
 				2A86522B1E97A252CFF8BFC3 /* activity_reading_compaction_v1.json */,
 				6AC9A1137C1190618B148403 /* BackgroundLocationServiceTests.swift */,
+				90F344DAFE484CB2C2D57851 /* NativeCommandCoordinatorTests.swift */,
+				38FFD7B6ECE2CB7B6BE914F5 /* command_lease_v1.json */,
+				38FFD7B6ECE2CB7B6BE914F6 /* dart_presets_v1.json */,
+				8948B3B2EC5D585B1E1FF396 /* TestSupport.swift */,
+				0887BCD67594B11619AF59A6 /* WaitingRouteTests.swift */,
+				38044C62F0F16FBD8D98A780 /* RelaunchRecoveryTests.swift */,
+				9FF5633D3F89C546C7BD67A1 /* RecordingNotifierTests.swift */,
+				D5820AA993A5C8D5E9F46EF7 /* PermissionRequestTests.swift */,
+				2062A807CA3FCCB960E6A99B /* RouteDatabaseFileTests.swift */,
 			);
 			path = RunnerTests;
 			sourceTree = "<group>";
@@ -154,6 +188,7 @@
 		9740EEB11CF90186004384FC /* Flutter */ = {
 			isa = PBXGroup;
 			children = (
+				78DABEA22ED26510000E7860 /* flutter_background_location_tracker */,
 				784666492D4C4C64000A1A5F /* FlutterFramework */,
 				78E0A7A72DC9AD7400C4905E /* FlutterGeneratedPluginSwiftPackage */,
 				3B3967151E833CAA004F5970 /* AppFrameworkInfo.plist */,
@@ -305,8 +340,11 @@
 			files = (
 				78F1C9E2FF73A6C9F4F5E1F6 /* motion_policy_v2.json in Resources */,
 				0EE496670DA6E3C838A25C62 /* turn_capture_v1.json in Resources */,
+				5A3C10F2B7E64D0190A1C3E1 /* stop_sampling_v1.json in Resources */,
 				2B5815EE991843A901921B90 /* turn_capture_v2.json in Resources */,
 				0B31D20E57C25311EF33C283 /* activity_reading_compaction_v1.json in Resources */,
+				AFF0D31EA0B1B4B1A783EDA4 /* command_lease_v1.json in Resources */,
+				AFF0D31EA0B1B4B1A783EDA5 /* dart_presets_v1.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -410,11 +448,19 @@
 				96566B29222A99D8BFFE87F1 /* NativeLocationJournalTests.swift in Sources */,
 				D6F3B9F01134B9F388582C1F /* MotionEvidenceWindowsTests.swift in Sources */,
 				848CA84A45FF734FF416D14F /* StationaryPolicyV2Tests.swift in Sources */,
+				5A3C10F2B7E64D0190A1C3E3 /* StopSamplingPolicyTests.swift in Sources */,
 				E9F7567C24DC0ECBC7BB2EB5 /* TurnCaptureSamplerTests.swift in Sources */,
 				3694E2F1654CBC8CE1BD703F /* StepCounterTests.swift in Sources */,
 				29073C2F6807B8D9FF4AF6E7 /* DecisionInputJournalTests.swift in Sources */,
 				9F3198F52FCC7AA76CC969A8 /* TrackingConfigurationTests.swift in Sources */,
 				947EF8805510CBC6028808C5 /* BackgroundLocationServiceTests.swift in Sources */,
+				61B5C10AE6409E26EC31F5E4 /* NativeCommandCoordinatorTests.swift in Sources */,
+				BFC3F124FFB1642DEF14557E /* TestSupport.swift in Sources */,
+				474ADE1D244019AD6B90CDF9 /* WaitingRouteTests.swift in Sources */,
+				D38121A33738B80769F46358 /* RelaunchRecoveryTests.swift in Sources */,
+				41B6D872AF21B101AEFCABA3 /* RecordingNotifierTests.swift in Sources */,
+				65F414BE37F04B6FCE44CD01 /* PermissionRequestTests.swift in Sources */,
+				F195B2DA7DEA4E0A90E73A55 /* RouteDatabaseFileTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

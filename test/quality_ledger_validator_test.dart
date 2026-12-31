@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
+import '../tool/quality/generate_error_codes.dart' show errorCodesPage;
 import '../tool/quality/validate_requirements.dart' as ledger;
 
 void main() {
@@ -151,6 +152,85 @@ func fail(result: FlutterResult) {
       });
     });
 
+    test('compares what an exception advises with the registry', () {
+      _write(root, 'lib/src/domain/tracking_error.dart', '''
+abstract final class TrackingRecoveryActions {
+  static const refresh = TrackingRecoveryAction('refresh');
+  static const retry = TrackingRecoveryAction('retry');
+  static const openSettings =
+      TrackingRecoveryAction('open_settings');
+}
+
+class TrackingException implements Exception {
+  const TrackingException({required this.code, this.recoveryAction});
+}
+
+final class TrackingConflictException extends TrackingException {
+  const TrackingConflictException({
+    required super.code,
+    super.recoveryAction = TrackingRecoveryActions.refresh,
+  });
+}
+
+final class TrackingStorageException extends TrackingException {
+  const TrackingStorageException({
+    required super.code,
+    super.recoveryAction = TrackingRecoveryActions.retry,
+  });
+}
+''');
+      _write(root, 'lib/src/sample.dart', '''
+void fail(bool settings) {
+  // The type's own action is the registry's.
+  throw TrackingStorageException(code: 'registered_code');
+  // One of the two it chooses between is.
+  throw TrackingConflictException(
+    code: 'registered_code',
+    recoveryAction: settings
+        ? TrackingRecoveryActions.openSettings
+        : TrackingRecoveryActions.retry,
+  );
+  throw TrackingConflictException(code: 'registered_code');
+  throw TrackingException(code: 'registered_code');
+  throw TrackingStorageException(
+    recoveryAction: TrackingRecoveryActions.openSettings,
+    code: 'registered_code',
+  );
+}
+''');
+
+      expect(ledger.validateRequirements(root: root.path).errors, <String>[
+        'lib/src/sample.dart:11: `registered_code` is thrown as '
+            'TrackingConflictException with the recovery action refresh, but '
+            'tool/quality/error_codes.yaml says retry.',
+        'lib/src/sample.dart:12: `registered_code` is thrown as '
+            'TrackingException with the recovery action none, but '
+            'tool/quality/error_codes.yaml says retry.',
+        'lib/src/sample.dart:13: `registered_code` is thrown as '
+            'TrackingStorageException with the recovery action open_settings, '
+            'but tool/quality/error_codes.yaml says retry.',
+      ]);
+    });
+
+    test('requires a meaning for every error code and a page to match', () {
+      _write(root, 'doc/error_codes.md', '# Error codes');
+      expect(
+        ledger.validateRequirements(root: root.path).errors,
+        <Matcher>[startsWith('doc/error_codes.md is out of date.')],
+      );
+
+      _replace(
+        root,
+        'tool/quality/error_codes.yaml',
+        '    meaning: The sample failed.\n',
+        '',
+      );
+      expect(ledger.validateRequirements(root: root.path).errors, <String>[
+        'tool/quality/error_codes.yaml: registered_code has no topic or '
+            'meaning.',
+      ]);
+    });
+
     test('rejects evidence that lives in ignored maintainer documents', () {
       _replace(
         root,
@@ -163,6 +243,20 @@ func fail(result: FlutterResult) {
         ledger.validateRequirements(root: root.path).errors,
         contains(contains('plugin_documents/ARCHITECTURE.md')),
       );
+    });
+
+    test('rejects evidence that does not exist', () {
+      _replace(
+        root,
+        _requirements,
+        '    evidence: []',
+        '    evidence:\n      - pubspec.yaml\n      - lib/src/gone.dart\n'
+            '      - lib/src/storage/sqlite_track_repository.dart',
+      );
+
+      expect(ledger.validateRequirements(root: root.path).errors, <String>[
+        'Evidence does not exist: lib/src/gone.dart.',
+      ]);
     });
 
     test('rejects native error envelopes that leak state or platform text', () {
@@ -370,16 +464,21 @@ work_packages:
     title: Synthetic work package
     evidence: []
 ''');
-  _write(root, 'tool/quality/error_codes.yaml', '''
+  const errorCodes = '''
 schema_version: 1
 codes:
   - code: registered_code
     owner: TrackingException
+    topic: Samples
+    meaning: The sample failed.
+    remedy: Try again.
     recovery: retry
     redaction: none
     commands:
       - sample
-''');
+''';
+  _write(root, 'tool/quality/error_codes.yaml', errorCodes);
+  _write(root, 'doc/error_codes.md', errorCodesPage(errorCodes));
   _write(
     root,
     'android/src/main/kotlin/com/samir/flutter_background_location/'

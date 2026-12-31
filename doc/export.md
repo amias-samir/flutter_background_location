@@ -5,19 +5,11 @@ and remove routes. Back to the [README](../README.md).
 
 ## Exporting a completed route
 
-For long or densely sampled routes, prefer the bounded V2 exporter. Reuse the
-same initialized repository supplied to `TrackingClient`; do not open a second
-database owner solely for export.
+For long or densely sampled routes, prefer the bounded V2 exporter. The opened
+controller has it as `tracking.exports`:
 
 ```dart
-final exporter = TrackExportServiceV2(
-  repository: repository,
-  owner: const TrackingOwner(
-    userId: 'signed-in-user',
-    organizationId: 'organization',
-  ),
-);
-final operation = await exporter.exportTrackV2(
+final operation = await tracking.exports.exportTrackV2(
   TrackExportRequest(
     trackId: completedTrackId,
     format: TrackExportFormat.gpx,
@@ -32,7 +24,8 @@ try {
   print(exported.destination.contentUri ??
       exported.destination.localFilePath);
 
-  final shareFile = await exporter.prepareExportForSharing(exported);
+  final shareFile =
+      await tracking.exports.prepareExportForSharing(exported);
   try {
     // Pass shareFile.path to the host application's sharing package.
   } finally {
@@ -57,30 +50,16 @@ set. The package adds no sharing dependency.
 
 The compatibility exporter below materializes a complete route and returns its
 legacy required `path`. Keep it for existing integrations and bounded routes.
+`exportTrip` does the same for a whole Trip.
 
 Without a filename, track and trip exports use their route identifier. An
 explicit `fileName` overrides it; the correct extension is added or repaired
 automatically, and destinations may add a suffix to avoid collisions.
 
 ```dart
-Future<TrackExportResult> exportCompletedTrip({
-  required String trackId,
-  required String userEnteredName,
-  required TrackExportFormat format,
-}) {
-  return tracking.exportTrack(
-    trackId: trackId,
-    format: format,
-    fileName: userEnteredName,
-  );
-}
-
-final completedTrackId = await completeTrip();
-if (completedTrackId == null) return;
-
-final result = await exportCompletedTrip(
+final result = await tracking.exportTrack(
   trackId: completedTrackId,
-  userEnteredName: 'warehouse-inspection-route',
+  fileName: 'warehouse-inspection-route',
   format: TrackExportFormat.geoJson,
 );
 
@@ -91,8 +70,25 @@ print('${result.pointCount} points in ${result.segmentCount} segments');
 The default destination is:
 
 - Android: `Download/flutter_background_location`;
-- iOS: the app's `Documents/flutter_background_location` directory, or the
-  platform-provided downloads directory when available.
+- iOS: `Documents/flutter_background_location` inside the app.
+
+On iOS, people find the files in the Files app only when your `Info.plist` has
+both of these keys. They show everything in the app's Documents folder, so
+keep private files of your own out of it:
+
+```xml
+<key>UIFileSharingEnabled</key>
+<true/>
+<key>LSSupportsOpeningDocumentsInPlace</key>
+<true/>
+```
+
+iPhone backups leave the exports out unless
+[`includeRoutesInBackup`](configuration.md#phone-backups) is set. An app update
+can change the path of the app's folder, so don't store the path of an export.
+`tracking.managedExports.listManagedExports(trackId)` returns the
+current path of the files `exportTrackV2` wrote. Of a file from `exportTrack` or
+`exportTrip`, store the name: the folder is the one above.
 
 Android 10 and later use MediaStore and do not need broad storage permission.
 For Android 9 and earlier, public Downloads access follows legacy Android
@@ -102,13 +98,47 @@ unless the host has already requested that permission from the user's explicit
 Export action. If you do not want to request legacy storage permission, inject a
 custom `ExportFileWriter` for those releases.
 
-If a file already exists, the package adds `_1`, `_2`, and so on. Export files
-are plaintext and may reveal sensitive routes. Delete temporary exports after
-sharing:
+If a file already exists, the package adds `_1`, `_2`, and so on, also for a
+file it wrote before it was installed anew. Android 10 does not show an app
+such a file and adds a number of its own there; the result always has the name
+the file really got. Export files are plaintext and may
+reveal sensitive routes. Delete one that is no longer needed;
+`deleteTripExport` does it for the file of a Trip:
+
+<!-- sample: continues warehouse-inspection-route -->
+```dart
+await tracking.exportFiles.deleteExport(result);
+```
+
+Android lets an app delete only files it wrote since it was installed. For an
+older one that is still there, the delete throws `delete_export_failed`, and
+`eraseEverything` answers `partial`: the user has to delete that file in the
+Files app. Android 10 does not show the app such a file at all, so there it
+counts as gone.
+
+## Sharing a route
+
+For a share sheet, let the package write the file into the app's cache. It
+needs no storage permission, leaves nothing in the phone's downloads, and
+works for a route and for a whole Trip:
 
 ```dart
-await tracking.deleteExport(result);
+final copy = await tracking.exportFiles.prepareTripForSharing(
+  tripId: tripId, // or prepareTrackForSharing(trackId: ...)
+  format: TrackExportFormat.gpx,
+  fileName: 'field visit',
+);
+try {
+  // Pass copy.path and copy.mimeType to your sharing package and wait for it.
+} finally {
+  await copy.delete();
+}
 ```
+
+A copy your app forgot is removed when the next one is made and it is older
+than a day.
+
+## Unfinished routes and point details
 
 Completed tracks export by default. An explicit point-in-time snapshot of an
 active or paused track requires opt-in:
@@ -177,6 +207,7 @@ final geoJson = converter.kmlToGeoJson(kmlContents);
 
 For a format chosen at runtime, use `convert`:
 
+<!-- sample: continues const converter -->
 ```dart
 final converted = converter.convert(
   contents: sourceContents,
@@ -209,8 +240,8 @@ points or more on a background isolate.
 
 ## Abort, delete, and erase are different operations
 
-`Complete` retains a successful route. The additive `TrackingPrivacyService`
-keeps destructive/exceptional actions explicit and owner-scoped:
+`Complete` retains a successful route. `tracking.privacy` has three more
+actions, which are explicit and owner-scoped:
 
 | Action | Route record | Native journal | Upload outbox | Managed exports |
 |---|---|---|---|---|
@@ -218,22 +249,12 @@ keeps destructive/exceptional actions explicit and owner-scoped:
 | Delete | Terminal route removed | Selected track cleared | Removed | Explicit choice |
 | Erase | Selected route removed | Selected track cleared | Removed | Removed when managed |
 
-Construct it with the same initialized repository, tracker adapter, owner, and
-V2 export service used by the application-scoped tracking owner:
-
 ```dart
-final privacy = TrackingPrivacyService(
-  repository: repository,
-  tracker: trackerAdapter,
-  owner: currentOwner,
-  managedExports: exporter,
-);
-
-await privacy.abortCurrentTrack(
+await tracking.privacy.abortCurrentTrack(
   const AbortTrackRequest(reason: 'operator_cancelled'),
 );
 
-await privacy.deleteRecordedTrack(
+await tracking.privacy.deleteRecordedTrack(
   DeleteTrackRequest(
     trackId: selectedTrack.id,
     deleteManagedExports: true,
@@ -242,10 +263,59 @@ await privacy.deleteRecordedTrack(
 );
 ```
 
+- **Abort** stops recording without completing the route. Its Trip fails with
+  it, or stays suspended when an earlier day was recorded, so that day can
+  still be continued or completed.
+- **Delete** and **Erase** work on a finished route. One day of a longer Trip
+  is refused with `track_is_trip_leg`; use `deleteTrip(tripId)` instead.
+- Managed exports are the files `exportTrackV2` wrote. They are listed by
+  `tracking.managedExports.listManagedExports(trackId)`
+  and removed one by one with `deleteManagedExport(exportId)`.
+- Files from `exportTrack` and `exportTrip` are left by Delete and Erase. Call
+  `tracking.exportFiles.deleteExport(result)` or `deleteTripExport(result)`
+  with the result you got.
+
+If you built the client yourself with the `TrackingClient()` constructor,
+create `TrackExportServiceV2` and `TrackingPrivacyService` with the same
+repository, adapter and owner.
+
 Retry a command with the same optional `operationId` for idempotent recovery.
-Erase is logical deletion across package-managed storage; SQLite and flash
-hardware do not provide a physical secure-erasure guarantee, and the package
-cannot remove a route file copied by another application or user.
+Whatever is deleted is overwritten in the database, its log and the phone's
+own store of waiting fixes. Flash memory may still hold old copies that only
+special equipment can read, and the package cannot remove a file that another
+app or person copied.
+
+## Erasing a person
+
+When somebody deletes their account, erase everything the phone has of them:
+
+```dart
+final report = await tracking.storage.eraseEverything(confirmed: true);
+if (report.status == 'partial') {
+  // Something could not be removed yet; report.artifacts says what. Call it
+  // again later.
+}
+```
+
+It ends a recording and exports in progress and removes all routes and Trips of
+the signed-in person, uploads still waiting, their export files, the files made for
+sharing and what is left of a damaged database. Other accounts on the phone
+keep their routes. When the app is closed in the middle, call it again.
+
+A damaged database that has not been read to the end is kept, because routes
+of other accounts may be only in it. The answer is then `partial`, nothing of
+the erased person comes back out of it, and a later call removes it once it
+has been read.
+
+Three things are out of its reach: files somebody moved or shared elsewhere,
+files that `exportTrack` or `exportTrip` wrote before version 2.0.0, and files
+of these two calls that somebody renamed. On Android 10 and later an export of
+`exportTrackV2` is still found after it was renamed.
+
+Remove routes with these calls, never by deleting the database file. On
+Android the package keeps a route database that disappears while it is in
+use, because Android itself deletes one at a damaged page, so a file the app
+deletes before `dispose()` comes back with its routes.
 
 ## Deleting a selected recorded route
 

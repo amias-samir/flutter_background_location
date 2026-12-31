@@ -74,10 +74,13 @@ internal object JournalPayloadCodec {
     }
 
     private fun scalar(value: Any): Any = when (value) {
-        is Boolean, is Int, is Long, is Float, is Double, is String -> value
+        // JSON has no NaN or infinity, and org.json throws on them.
+        is Float -> if (value.isFinite()) value else JSONObject.NULL
+        is Double -> if (value.isFinite()) value else JSONObject.NULL
+        is Boolean, is Int, is Long, is String -> value
         is Byte -> value.toInt()
         is Short -> value.toInt()
-        is Number -> value.toDouble()
+        is Number -> scalar(value.toDouble())
         else -> value.toString()
     }
 

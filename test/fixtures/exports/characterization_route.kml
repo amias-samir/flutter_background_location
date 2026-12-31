@@ -10,16 +10,16 @@
         <value>preserveEvidenceSegments</value>
       </Data>
       <Data name="recordingSeconds">
-        <value>120</value>
+        <value>45</value>
       </Data>
       <Data name="movingSeconds">
-        <value>120</value>
+        <value>45</value>
       </Data>
       <Data name="stoppedSeconds">
         <value>0</value>
       </Data>
       <Data name="pausedSeconds">
-        <value>540</value>
+        <value>615</value>
       </Data>
       <Data name="stopCount">
         <value>0</value>

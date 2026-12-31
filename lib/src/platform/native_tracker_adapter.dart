@@ -29,6 +29,15 @@ final class NativeTrackerAdapter
         NativeRecordingDetailAdapter,
         NativeTrackingHealthAdapter,
         TrackScopedNativeDataAdapter,
+        RouteBackupAdapter,
+        RouteDatabaseStatusAdapter,
+        RouteDatabaseCheckAdapter,
+        StorageReportAdapter,
+        JournaledFixCountAdapter,
+        DeviceReportAdapter,
+        RecordingDaysAdapter,
+        ProcessorHoldAdapter,
+        StopMeaningAdapter,
         CommandLeaseTrackerAdapter {
   NativeTrackerAdapter({
     MethodChannel? methodChannel,
@@ -175,7 +184,10 @@ final class NativeTrackerAdapter
 
     final current = await permissions();
     if (action == TrackingReadinessAction.requestNotification &&
-        current.platform != 'android') {
+        current.platform != 'android' &&
+        !protocol.supports(
+          NativeTrackingCapabilities.notificationPermissionRequest,
+        )) {
       return current;
     }
     if (!_isPermissionRequestAction(action)) return current;
@@ -228,6 +240,26 @@ final class NativeTrackerAdapter
         'motion': action == TrackingReadinessAction.requestActivityRecognition,
       };
 
+  // The route whose Stop in the notification ends a day of a Trip.
+  String? _dayTrackId;
+
+  @override
+  void noteStopMeaning(String trackId, {required bool endsDay}) {
+    if (endsDay) {
+      _dayTrackId = trackId;
+    } else if (_dayTrackId == trackId) {
+      _dayTrackId = null;
+    }
+  }
+
+  /// [config] as the phone gets it for [trackId]. Android names the second
+  /// button of its notification by the last key; an iPhone has none.
+  Map<String, Object?> _settings(String trackId, TrackingConfig config) =>
+      <String, Object?>{
+        ...config.toMap(),
+        'notificationStopEndsDay': trackId == _dayTrackId,
+      };
+
   @override
   Future<void> start({
     required String trackId,
@@ -238,7 +270,7 @@ final class NativeTrackerAdapter
       leasedMethod: 'startTrackingV2',
       arguments: <String, Object?>{
         'trackId': trackId,
-        'config': config.toMap()
+        'config': _settings(trackId, config),
       },
     );
   }
@@ -262,7 +294,7 @@ final class NativeTrackerAdapter
       leasedMethod: 'resumeTrackingV2',
       arguments: <String, Object?>{
         'trackId': trackId,
-        'config': config.toMap()
+        'config': _settings(trackId, config),
       },
     );
   }
@@ -289,7 +321,7 @@ final class NativeTrackerAdapter
       leasedMethod: 'updateConfigV2',
       arguments: <String, Object?>{
         'trackId': trackId,
-        'config': config.toMap(),
+        'config': _settings(trackId, config),
       },
     );
   }
@@ -569,6 +601,184 @@ final class NativeTrackerAdapter
       };
     }
   }
+
+  @override
+  Future<String> prepareRouteDatabase({
+    required String path,
+    required bool includeInBackup,
+  }) async {
+    if (!await _controlsRouteBackup()) return path;
+    return await _methodChannel.invokeMethod<String>(
+          'prepareRouteDatabase',
+          <String, Object?>{'path': path, 'includeInBackup': includeInBackup},
+        ) ??
+        path;
+  }
+
+  @override
+  Future<RouteDatabasePlacement> placeRouteDatabase({
+    required String path,
+    required bool includeInBackup,
+  }) async {
+    if (!(await protocolInfo()).supports(
+      NativeTrackingCapabilities.routeDatabaseStatus,
+    )) {
+      return RouteDatabasePlacement(
+        path: await prepareRouteDatabase(
+          path: path,
+          includeInBackup: includeInBackup,
+        ),
+      );
+    }
+    final answer = _nullableMap(
+      await _methodChannel.invokeMethod<Object?>(
+        'prepareRouteDatabase',
+        <String, Object?>{
+          'path': path,
+          'includeInBackup': includeInBackup,
+          'detailed': true,
+        },
+      ),
+    );
+    return RouteDatabasePlacement(
+      path: switch (answer['path']) {
+        final String value when value.isNotEmpty => value,
+        _ => path,
+      },
+      backupProtected: answer['backupProtected'] as bool? ?? true,
+      reason: answer['reason'] as String?,
+      routesLost: answer['routesLost'] == true,
+    );
+  }
+
+  @override
+  Future<bool> isRouteDatabaseDamaged(String path) async =>
+      (await protocolInfo()).supports(
+        NativeTrackingCapabilities.routeDatabaseCheck,
+      ) &&
+      (await _methodChannel.invokeMethod<bool>(
+            'checkRouteDatabase',
+            <String, Object?>{'path': path},
+          ) ??
+          false);
+
+  @override
+  Future<bool> setAsideRouteDatabase(String path) async =>
+      await _methodChannel.invokeMethod<bool>(
+        'setAsideRouteDatabase',
+        <String, Object?>{'path': path},
+      ) ??
+      false;
+
+  @override
+  Future<void> routeDatabaseClosing(String path) async {
+    if (!(await protocolInfo()).supports(
+      NativeTrackingCapabilities.routeDatabaseClosing,
+    )) {
+      return;
+    }
+    await _methodChannel.invokeMethod<Object?>(
+      'routeDatabaseClosing',
+      <String, Object?>{'path': path},
+    );
+  }
+
+  @override
+  Future<({int? freeBytes, int? exportBytes})> storageReport({
+    required String exportDirectoryName,
+  }) async {
+    final report = (await protocolInfo())
+            .supports(NativeTrackingCapabilities.storageReport)
+        ? await _methodChannel.invokeMapMethod<String, Object?>(
+            'getStorageReport',
+            <String, Object?>{'exportDirectoryName': exportDirectoryName},
+          )
+        : null;
+    return (
+      freeBytes: (report?['freeBytes'] as num?)?.toInt(),
+      exportBytes: (report?['exportBytes'] as num?)?.toInt(),
+    );
+  }
+
+  @override
+  Future<List<JournaledFixCount>> journaledFixCounts(String trackId) async {
+    if (!(await protocolInfo()).supports(
+      NativeTrackingCapabilities.journaledFixCounts,
+    )) {
+      return const <JournaledFixCount>[];
+    }
+    final rows = await _methodChannel.invokeListMethod<Object?>(
+      'getJournaledFixCounts',
+      <String, Object?>{'trackId': trackId},
+    );
+    return List<JournaledFixCount>.unmodifiable(<JournaledFixCount>[
+      for (final row in rows ?? const <Object?>[])
+        if (row
+            case {
+              'captureGenerationId': final String generation,
+              'count': final num count,
+            } when generation.isNotEmpty && count >= 0)
+          JournaledFixCount(
+            captureGenerationId: generation,
+            count: count.toInt(),
+          ),
+    ]);
+  }
+
+  @override
+  Future<int?> holdProcessor() async {
+    if (!(await protocolInfo()).supports(
+      NativeTrackingCapabilities.processorHold,
+    )) {
+      return null;
+    }
+    return _methodChannel.invokeMethod<int>('holdProcessor');
+  }
+
+  @override
+  Future<void> releaseProcessor(int hold) => _methodChannel.invokeMethod<void>(
+        'releaseProcessor',
+        <String, Object?>{'hold': hold},
+      );
+
+  @override
+  Future<void> clearRecordingDays() async {
+    if (!(await protocolInfo()).supports(
+      NativeTrackingCapabilities.recordingDaysClear,
+    )) {
+      return;
+    }
+    await _methodChannel.invokeMethod<void>('clearRecordingDays');
+  }
+
+  @override
+  Future<Map<String, Object?>> deviceReport() async {
+    if (!(await protocolInfo()).supports(
+      NativeTrackingCapabilities.deviceReport,
+    )) {
+      return const <String, Object?>{};
+    }
+    return _stringKeyedMap(
+      _nullableMap(
+        await _methodChannel.invokeMethod<Object?>('getDeviceReport'),
+      ),
+    );
+  }
+
+  @override
+  Future<void> applyRouteDatabaseBackup({
+    required String path,
+    required bool includeInBackup,
+  }) async {
+    if (!await _controlsRouteBackup()) return;
+    await _methodChannel.invokeMethod<Object?>(
+      'applyRouteDatabaseBackup',
+      <String, Object?>{'path': path, 'includeInBackup': includeInBackup},
+    );
+  }
+
+  Future<bool> _controlsRouteBackup() async => (await protocolInfo())
+      .supports(NativeTrackingCapabilities.routeBackupControl);
 
   @override
   Future<int> clearNativeTrackData(String trackId) async {

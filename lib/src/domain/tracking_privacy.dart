@@ -43,6 +43,10 @@ abstract final class TrackArtifactKinds {
   static const nativeJournal = 'native_journal';
   static const uploadOutbox = 'upload_outbox';
   static const managedExport = 'managed_export';
+
+  /// What a deleted route leaves in the package's own files: a damaged
+  /// database that was replaced, and the log.
+  static const damagedCopy = 'damaged_copy';
   static const externalCopies = 'external_copies';
 }
 

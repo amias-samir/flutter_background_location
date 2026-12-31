@@ -9,6 +9,13 @@ final class TrackingOwner {
     required this.organizationId,
   });
 
+  /// The owner of every route in an app without accounts, and what the
+  /// package uses when an app opens it without an owner.
+  ///
+  /// Routes keep their owner. An app that adds accounts later finds the older
+  /// ones by opening the package with this owner again.
+  static const local = TrackingOwner(userId: 'local', organizationId: 'local');
+
   /// Host-authenticated user identifier stored on new tracks.
   final String userId;
 
@@ -23,13 +30,15 @@ final class TrackingOwner {
 /// Explicit request for creating or recovering a route.
 final class TrackStartRequest {
   const TrackStartRequest({
-    required this.owner,
+    this.owner = TrackingOwner.local,
     this.routeId,
     this.requestedTrackId,
     this.config,
   });
 
-  /// Owner metadata for the route operation.
+  /// Whose route it is. Leave it out with a controller: it then means the
+  /// account the package was opened for, and another account is refused
+  /// (`owner_scope_conflict`).
   final TrackingOwner owner;
 
   /// Optional readable route identifier. Whitespace is normalized on creation.

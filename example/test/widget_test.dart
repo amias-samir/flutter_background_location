@@ -4,9 +4,11 @@ import 'package:flutter_background_location_tracker/flutter_background_location_
 import 'package:flutter_background_location_tracker_example/main.dart';
 import 'package:flutter_background_location_tracker_example/recorded_tracks_section.dart';
 import 'package:flutter_background_location_tracker_example/recorded_trips_section.dart';
+import 'package:flutter_background_location_tracker_example/recording_card.dart';
 import 'package:flutter_background_location_tracker_example/route_map_page.dart';
 import 'package:flutter_background_location_tracker_example/route_totals.dart';
 import 'package:flutter_background_location_tracker_example/tracking_controls.dart';
+import 'package:flutter_background_location_tracker_example/ui_kit.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maplibre_gl/maplibre_gl.dart' as maplibre;
 
@@ -23,12 +25,15 @@ void main() {
     await tester.pumpWidget(testApp());
     await tester.pumpAndSettle();
 
-    final selector = tester.widget<SegmentedButton<TrackRecordRetentionPolicy>>(
-      find.byType(SegmentedButton<TrackRecordRetentionPolicy>),
+    await tester.tap(find.text('More settings'));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.widgetWithText(PreferenceRow, 'Finished routes'),
+        matching: find.text('Keep all'),
+      ),
+      findsOneWidget,
     );
-    expect(selector.selected, <TrackRecordRetentionPolicy>{
-      TrackRecordRetentionPolicy.keepAll,
-    });
   });
 
   testWidgets('precised profile explains and opens battery settings', (
@@ -46,7 +51,7 @@ void main() {
 
     await tester.tap(find.text('Accuracy'));
     await tester.pumpAndSettle();
-    expect(find.text('Accuracy profile'), findsOneWidget);
+    expect(find.textContaining('How often'), findsOneWidget);
     await tester.tap(find.text('Precised'));
     await tester.pumpAndSettle();
 
@@ -63,7 +68,7 @@ void main() {
       ),
       isTrue,
     );
-    expect(find.text('Precised'), findsOneWidget, reason: 'the tile');
+    expect(find.text('Precised'), findsOneWidget, reason: 'the row');
     await tester.tap(find.byTooltip('Settings'));
     await tester.pumpAndSettle();
     expect(find.text('Battery settings'), findsOne);
@@ -75,13 +80,13 @@ void main() {
 
     expect(
       detail(RouteCaptureIntent.adaptive, TrackingAccuracy.high),
-      'Moving: a fix every 5 s or 5 m and at each turn. Still: slows to '
-      'every 20 s or 20 m. Records stops; keeps fixes within 20 m (35 m '
+      'Moving: a fix every 5 s and at each turn. Still: slows to '
+      'every 15 s or 10 m. Records stops; keeps fixes within 20 m (35 m '
       'while riding).',
     );
     expect(
       detail(RouteCaptureIntent.walking, TrackingAccuracy.high),
-      'Always a fix every 3 s or 3 m and at each turn, never slowing when '
+      'Always a fix every 3 s and at each turn, never slowing when '
       'still. Keeps fixes within 20 m; no stop records. Walking and cycling '
       'capture alike.',
     );
@@ -92,7 +97,7 @@ void main() {
     );
     expect(
       detail(RouteCaptureIntent.vehicle, TrackingAccuracy.high),
-      'Always a fix every 3 s or 3 m and at each turn, never slowing when '
+      'Always a fix every 3 s and at each turn, never slowing when '
       'still. Keeps fixes within 35 m, wider for urban streets; no stop '
       'records.',
     );
@@ -103,11 +108,14 @@ void main() {
     );
     expect(
       detail(RouteCaptureIntent.adaptive, TrackingAccuracy.low),
-      isNot(contains('while riding')),
+      allOf(
+        startsWith('Moving: a fix every 20 s, 20 m apart. Still:'),
+        isNot(contains('while riding')),
+      ),
     );
   });
 
-  testWidgets('start asks for a non-empty route identifier', (tester) async {
+  testWidgets('start offers a name, so nobody has to type one', (tester) async {
     await tester.pumpWidget(testApp());
     await tester.pumpAndSettle();
 
@@ -115,21 +123,33 @@ void main() {
     await tester.tap(start);
     await tester.pump(const Duration(milliseconds: 400));
 
-    expect(find.text('Route ID'), findsOneWidget);
+    expect(find.text('Name this route'), findsOneWidget);
     final startTracking = find.descendant(
       of: find.byType(AlertDialog),
       matching: find.widgetWithText(FilledButton, 'Start'),
     );
-    expect(tester.widget<FilledButton>(startTracking).onPressed, isNull);
+    final offered = tester
+        .widget<TextField>(find.byType(TextField))
+        .decoration!
+        .hintText!;
+    expect(offered, endsWith(' route'));
 
-    await tester.enterText(find.byType(TextField), 'Morning route');
-    await tester.pump();
-    expect(tester.widget<FilledButton>(startTracking).onPressed, isNotNull);
+    await tester.tap(startTracking);
+    await tester.pumpAndSettle();
+    expect(find.text(offered), findsOneWidget);
+    expect(find.text('Recording'), findsOneWidget);
   });
 
-  testWidgets('process restoration enables Resume and Complete', (
-    tester,
-  ) async {
+  test('the offered name follows the time of day', () {
+    String at(int hour) => suggestedRouteName(DateTime(2026, 5, 1, hour));
+    expect(at(4), 'Night route');
+    expect(at(5), 'Morning route');
+    expect(at(12), 'Afternoon route');
+    expect(at(17), 'Evening route');
+    expect(at(22), 'Night route');
+  });
+
+  testWidgets('process restoration enables Resume and Finish', (tester) async {
     const owner = TrackingOwner(
       userId: 'example-user',
       organizationId: 'example-organization',
@@ -150,9 +170,7 @@ void main() {
     );
     expect(
       tester
-          .widget<OutlinedButton>(
-            find.widgetWithText(OutlinedButton, 'Complete'),
-          )
+          .widget<OutlinedButton>(find.widgetWithText(OutlinedButton, 'Finish'))
           .onPressed,
       isNotNull,
     );
@@ -211,7 +229,7 @@ void main() {
       ),
     );
 
-    await tester.tap(find.text('route_1'));
+    await tester.tap(find.text('route 1'));
     await tester.pump();
     expect(opened, <String>['track-1']);
   });
@@ -385,37 +403,6 @@ void main() {
     expect(geometry.hasDistinctEndpoints, isFalse);
   });
 
-  test('Complete Trip finds the Trip of a paused leg', () async {
-    const owner = TrackingOwner(
-      userId: 'example-user',
-      organizationId: 'example-organization',
-    );
-    // Pausing a leg suspends its Trip.
-    final tracking = _OpenTrips(<Trip>[
-      Trip(
-        id: 'trip-1',
-        organizationId: 'example-organization',
-        userId: 'example-user',
-        routeId: 'multi_day_route',
-        status: TripStatus.suspended,
-        startedAt: DateTime.utc(2026),
-        currentLegTrackId: 'track-1',
-        legCount: 1,
-        acceptedPointCount: 5,
-        rejectedPointCount: 0,
-        measuredDistanceMeters: 120,
-        lifecycleRevision: 2,
-        createdAt: DateTime.utc(2026),
-        updatedAt: DateTime.utc(2026),
-      ),
-    ]);
-
-    final trip = await findOpenTrip(tracking, owner, 'track-1');
-
-    expect(trip?.id, 'trip-1');
-    expect(await findOpenTrip(tracking, owner, 'track-2'), isNull);
-  });
-
   testWidgets('completed Trip menu exposes export, map, continue, and delete', (
     tester,
   ) async {
@@ -467,6 +454,41 @@ void main() {
       await tester.pumpAndSettle();
       expect(calls.last, entry.value, reason: entry.key);
     }
+  });
+
+  test('a line where nothing was recorded is drawn apart', () {
+    final track = _completedTrack(segmentCount: 2);
+    final sources = <TrackSegmentWithPoints>[
+      _segment(track, 1, const <(double, double)>[(0, 0), (1, 1)]),
+      _segment(track, 2, const <(double, double)>[(20, 20), (21, 21)]),
+    ];
+    RouteGeometry drawn(RouteGeometryContinuity continuity) =>
+        RouteGeometry.fromReport(
+          const RouteGeometryAssembler().assemble(
+            sourceParts: <RouteGeometrySourcePart>[
+              for (final source in sources)
+                RouteGeometrySourcePart(
+                  legNumber: 1,
+                  segment: source.segment,
+                  points: source.points,
+                ),
+            ],
+            continuity: continuity,
+          ),
+        );
+
+    final connected = drawn(
+      RouteGeometryContinuity.connectAllChronologicalPoints,
+    );
+    expect(connected.segments, hasLength(2), reason: 'what was recorded');
+    expect(connected.connectors, hasLength(1));
+    expect(connected.connectors.single.first.latitude, 1);
+    expect(connected.connectors.single.last.latitude, 20);
+    expect(connected.pointCount, 4);
+
+    final separate = drawn(RouteGeometryContinuity.preserveEvidenceSegments);
+    expect(separate.segments, hasLength(2));
+    expect(separate.connectors, isEmpty);
   });
 
   test('the map marks the gaps the route database marks visible', () {
@@ -668,7 +690,7 @@ void main() {
         ],
       ),
     );
-    expect(routeHeadline(route), '2 points • 0 stop(s) • 1 drawable part(s)');
+    expect(routeHeadline(route), '2 points • 0 stops • 1 part');
     expect(routeStats(null, cleaned: true), isEmpty);
 
     final totals = RouteTotals.ofRoute(
@@ -719,8 +741,8 @@ void main() {
     );
     expect(
       routeHeadline(withTotals),
-      '2 points • 3 stop(s) • 1 drawable part(s) • 4 quality event(s) • '
-      '1 visible gap(s)',
+      '2 points • 3 stops • 1 part • 4 quality events • '
+      '1 visible gap',
       reason: 'the stop count is the stored one',
     );
   });
@@ -796,7 +818,7 @@ void main() {
     expect(find.text('Moving'), findsOneWidget, reason: 'one card has totals');
     expect(find.text('1 h 35 min'), findsOneWidget);
     expect(find.text('4321 steps'), findsOneWidget);
-    expect(find.text('3 quality event(s) • 1 visible gap(s)'), findsOneWidget);
+    expect(find.text('3 quality events • 1 visible gap'), findsOneWidget);
   });
 
   testWidgets('a clean build leaves quality events and gaps off Trip cards', (
@@ -859,18 +881,29 @@ void main() {
     expect(find.text('Export diagnostic GeoJSON'), findsNothing);
   });
 
-  testWidgets('a clean build keeps capture diagnostics off the status card', (
+  testWidgets('a clean build keeps capture diagnostics out of the details', (
     tester,
   ) async {
+    final controller = FakeTrackingController();
+    addTearDown(controller.dispose);
+    await controller.startNewTrack(const TrackStartRequest(routeId: 'walk'));
     await tester.pumpWidget(
-      const MaterialApp(
+      MaterialApp(
         home: Scaffold(
-          body: TrackingStatusCard(session: null, showDiagnostics: false),
+          body: SingleChildScrollView(
+            child: RecordingCard(
+              session: controller.currentSession,
+              track: controller.currentSession.currentTrack!,
+              showDiagnostics: false,
+            ),
+          ),
         ),
       ),
     );
+    await tester.tap(find.text('Details'));
+    await tester.pump(const Duration(seconds: 1));
     expect(find.text('Activity'), findsOneWidget);
-    expect(find.text('Uncertainty'), findsOneWidget);
+    expect(find.text('Position within'), findsOneWidget);
     for (final label in <String>[
       'Confidence',
       'Motion',
@@ -881,6 +914,15 @@ void main() {
     ]) {
       expect(find.text(label), findsNothing, reason: label);
     }
+  });
+
+  test('a route shows the name it was given, without its UTC time', () {
+    final stored = createRouteId('Morning walk', DateTime.utc(2026, 12, 26, 2));
+    expect(stored, startsWith('Morning_walk_20261226_020000'));
+    expect(routeName(stored), 'Morning walk');
+    expect(routeName('Tour_2026'), 'Tour 2026');
+    expect(routeName('Tour_20261226_020000'), 'Tour');
+    expect(routeName(null), isNull);
   });
 
   testWidgets('a route card shows its stored details', (tester) async {
@@ -1015,20 +1057,4 @@ TrackSegmentWithPoints _segment(
         ),
     ],
   );
-}
-
-/// Lists Trips the way the route database does: only those whose status the
-/// query asks for.
-final class _OpenTrips implements MultiDayTripController {
-  _OpenTrips(this.trips);
-
-  final List<Trip> trips;
-
-  @override
-  Future<TripPage> listTripPage(TripQuery query) async => TripPage(
-    items: trips.where((trip) => query.statuses.contains(trip.status)),
-  );
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
