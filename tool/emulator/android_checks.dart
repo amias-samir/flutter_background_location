@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'play_services_log.dart';
+
 const _usage = '''
 Checks on an Android emulator what no unit test can: the phone taking location
 away, killing the app and restarting. It installs the test app anew, so it
@@ -442,6 +444,9 @@ Future<void> _pauseAtAStop(_Phone phone) async {
               45,
       seconds: 420,
     );
+    final earlier = <String>{
+      for (final request in await phone.singleFixRequests()) request.id,
+    };
     final pausedAt = int.parse(await phone.shell('date +%s'));
     final pausing = Stopwatch()..start();
     await phone.command('pause');
@@ -455,10 +460,27 @@ Future<void> _pauseAtAStop(_Phone phone) async {
       // At once: the service asked for none. After 3 s: nobody answered.
       // Another fix than before: the answer has an old time.
       final another = app['newestStoredAt'] != still['newestStoredAt'];
-      throw _Failure('the newest fix is from $before s before the pause, '
-          'which took ${pausing.elapsedMilliseconds} ms and stored '
-          '${another ? 'another' : 'no other'} fix\n'
-          '  ${await phone.whatPlayServicesDid()}');
+      final asked = <Duration>[
+        for (final request in await phone.singleFixRequests())
+          if (!earlier.contains(request.id) && !request.isProbe)
+            request.lasted ?? Duration.zero,
+      ];
+      // Play services of 2021, which Android 12's image has, take 1.6 to 3.3 s
+      // for one position while GPS runs every second, and longer at a stop.
+      // A pause has 3 s. There it is enough that the service asked and gave
+      // them that time; every other version must answer.
+      final unanswered = !phone.mayHoldBack &&
+          !another &&
+          asked.any((time) => time >= const Duration(milliseconds: 2500));
+      if (unanswered) {
+        stdout.writeln('note     pause_at_a_stop: these old Play services did '
+            'not answer within ${asked.last.inMilliseconds} ms');
+      } else {
+        throw _Failure('the newest fix is from $before s before the pause, '
+            'which took ${pausing.elapsedMilliseconds} ms and stored '
+            '${another ? 'another' : 'no other'} fix; requests for a last one: '
+            '$asked\n  ${await phone.whatPlayServicesDid()}');
+      }
     }
   } finally {
     phone.rides = true;
@@ -877,23 +899,25 @@ final class _Phone {
         'com.google.android.location.internal.GoogleLocationManagerService',
       );
 
-  /// What Play services asked for and delivered lately, and the phone's time.
+  /// The app's requests for one position that Play services still remember.
+  /// Android 7's version writes no such log.
+  Future<List<SingleFixRequest>> singleFixRequests() async =>
+      singleFixRequestsIn(await _playServices(), _package);
+
+  /// The app's latest requests as Play services logged them, and the phone's
+  /// time.
   Future<String> whatPlayServicesDid() async {
-    final lines = (await _playServices()).split('\n');
-    final start = lines.indexWhere(
-      (line) => line.toLowerCase().contains('event log'),
-    );
-    final log = start < 0 ? lines : lines.sublist(start);
-    // Some versions begin with the newest line, some end with it.
+    final log = (await _playServices())
+        .split('\n')
+        .where(
+          (line) =>
+              line.contains('client ') && line.contains('/$_package/') ||
+              line.contains('engine request = '),
+        )
+        .toList();
     return <String>[
       'now ${await shell('date +%H:%M:%S')}',
-      if (log.length <= 120)
-        ...log
-      else ...<String>[
-        ...log.take(60),
-        '…',
-        ...log.skip(log.length - 60),
-      ],
+      ...log.skip(max(0, log.length - 40)),
     ].join('\n  ');
   }
 
