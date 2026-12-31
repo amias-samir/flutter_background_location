@@ -102,6 +102,23 @@ Future<void> _run(TrackingController tracking, String command) async {
       )).result;
       _exported = plain;
       _exports = <String>[plain.fileName, managed.destination.displayName];
+    case 'exportTwice':
+      final route = (await tracking.listTrackPage(TrackQuery(limit: 1))).items;
+      final both = await Future.wait(<Future<TrackExportResultV2>>[
+        for (var export = 0; export < 2; export += 1)
+          tracking.exports
+              .exportTrackV2(
+                TrackExportRequest(
+                  trackId: route.single.id,
+                  format: TrackExportFormat.gpx,
+                  fileName: 'checks_twice',
+                ),
+              )
+              .then((job) => job.result),
+      ]);
+      _exports = <String>[
+        for (final export in both) export.destination.displayName,
+      ];
     case 'deleteExport':
       await tracking.exportFiles.deleteExport(_exported!);
     case 'report':

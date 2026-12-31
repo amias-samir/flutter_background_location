@@ -14,6 +14,23 @@ internal data class ExportPlace(val relativePath: String, val displayName: Strin
     fun fileIn(storage: File): File = File(storage, displayPath)
 
     companion object {
+        /**
+         * [requested], or that name with the first number that is not
+         * [isTaken], always in front of the extension: "walk_1.gpx".
+         */
+        fun freeName(requested: String, isTaken: (String) -> Boolean): String {
+            val dot = requested.lastIndexOf('.')
+            val base = if (dot > 0) requested.substring(0, dot) else requested
+            val extension = if (dot > 0) requested.substring(dot) else ""
+            var name = requested
+            var number = 1
+            while (isTaken(name)) {
+                name = "${base}_$number$extension"
+                number += 1
+            }
+            return name
+        }
+
         /** From MediaStore's columns, whose folder ends with a slash. */
         fun of(relativePath: String?, displayName: String?): ExportPlace? {
             val folder = relativePath?.trim('/')?.takeIf { it.isNotEmpty() } ?: return null

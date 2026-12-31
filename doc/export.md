@@ -98,10 +98,10 @@ unless the host has already requested that permission from the user's explicit
 Export action. If you do not want to request legacy storage permission, inject a
 custom `ExportFileWriter` for those releases.
 
-If a file already exists, the package adds `_1`, `_2`, and so on. Android adds
-a number of its own (`walk (1).gpx`) when the name belongs to a file the app
-may not see, such as one it wrote before it was installed anew; the result
-always has the name the file really got. Export files are plaintext and may
+If a file already exists, the package adds `_1`, `_2`, and so on, also for a
+file it wrote before it was installed anew. Android 10 does not show an app
+such a file and adds a number of its own there; the result always has the name
+the file really got. Export files are plaintext and may
 reveal sensitive routes. Delete one that is no longer needed;
 `deleteTripExport` does it for the file of a Trip:
 

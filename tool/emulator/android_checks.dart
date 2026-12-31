@@ -486,11 +486,24 @@ Future<void> _exportNameTaken(_Phone phone) async {
     if (names.length != 2 || names.any(taken.contains)) {
       throw _Failure('the exports are said to be $names beside $taken');
     }
+    // Some phones number a taken name behind its extension.
+    if (names.any((name) => !RegExp(r'\.(gpx|geojson)$').hasMatch(name))) {
+      throw _Failure('an export lost its extension: $names');
+    }
     _expect('files', '${(await files()).toList()..sort()}',
         '${<String>[...taken, ...names]..sort()}');
     await phone.command('deleteExport');
     _expect('files after a delete', (await files()).length, 3);
     _expect('foreign files', (await files()).containsAll(taken), true);
+
+    // Two at once: the second does not see the first until it is published.
+    final both =
+        ((await phone.command('exportTwice'))['exports']! as List).toSet();
+    if (both.length != 2 || both.any((name) => !'$name'.endsWith('.gpx'))) {
+      throw _Failure('two exports at once are said to be $both');
+    }
+    _expect('both files', (await files()).containsAll(both), true);
+    await phone.shell('rm -f $folder/checks_twice*');
 
     // The app's own files become files of another app.
     await phone.command('export');

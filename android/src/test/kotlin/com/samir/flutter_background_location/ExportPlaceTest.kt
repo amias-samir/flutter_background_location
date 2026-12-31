@@ -44,4 +44,14 @@ class ExportPlaceTest {
             assertNull("$path", ExportPlace.below("Download", path))
         }
     }
+
+    @Test
+    fun `a name that is taken gets a number in front of its extension`() {
+        val taken = setOf("walk.gpx", "walk_1.gpx", "notes", ".gpx")
+
+        assertEquals("ride.gpx", ExportPlace.freeName("ride.gpx", taken::contains))
+        assertEquals("walk_2.gpx", ExportPlace.freeName("walk.gpx", taken::contains))
+        assertEquals("notes_1", ExportPlace.freeName("notes", taken::contains))
+        assertEquals(".gpx_1", ExportPlace.freeName(".gpx", taken::contains))
+    }
 }

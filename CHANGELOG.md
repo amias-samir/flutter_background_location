@@ -60,9 +60,11 @@
   replace each other.
 - Fixed: on Android 10 and later an export could be reported under a name it
   does not have. When a file of that name is left from before the app was
-  installed anew, Android numbers the new one (`walk (1).gpx`); the result now
-  has that name and the path of the user who runs the app. Deleting such an
-  export found nothing and said nothing.
+  installed anew, Android numbered the new one, on some phones behind its
+  ending (`walk.gpx (1)`), which other apps don't open. The package now sees
+  such a file and numbers the new one itself (`walk_1.gpx`), and the result
+  has the name and path the file really got. Deleting such an export found
+  nothing and said nothing.
   - `deleteExport`, `deleteTripExport` and `deleteManagedExport` throw
     `delete_export_failed` when the file is still in the downloads afterwards,
     which is so for a file the app wrote before it was installed anew.

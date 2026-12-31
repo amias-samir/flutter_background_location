@@ -723,6 +723,15 @@ class FlutterBackgroundLocationPlugin :
                     val values = ContentValues().apply {
                         put(MediaStore.MediaColumns.IS_PENDING, 0)
                     }
+                    active.place?.let { asked ->
+                        // Another export may have got the name meanwhile.
+                        val name = ExportPlace.freeName(asked.displayName) {
+                            isStillThere(ExportPlace(asked.relativePath, it))
+                        }
+                        if (name != asked.displayName) {
+                            values.put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                        }
+                    }
                     val updated = applicationContext.contentResolver.update(
                         contentUri,
                         values,
@@ -1044,19 +1053,17 @@ class FlutterBackgroundLocationPlugin :
                 Manifest.permission.WRITE_EXTERNAL_STORAGE,
             ) == PackageManager.PERMISSION_GRANTED
 
+    /**
+     * MediaStore shows the app only its own files. For a name that any other
+     * file has the system would add a number of its own, on some phones behind
+     * the extension ("walk.gpx (1)"), so the folder is looked at as well.
+     */
     private fun uniqueMediaStoreExportName(relativePath: String, requestedName: String): String {
         val resolver = applicationContext.contentResolver
-        val relativePathWithSlash = "$relativePath/"
-        val dot = requestedName.lastIndexOf('.')
-        val base = if (dot > 0) requestedName.substring(0, dot) else requestedName
-        val extension = if (dot > 0) requestedName.substring(dot) else ""
-        var candidate = requestedName
-        var counter = 1
-        while (mediaStoreExportExists(resolver, relativePathWithSlash, candidate)) {
-            candidate = "${base}_${counter}${extension}"
-            counter += 1
+        return ExportPlace.freeName(requestedName) { name ->
+            mediaStoreExportExists(resolver, "$relativePath/", name) ||
+                isStillThere(ExportPlace.of(relativePath, name))
         }
-        return candidate
     }
 
     private fun mediaStoreExportExists(
@@ -1083,18 +1090,8 @@ class FlutterBackgroundLocationPlugin :
         return name.replace(Regex("""[\\/:*?"<>|\u0000-\u001F]"""), "_")
     }
 
-    private fun uniqueExportFile(directory: File, requestedName: String): File {
-        var destination = File(directory, requestedName)
-        val dot = requestedName.lastIndexOf('.')
-        val base = if (dot > 0) requestedName.substring(0, dot) else requestedName
-        val extension = if (dot > 0) requestedName.substring(dot) else ""
-        var counter = 1
-        while (destination.exists()) {
-            destination = File(directory, "${base}_${counter}${extension}")
-            counter += 1
-        }
-        return destination
-    }
+    private fun uniqueExportFile(directory: File, requestedName: String): File =
+        File(directory, ExportPlace.freeName(requestedName) { File(directory, it).exists() })
 
     private fun initialize(call: MethodCall, result: MethodChannel.Result) {
         val arguments = call.arguments as? Map<*, *>
