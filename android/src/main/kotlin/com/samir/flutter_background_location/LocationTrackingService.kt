@@ -763,7 +763,8 @@ class LocationTrackingService : Service() {
      */
     private fun deliverHeldBackFixes(limitMs: Long, then: () -> Unit) {
         val finish = object : Runnable {
-            private var finished = false
+            var finished = false
+                private set
 
             override fun run() {
                 if (finished) return
@@ -785,9 +786,16 @@ class LocationTrackingService : Service() {
             }
             Unit
         }
+        if (!heldBackFixes.mayBeHeldBack(activePlan)) {
+            awaitJournal()
+            return
+        }
         runCatching {
             fusedLocationClient.flushLocations().addOnCompleteListener {
-                awaitDelivery(SystemClock.elapsedRealtime() + DELIVERY_WAIT_MS, awaitJournal)
+                // After the limit the service may be gone, and its threads.
+                if (!finish.finished) {
+                    awaitDelivery(SystemClock.elapsedRealtime() + DELIVERY_WAIT_MS, awaitJournal)
+                }
             }
         }.onFailure { awaitJournal() }
     }

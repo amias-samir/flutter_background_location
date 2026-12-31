@@ -218,7 +218,8 @@
     With Play services that lose positions this way, the recording goes back
     to single ones. On Android 12 and later, Play services from before 2023
     are never asked for batches: a version of 2021 passed on only one position
-    of every five to twenty.
+    of every five to twenty. A pause or stop then doesn't wait for positions
+    that nobody holds back, which took these phones up to three seconds.
   - Fixed: Android phones with old Play services (seen with versions of 2020
     and 2021) kept GPS at the full rate for the whole route, also at stops.
   - iOS: `high` uses the accuracy Apple recommends for apps that run on

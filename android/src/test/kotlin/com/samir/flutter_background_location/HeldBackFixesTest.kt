@@ -64,4 +64,17 @@ class HeldBackFixesTest {
         val direct = hidden.copy(maxUpdateDelayMs = 0L)
         assertFalse(fixes.mayBeOnTheirWay(direct, nowMs = 100_000L))
     }
+
+    @Test
+    fun onlyARequestThatMayHoldBackNeedsAFlush() {
+        val shown = plan(TrackingStateStore.PROFILE_MOVING, unwatched = false)
+        val stop = plan(TrackingStateStore.PROFILE_STATIONARY, unwatched = true)
+        for (plan in listOf(hidden, shown, stop)) {
+            assertTrue(fixes.mayBeHeldBack(plan))
+            // As Play services from before 2023 are asked on Android 12.
+            assertFalse(fixes.mayBeHeldBack(plan.copy(maxUpdateDelayMs = 0L)))
+        }
+        // Nobody knows what was asked before.
+        assertTrue(fixes.mayBeHeldBack(null))
+    }
 }

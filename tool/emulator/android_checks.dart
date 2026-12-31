@@ -15,6 +15,10 @@ refuses to run on a phone.
 const _apk = 'example/build/app/outputs/flutter-apk/app-debug.apk';
 const _package = 'com.samir.flutter_background_location_example';
 const _native = 'com.samir.flutter_background_location';
+
+// The numbers of the notices in RecordingAlert.kt.
+const _pausedNotice = 45004;
+const _waitingNotice = 45005;
 const _fine = 'android.permission.ACCESS_FINE_LOCATION';
 const _coarse = 'android.permission.ACCESS_COARSE_LOCATION';
 const _background = 'android.permission.ACCESS_BACKGROUND_LOCATION';
@@ -382,7 +386,7 @@ Future<void> _pauseInNotification(_Phone phone) async {
     '-a $_native.action.PAUSE --es command_source notification '
     '--es action_reason notification_paused',
   );
-  await phone.untilAlert('Recording paused');
+  await phone.untilAlert(_pausedNotice, 'Recording paused');
   await phone.launch();
   await phone.until(
     'the route is paused',
@@ -390,7 +394,7 @@ Future<void> _pauseInNotification(_Phone phone) async {
   );
   await phone.command('resume');
   await phone.until('it records again', (app) => app['recording'] == true);
-  await phone.untilAlert('Recording paused', shown: false);
+  await phone.untilAlert(_pausedNotice, 'Recording paused', shown: false);
 }
 
 /// Location goes off while nobody looks at the app: the recording
@@ -401,13 +405,13 @@ Future<void> _waitingAlert(_Phone phone) async {
   await Future<void>.delayed(const Duration(seconds: 3));
   await phone.setLocation(on: false);
   await phone.untilWaiting();
-  await phone.untilAlert('Not recording');
+  await phone.untilAlert(_waitingNotice, 'Not recording');
   await phone.setLocation(on: true);
   await phone.until(
     'it records again',
     (app) => app['recording'] == true && app['blocker'] == null,
   );
-  await phone.untilAlert('Not recording', shown: false);
+  await phone.untilAlert(_waitingNotice, 'Not recording', shown: false);
 
   // The other order: the screen that goes dark is often what makes it wait.
   await phone.launch();
@@ -415,13 +419,13 @@ Future<void> _waitingAlert(_Phone phone) async {
     '${phone.locationCommand(on: false)}; input keyevent KEYCODE_HOME',
   );
   await phone.untilWaiting();
-  await phone.untilAlert('Not recording');
+  await phone.untilAlert(_waitingNotice, 'Not recording');
   await phone.setLocation(on: true);
   await phone.until(
     'it records once more',
     (app) => app['recording'] == true && app['blocker'] == null,
   );
-  await phone.untilAlert('Not recording', shown: false);
+  await phone.untilAlert(_waitingNotice, 'Not recording', shown: false);
 }
 
 /// A phone that lies still delivers no fix, so before a pause ends the
@@ -453,7 +457,8 @@ Future<void> _pauseAtAStop(_Phone phone) async {
       final another = app['newestStoredAt'] != still['newestStoredAt'];
       throw _Failure('the newest fix is from $before s before the pause, '
           'which took ${pausing.elapsedMilliseconds} ms and stored '
-          '${another ? 'another' : 'no other'} fix');
+          '${another ? 'another' : 'no other'} fix\n'
+          '  ${await phone.whatPlayServicesDid()}');
     }
   } finally {
     phone.rides = true;
@@ -850,9 +855,7 @@ final class _Phone {
 
   /// How long each request of the app lets Play services hold back fixes.
   Future<List<int>> _requests() async {
-    const service = 'com.google.android.gms/'
-        'com.google.android.location.internal.GoogleLocationManagerService';
-    final state = await shell('dumpsys activity service $service');
+    final state = await _playServices();
     final request = api < 28
         ? RegExp(
             r'Request\[PRIORITY_\w+ requested=\d+ms fastest=\d+ms'
@@ -867,6 +870,31 @@ final class _Phone {
       for (final match in request.allMatches(state))
         int.parse(match.group(1) ?? '0'),
     ];
+  }
+
+  Future<String> _playServices() => shell(
+        'dumpsys activity service com.google.android.gms/'
+        'com.google.android.location.internal.GoogleLocationManagerService',
+      );
+
+  /// What Play services asked for and delivered lately, and the phone's time.
+  Future<String> whatPlayServicesDid() async {
+    final lines = (await _playServices()).split('\n');
+    final start = lines.indexWhere(
+      (line) => line.toLowerCase().contains('event log'),
+    );
+    final log = start < 0 ? lines : lines.sublist(start);
+    // Some versions begin with the newest line, some end with it.
+    return <String>[
+      'now ${await shell('date +%H:%M:%S')}',
+      if (log.length <= 120)
+        ...log
+      else ...<String>[
+        ...log.take(60),
+        '…',
+        ...log.skip(log.length - 60),
+      ],
+    ].join('\n  ');
   }
 
   Future<void> untilServiceIsBack() =>
@@ -894,14 +922,12 @@ final class _Phone {
             item,
       ];
 
-  /// Waits until a notice of the package's own channel with [text] is
-  /// [shown], or gone.
-  Future<void> untilAlert(String text, {bool shown = true}) => _wait(
+  /// Waits until the notice with the number [id] and [text] is [shown], or
+  /// gone. Not by its channel: Android 7 has none.
+  Future<void> untilAlert(int id, String text, {bool shown = true}) => _wait(
         'the notice "$text" is ${shown ? 'shown' : 'gone'}',
         () async =>
-            (await _notices(text)).any(
-              (item) => item.contains('flutter_background_location_alerts'),
-            ) ==
+            (await _notices(text)).any((item) => item.contains(' id=$id ')) ==
             shown,
       );
 

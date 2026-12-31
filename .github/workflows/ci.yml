@@ -202,6 +202,7 @@ jobs:
           flutter build apk --debug --target-platform android-x64
           -t integration_test/android_checks_app.dart
       - name: Start an emulator
+        id: emulator
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
             sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -227,14 +228,17 @@ jobs:
         run: dart run tool/emulator/android_checks.dart emulator-5554
       # Both need an app that was never opened.
       # Each takes a minute. On Android 7 an installation once never came
-      # back and held the job until its own limit.
+      # back and held the job until its own limit. They also run when the
+      # checks above failed, or nobody would learn what they say.
       - name: Repair a damaged journal
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' }}
         timeout-minutes: 10
         working-directory: example
         run: |
           adb -s emulator-5554 uninstall com.samir.flutter_background_location_example
           flutter test integration_test/native_journal_repair_test.dart -d emulator-5554
       - name: Move the route database out of the backed-up folder
+        if: ${{ !cancelled() && steps.emulator.outcome == 'success' }}
         timeout-minutes: 10
         working-directory: example
         run: flutter test integration_test/route_database_move_test.dart -d emulator-5554

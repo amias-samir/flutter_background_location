@@ -27,6 +27,16 @@ internal class HeldBackFixes {
     fun newestAgeMs(nowMs: Long): Long? = newestMs?.let { (nowMs - it).coerceAtLeast(0L) }
 
     /**
+     * Whether Play services may hold back positions of the request [plan], so
+     * that a flush brings something. Those of 2021 (21.42) are asked to hold
+     * back nothing ([BatchCheck.handsOverOnlyTheNewest]), and can answer a
+     * flush only after seconds: a pause then waited until its limit, which
+     * leaves no time to ask for the last fix ([FinalFix]).
+     */
+    fun mayBeHeldBack(plan: LocationRequestPlan?): Boolean =
+        plan == null || plan.maxUpdateDelayMs > 0L
+
+    /**
      * Whether positions can still be on their way at [nowMs]. Without GPS they
      * never come, so nobody should wait for them for long.
      */
