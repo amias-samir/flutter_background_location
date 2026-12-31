@@ -62,6 +62,9 @@ Future<void> main() async {
 TrackExportResult? _exported;
 List<String> _exports = const <String>[];
 
+/// The managed exports of `exportTwice`, for `deleteTwice`.
+List<String> _twice = const <String>[];
+
 /// What the last erase said of itself.
 String? _erased;
 
@@ -119,6 +122,11 @@ Future<void> _run(TrackingController tracking, String command) async {
       _exports = <String>[
         for (final export in both) export.destination.displayName,
       ];
+      _twice = <String>[for (final export in both) export.managedExportId];
+    case 'deleteTwice':
+      for (final export in _twice) {
+        await tracking.managedExports.deleteManagedExport(export);
+      }
     case 'deleteExport':
       await tracking.exportFiles.deleteExport(_exported!);
     case 'report':

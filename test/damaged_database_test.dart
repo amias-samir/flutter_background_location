@@ -8,6 +8,7 @@ import 'package:flutter_background_location_tracker/src/storage/sqlite_track_rep
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import 'damaged_copies.dart';
 import 'point_layout_support.dart';
 import 'statement_log.dart';
 
@@ -140,12 +141,7 @@ void main() {
   /// until its routes are read. [marked] is false for a copy that a version
   /// of the package from before the mark set aside.
   Future<void> setAside({bool marked = true}) async {
-    if (File('$path.damaged').existsSync()) {
-      if (File('$path.damaged.unread').existsSync()) {
-        await File('$path.damaged.unread').rename('$path.damaged-older.unread');
-      }
-      await File('$path.damaged').rename('$path.damaged-older');
-    }
+    keepOlderDamagedCopies(path);
     if (marked) await File('$path.damaged.unread').create();
     await File(path).rename('$path.damaged');
     for (final suffix in const <String>['-wal', '-shm', '-journal']) {
@@ -153,6 +149,12 @@ void main() {
       if (file.existsSync()) file.deleteSync();
     }
   }
+
+  /// What lies beside the database of its damaged copies and their marks.
+  List<String> copies() => <String>[
+        for (final file in directory.listSync())
+          if (file.path.contains('.damaged')) file.path.substring(path.length),
+      ]..sort();
 
   Future<Map<String, String>> valuesBySequence(
     SqliteTrackRepository repository,
@@ -812,12 +814,6 @@ void main() {
   }, timeout: const Timeout(Duration(minutes: 3)));
 
   test('a copy is marked as unread until every route is back', () async {
-    List<String> copies() => <String>[
-          for (final file in directory.listSync())
-            if (file.path.contains('.damaged'))
-              file.path.substring(path.length),
-        ]..sort();
-
     for (final marked in const <bool>[true, false]) {
       for (final file in directory.listSync()) {
         file.deleteSync();
@@ -951,6 +947,113 @@ void main() {
         '[]',
       );
     });
+  });
+
+  test('a third and a fourth damaged database cost no route still waiting',
+      () async {
+    const anna = TrackingOwner(userId: 'anna', organizationId: 'org-1');
+    for (final erases in const <bool>[false, true]) {
+      for (final file in directory.listSync()) {
+        file.deleteSync();
+      }
+      // Four databases, one after the other, and none is read to the end
+      // before the next one is damaged.
+      final stored = <String, Map<String, String>>{};
+      var repository = await open();
+      for (var round = 1; round <= 4; round += 1) {
+        final id = 'round-$round';
+        await record(repository, id, 1500, seed: round);
+        stored[id] = await valuesBySequence(repository, id);
+        if (round == 1) {
+          await record(repository, 'annas', 200, seed: 9, userId: anna.userId);
+        }
+        await repository.close();
+        await settle();
+        await setAside();
+        repository = await open();
+        expect(repository.routesIncomplete, isTrue);
+        expect(await repository.lacksFixes('round-1'), isTrue);
+      }
+      expect(copies(), <String>[
+        '.damaged',
+        '.damaged-older',
+        '.damaged-older-2',
+        '.damaged-older-2.unread',
+        '.damaged-older-3',
+        '.damaged-older-3.unread',
+        '.damaged-older.unread',
+        '.damaged.unread',
+      ]);
+      if (erases) await repository.eraseOwner(anna);
+      // The app ends once more in the middle of it.
+      await repository.close();
+      repository = await open();
+      expect(await repository.routesRestored, isTrue);
+      expect(repository.routesIncomplete, isFalse);
+      expect(
+        (await repository.listTracks()).map((track) => track.id).toSet(),
+        <String>{...stored.keys, if (!erases) 'annas'},
+      );
+      for (final MapEntry(key: id, value: fixes) in stored.entries) {
+        expect(await repository.lacksFixes(id), isFalse, reason: id);
+        expect(await valuesBySequence(repository, id), fixes, reason: id);
+      }
+      // Nothing is left to read from the older ones. An erase takes the
+      // newest one as well, at the latest when the app opens again.
+      if (erases) expect(await repository.removeTraces(), isTrue);
+      expect(copies(), <String>[if (!erases) '.damaged'], reason: '$erases');
+      await repository.close();
+    }
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('erasing a person deletes every damaged copy', () async {
+    final repository = await open();
+    await record(repository, 'kept', 20);
+    for (final copy in const <String>[
+      '.damaged',
+      '.damaged-older',
+      '.damaged-older-2',
+      '.damaged-older-7',
+    ]) {
+      await File('$path$copy').writeAsBytes(List<int>.filled(1000, 7));
+      await File('$path$copy.unread').create();
+    }
+    // The app ended while this one moved on: its log went first.
+    await File('$path.damaged-older-8-wal').writeAsBytes(<int>[7]);
+    expect((await repository.storageBytes()).damagedCopy, 4001);
+    expect(await repository.removeTraces(), isTrue);
+    expect(copies(), isEmpty);
+    expect((await repository.listTracks()).single.id, 'kept');
+    await repository.close();
+  });
+
+  test('how far a copy was read stays with the copy wherever it lies',
+      () async {
+    var repository = await open();
+    await record(repository, 'first', 1500);
+    await record(repository, 'deleted', 200, seed: 2);
+    final first = await valuesBySequence(repository, 'first');
+    await repository.close();
+    await settle();
+    await setAside();
+    repository = await open();
+    await repository.deleteTrack('deleted');
+    await record(repository, 'second', 1500, seed: 3);
+    await repository.close();
+
+    // The phone ended the app after it had moved the copy, before it moved
+    // the database: the database that says how far it was read goes on.
+    await File('$path.damaged').rename('$path.damaged-older-2');
+    await File('$path.damaged.unread').rename('$path.damaged-older-2.unread');
+    repository = await open();
+    expect(await repository.routesRestored, isTrue);
+    expect(
+      (await repository.listTracks()).map((track) => track.id).toSet(),
+      <String>{'first', 'second'},
+    );
+    expect(await valuesBySequence(repository, 'first'), first);
+    expect(copies(), isEmpty);
+    await repository.close();
   });
 
   test('a damaged file that is gone keeps nobody waiting', () async {

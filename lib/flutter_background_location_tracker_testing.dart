@@ -9,7 +9,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
-import 'flutter_background_location_tracker.dart';
+import 'flutter_background_location_tracker_advanced.dart';
 import 'package:path/path.dart' as path_util;
 import 'package:sqflite/sqflite.dart';
 

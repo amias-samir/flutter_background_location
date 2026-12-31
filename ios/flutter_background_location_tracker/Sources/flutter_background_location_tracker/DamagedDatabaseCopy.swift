@@ -19,20 +19,78 @@ struct DamagedDatabaseCopy {
   /// The file in use, not the copy.
   let database: URL
   var fileManager = FileManager.default
-  private(set) var isOlder = false
+  /// How many copies came after this one.
+  private(set) var number = 0
 
   init(database: URL, fileManager: FileManager = .default) {
     self.database = database
     self.fileManager = fileManager
   }
 
-  var url: URL { sibling(database, isOlder ? ".damaged-older" : ".damaged") }
+  /// Dart knows these names.
+  var url: URL {
+    switch number {
+    case 0: return sibling(database, ".damaged")
+    case 1: return sibling(database, Self.olderSuffix)
+    default: return sibling(database, "\(Self.olderSuffix)-\(number)")
+    }
+  }
 
-  /// The copy from before this one; only the route database keeps it.
-  var older: DamagedDatabaseCopy {
+  private static let olderSuffix = ".damaged-older"
+
+  /// The copy from `number` copies before the newest one; only the route
+  /// database keeps them.
+  private func olderCopy(_ number: Int) -> DamagedDatabaseCopy {
     var copy = self
-    copy.isOlder = true
+    copy.number = number
     return copy
+  }
+
+  /// The older copies, the newest first: also one that moved on and left only
+  /// its mark or its note. A number can be missing in between, when the app
+  /// ended while the copies moved on.
+  var older: [DamagedDatabaseCopy] {
+    let first = database.lastPathComponent + Self.olderSuffix
+    let names =
+      (try? fileManager.contentsOfDirectory(
+        atPath: database.deletingLastPathComponent().path)) ?? []
+    let numbers = names.compactMap { name -> Int? in
+      guard name.hasPrefix(first) else { return nil }
+      // Without what belongs to a copy, such as ".unread".
+      let rest = name.dropFirst(first.count).prefix { $0 != "." }
+      return rest.isEmpty ? 1 : rest.first == "-" ? Int(rest.dropFirst()) : nil
+    }
+    return Set(numbers).sorted().map(olderCopy)
+  }
+
+  private var exists: Bool { fileManager.fileExists(atPath: url.path) }
+  private var isUnread: Bool {
+    exists && fileManager.fileExists(atPath: sibling(url, Self.unreadSuffix).path)
+  }
+
+  /// Makes room for the next copy: `previous` becomes the newest older one.
+  /// The copies before it move on, up to the first place that is free or
+  /// holds a copy whose routes were all read: one nobody has read is never
+  /// replaced.
+  func keep(_ previous: DamagedDatabaseCopy) {
+    guard previous.exists else { return }
+    var free = 1
+    while olderCopy(free).isUnread { free += 1 }
+    olderCopy(free).delete()
+    for number in stride(from: free, to: 1, by: -1) {
+      olderCopy(number).adopt(olderCopy(number - 1))
+    }
+    olderCopy(1).adopt(previous)
+  }
+
+  /// Takes over the older copies of `other` where none of these is replaced.
+  func adoptOlder(of other: DamagedDatabaseCopy) {
+    guard other.database != database else { return }
+    for copy in other.older {
+      var free = 1
+      while olderCopy(free).exists { free += 1 }
+      olderCopy(free).adopt(copy)
+    }
   }
 
   private func sibling(_ url: URL, _ suffix: String) -> URL {

@@ -38,6 +38,28 @@ internal data class ExportPlace(val relativePath: String, val displayName: Strin
             return ExportPlace(folder, name)
         }
 
+        /** MediaStore knows whole seconds, and the two are read at their own time. */
+        private const val WRITTEN_MARGIN_MS = 2_000L
+
+        /**
+         * Whether the file MediaStore [found] under the number of an export is
+         * that export. The number can belong to another one when MediaStore
+         * had to build its list anew. The export is where it was [recorded],
+         * or was added while it was [writtenMs]: then the user renamed it.
+         * True when there is nothing to tell them apart.
+         */
+        fun isExport(
+            recorded: ExportPlace?,
+            found: ExportPlace?,
+            addedAtSeconds: Long?,
+            writtenMs: LongRange?,
+        ): Boolean {
+            if (recorded == null || found == null || found == recorded) return true
+            if (addedAtSeconds == null || addedAtSeconds <= 0L || writtenMs == null) return true
+            return addedAtSeconds * 1_000L in
+                writtenMs.first - WRITTEN_MARGIN_MS..writtenMs.last + WRITTEN_MARGIN_MS
+        }
+
         /**
          * From a path as the user sees it, or null for one that is not below
          * [root]: only an export of this package is ever looked for.

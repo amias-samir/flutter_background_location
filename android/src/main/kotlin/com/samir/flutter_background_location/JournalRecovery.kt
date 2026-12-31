@@ -21,8 +21,30 @@ internal object JournalRecovery {
 
     fun damagedFile(database: File): File = File("${database.absolutePath}.damaged")
 
-    /** The copy from before that one; only the route database keeps it. */
-    fun olderFile(database: File): File = File("${database.absolutePath}.damaged-older")
+    /**
+     * The copy from [number] copies before that one; only the route database
+     * keeps them, and Dart knows their names.
+     */
+    fun olderFile(database: File, number: Int = 1): File =
+        File("${database.absolutePath}.damaged-older${if (number == 1) "" else "-$number"}")
+
+    /**
+     * The older copies that are there, the newest first. A number can be
+     * missing in between, when the app ended while the copies moved on.
+     */
+    fun olderFiles(database: File): List<File> {
+        val first = olderFile(database).name
+        return database.absoluteFile.parentFile?.list().orEmpty()
+            .mapNotNull { name ->
+                when {
+                    name == first -> 1
+                    name.startsWith("$first-") -> name.removePrefix("$first-").toIntOrNull()
+                    else -> null
+                }
+            }
+            .sorted()
+            .map { olderFile(database, it) }
+    }
 
     /**
      * Lies beside a copy of the route database from the moment it is set aside
@@ -60,11 +82,32 @@ internal object JournalRecovery {
         return true
     }
 
-    /** Makes room for the next copy; a third one replaces the older one. */
+    /**
+     * Makes room for the next copy. The copies before it move on, up to the
+     * first place that is free or holds a copy whose routes were all read:
+     * one nobody has read is never replaced.
+     */
     fun keepOlder(database: File, replacement: File) {
         val damaged = damagedFile(database)
-        if (damaged.exists()) deleteCopy(olderFile(database))
+        if (!damaged.exists()) return
+        val free = placeForOlder(replacement) { !it.exists() || !unreadMark(it).exists() }
+        for (number in free downTo 2) {
+            moveCopy(olderFile(replacement, number - 1), olderFile(replacement, number))
+        }
         moveCopy(damaged, olderFile(replacement))
+    }
+
+    /** The first number whose place [isFree]. */
+    private fun placeForOlder(database: File, isFree: (File) -> Boolean): Int =
+        generateSequence(1) { it + 1 }.first { isFree(olderFile(database, it)) }
+
+    /** Moves the copies beside [from] to [to], where none is replaced. */
+    fun moveCopies(from: File, to: File) {
+        if (from == to) return
+        if (!damagedFile(to).exists()) moveCopy(damagedFile(from), damagedFile(to))
+        for (copy in olderFiles(from)) {
+            moveCopy(copy, olderFile(to, placeForOlder(to) { !it.exists() }))
+        }
     }
 
     /** Moves a [copy] with its log; one that is already at [place] goes. */
@@ -88,7 +131,7 @@ internal object JournalRecovery {
     }
 
     fun deleteExpired(database: File, nowMs: Long) {
-        for (copy in listOf(damagedFile(database), olderFile(database))) {
+        for (copy in listOf(damagedFile(database)) + olderFiles(database)) {
             if (!copy.exists()) continue
             if (unreadMark(copy).exists()) {
                 // Its time begins when it has been read.

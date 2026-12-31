@@ -80,7 +80,7 @@ internal object RouteDatabaseLocation {
             }
             val obstacle = if (current == other && other.exists()) move(other, wanted, settle) else null
             val place = if (obstacle == null) wanted else other
-            moveCopies(if (place == wanted) other else wanted, place)
+            JournalRecovery.moveCopies(if (place == wanted) other else wanted, place)
             Placement(place, obstacle)
         } catch (_: Exception) {
             Placement(current(), LOG_NOT_SETTLED)
@@ -110,7 +110,7 @@ internal object RouteDatabaseLocation {
     }
 
     private fun setAside(database: File, replacement: File, settle: (File) -> String): Boolean {
-        // Dart may still have routes to read from the copy before this one.
+        // Dart may still have routes to read from the copies before this one.
         for (place in setOf(database, replacement)) JournalRecovery.keepOlder(place, replacement)
         if (!JournalRecovery.setAside(database, replacement, unread = true)) return false
         try {
@@ -121,12 +121,6 @@ internal object RouteDatabaseLocation {
             // Too damaged for SQLite: its pages can still be read one by one.
         }
         return true
-    }
-
-    private fun moveCopies(from: File, to: File) {
-        for (copy in listOf(JournalRecovery::damagedFile, JournalRecovery::olderFile)) {
-            if (!copy(to).exists()) JournalRecovery.moveCopy(copy(from), copy(to))
-        }
     }
 
     /**

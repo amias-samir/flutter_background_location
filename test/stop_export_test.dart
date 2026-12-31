@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
+import 'package:flutter_background_location_tracker/flutter_background_location_tracker_advanced.dart';
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker_testing.dart';
 import 'package:flutter_background_location_tracker/src/export/incremental_track_export.dart';
 import 'package:flutter_background_location_tracker/src/storage/sqlite_track_repository.dart';

@@ -585,6 +585,31 @@ class FlutterBackgroundLocationPlugin :
         }
     }
 
+    /** Whether [uri] still is the export that was written to [place] in the time [writtenMs]. */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun isExport(uri: Uri, place: ExportPlace?, writtenMs: LongRange?): Boolean = try {
+        applicationContext.contentResolver.query(
+            uri,
+            arrayOf(
+                MediaStore.MediaColumns.RELATIVE_PATH,
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.DATE_ADDED,
+            ),
+            null,
+            null,
+            null,
+        )?.use { row ->
+            !row.moveToFirst() || ExportPlace.isExport(
+                recorded = place,
+                found = ExportPlace.of(row.getString(0), row.getString(1)),
+                addedAtSeconds = if (row.isNull(2)) null else row.getLong(2),
+                writtenMs = writtenMs,
+            )
+        } ?: true
+    } catch (_: Throwable) {
+        true
+    }
+
     private fun beginExportToDownloadsV2(call: MethodCall, result: MethodChannel.Result) {
         val arguments = call.arguments as? Map<*, *>
         val directoryName = safeExportPart(arguments?.get("directoryName") as? String)
@@ -843,12 +868,15 @@ class FlutterBackgroundLocationPlugin :
                     if (!isManagedDownloadUri(contentUri)) {
                         throw SecurityException("Export URI is outside MediaStore Downloads.")
                     }
-                    val deleted =
-                        applicationContext.contentResolver.delete(contentUri, null, null) > 0
                     val place = ExportPlace.below(
                         Environment.DIRECTORY_DOWNLOADS,
                         arguments?.get("displayPath") as? String,
                     )
+                    val from = (arguments?.get("writtenFromMs") as? Number)?.toLong()
+                    val to = (arguments?.get("writtenToMs") as? Number)?.toLong()
+                    val deleted =
+                        isExport(contentUri, place, if (from == null || to == null) null else from..to) &&
+                            applicationContext.contentResolver.delete(contentUri, null, null) > 0
                     if (!deleted && isStillThere(place)) {
                         throw IllegalStateException("The export is no longer this app's.")
                     }

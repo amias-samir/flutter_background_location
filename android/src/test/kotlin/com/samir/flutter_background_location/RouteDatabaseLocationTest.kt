@@ -124,36 +124,74 @@ class RouteDatabaseLocationTest {
     }
 
     @Test
-    fun `a second damaged database does not replace the first one`() {
+    fun `a copy nobody has read is never replaced`() {
         noBackup.mkdirs()
-        val copy = File("${protected.absolutePath}.damaged")
-        val older = File("${protected.absolutePath}.damaged-older")
+        val place = protected.absolutePath
+        fun content(suffix: String) = File("$place$suffix").readText()
+        fun isWaiting(suffix: String) = File("$place$suffix.unread").exists()
         for (name in listOf("first", "second", "third")) {
             protected.writeText(name)
             resolve(damaged = true)
         }
-        assertEquals("third", copy.readText())
-        assertEquals("second", older.readText())
-
         protected.writeText("fourth")
         assertTrue(RouteDatabaseLocation.setAside(protected))
-        assertEquals("fourth", copy.readText())
-        assertEquals("third", older.readText())
+        val copies = listOf(".damaged", ".damaged-older", ".damaged-older-2", ".damaged-older-3")
+        assertEquals(listOf("fourth", "third", "second", "first"), copies.map(::content))
+        assertTrue(copies.all(::isWaiting))
 
-        // Both wait to be read, and the mark went along with the older one.
+        // They wait to be read, however long that takes.
         val setAsideAt = 1_000_000_000L
-        copy.setLastModified(setAsideAt)
-        older.setLastModified(setAsideAt)
+        for (copy in copies) File("$place$copy").setLastModified(setAsideAt)
         resolve(nowMs = setAsideAt + JournalRecovery.KEEP_MS + 1L)
-        assertEquals("fourth", copy.readText())
-        assertEquals("third", older.readText())
+        assertEquals(listOf("fourth", "third", "second", "first"), copies.map(::content))
 
-        for (file in listOf(copy, older)) {
-            assertTrue(File("${file.absolutePath}.unread").delete())
-            file.setLastModified(setAsideAt)
+        // One that was read makes room for the next.
+        assertTrue(File("$place.damaged-older-2.unread").delete())
+        protected.writeText("fifth")
+        resolve(damaged = true)
+        assertEquals(listOf("fifth", "fourth", "third", "first"), copies.map(::content))
+        assertTrue(copies.all(::isWaiting))
+
+        for (copy in copies) {
+            assertTrue(File("$place$copy.unread").delete())
+            File("$place$copy").setLastModified(setAsideAt)
         }
         resolve(nowMs = setAsideAt + JournalRecovery.KEEP_MS + 1L)
         assertEquals(emptyList<String>(), noBackup.list()!!.toList())
+    }
+
+    @Test
+    fun `a copy that was read is replaced by the next one`() {
+        noBackup.mkdirs()
+        for (name in listOf("first", "second", "third")) {
+            protected.writeText(name)
+            resolve(damaged = true)
+            assertTrue(File("${protected.absolutePath}.damaged.unread").delete())
+        }
+        assertEquals("third", File("${protected.absolutePath}.damaged").readText())
+        assertEquals("second", File("${protected.absolutePath}.damaged-older").readText())
+        assertEquals(2, noBackup.list()!!.size)
+    }
+
+    @Test
+    fun `copies from both places come together without one replacing another`() {
+        noBackup.mkdirs()
+        usual.writeText("routes")
+        for ((place, copy) in listOf(usual to "a", protected to "b")) {
+            File("${place.absolutePath}.damaged-older").writeText("$copy older")
+            File("${place.absolutePath}.damaged-older.unread").writeText("")
+        }
+        File("${usual.absolutePath}.damaged-older-2").writeText("a oldest")
+        File("${usual.absolutePath}.damaged-older-2.unread").writeText("")
+
+        assertEquals(at(protected), resolve())
+        assertEquals(emptyList<String>(), usual.parentFile!!.list()!!.toList())
+        assertEquals("b older", File("${protected.absolutePath}.damaged-older").readText())
+        assertEquals("a older", File("${protected.absolutePath}.damaged-older-2").readText())
+        assertEquals("a oldest", File("${protected.absolutePath}.damaged-older-3").readText())
+        for (copy in listOf("", "-2", "-3")) {
+            assertTrue(File("${protected.absolutePath}.damaged-older$copy.unread").exists())
+        }
     }
 
     @Test

@@ -75,6 +75,12 @@ fake for multi-day Trips. The fakes refuse what the real client refuses, with
 its codes: a start without a permission throws `not_ready`, no longer
 `tracking_not_ready`.
 
+**Imports.** Every name of 1.x is still in the main import. Contracts and
+records that only a storage or phone implementation of your own needs, such as
+`RouteSummaryRepository`, are in
+`flutter_background_location_tracker_advanced.dart`. If an unpublished build of
+2.0 gave you one of them through the main import, change that import line.
+
 **Going back.** A database opened by 2.0 cannot be opened by 1.x. Export or
 upload the routes before you downgrade a test phone.
 

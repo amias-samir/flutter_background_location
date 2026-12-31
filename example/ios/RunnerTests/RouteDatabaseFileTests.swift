@@ -426,6 +426,69 @@ final class RouteDatabaseFileTests: XCTestCase {
     XCTAssertEqual(try files(in: folder), [])
   }
 
+  func testACopyNobodyHasReadIsNeverReplaced() throws {
+    func damaged(_ byte: UInt8) -> Data { Data(repeating: byte, count: 8_192) }
+    func content(_ suffix: String) throws -> Data {
+      try Data(contentsOf: URL(fileURLWithPath: wanted.path + suffix))
+    }
+    let copies = [".damaged", ".damaged-older", ".damaged-older-2", ".damaged-older-3"]
+    for byte in UInt8(1)...4 {
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      try damaged(byte).write(to: wanted)
+      if byte == 4 {
+        XCTAssertTrue(RouteDatabaseFile.setAside(path: wanted.path))
+      } else {
+        prepare()
+      }
+    }
+    XCTAssertEqual(try copies.map(content), [4, 3, 2, 1].map(damaged))
+
+    // They wait to be read, however long that takes, and stay out of backups.
+    let longAgo = Data(
+      String(Date().timeIntervalSince1970 - DamagedDatabaseCopy.lifetime - 60).utf8)
+    for copy in copies {
+      XCTAssertTrue(exists(wanted, copy + ".unread"), copy)
+      try longAgo.write(to: URL(fileURLWithPath: wanted.path + copy + ".set-aside"))
+    }
+    prepare()
+    XCTAssertEqual(try copies.map(content), [4, 3, 2, 1].map(damaged))
+    for copy in copies {
+      XCTAssertEqual(try excluded(URL(fileURLWithPath: wanted.path + copy)), true, copy)
+    }
+
+    // One that was read makes room for the next.
+    try FileManager.default.removeItem(atPath: wanted.path + ".damaged-older-2.unread")
+    try damaged(5).write(to: wanted)
+    prepare()
+    XCTAssertEqual(try copies.map(content), [5, 4, 3, 1].map(damaged))
+
+    for copy in copies {
+      try FileManager.default.removeItem(atPath: wanted.path + copy + ".unread")
+      try longAgo.write(to: URL(fileURLWithPath: wanted.path + copy + ".set-aside"))
+    }
+    prepare()
+    XCTAssertEqual(try files(in: folder), [])
+  }
+
+  func testCopiesFromBothPlacesComeTogether() throws {
+    try create(usual, routes: ["a"]).close()
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    for (place, copy, byte) in [
+      (wanted, ".damaged-older", UInt8(1)), (usual, ".damaged-older", 2),
+      (usual, ".damaged-older-2", 3),
+    ] {
+      try Data([byte]).write(to: URL(fileURLWithPath: place.path + copy))
+      try Data().write(to: URL(fileURLWithPath: place.path + copy + ".unread"))
+    }
+    prepare()
+    XCTAssertEqual(try files(in: documents), [])
+    for (copy, byte) in [("", UInt8(1)), ("-2", 2), ("-3", 3)] {
+      let file = wanted.path + ".damaged-older" + copy
+      XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: file)), Data([byte]))
+      XCTAssertTrue(FileManager.default.fileExists(atPath: file + ".unread"))
+    }
+  }
+
   func testMarksTheDatabaseAndItsLogsAndCanBeUndone() throws {
     let log = URL(fileURLWithPath: usual.path + "-wal")
     let unrelated = documents.appendingPathComponent("host.sqlite")

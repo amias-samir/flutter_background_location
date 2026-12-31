@@ -307,8 +307,10 @@ of other accounts may be only in it. The answer is then `partial`, nothing of
 the erased person comes back out of it, and a later call removes it once it
 has been read.
 
-Two things are out of its reach: files somebody moved or shared elsewhere, and
-files that `exportTrack` or `exportTrip` wrote before version 2.0.0.
+Three things are out of its reach: files somebody moved or shared elsewhere,
+files that `exportTrack` or `exportTrip` wrote before version 2.0.0, and files
+of these two calls that somebody renamed. On Android 10 and later an export of
+`exportTrackV2` is still found after it was renamed.
 
 Remove routes with these calls, never by deleting the database file. On
 Android the package keeps a route database that disappears while it is in

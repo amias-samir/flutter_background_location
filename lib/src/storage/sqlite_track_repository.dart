@@ -312,18 +312,11 @@ final class SqliteTrackRepository
     // The schema is final from here; column lists read during the upgrade
     // may predate a column the ensures above added.
     RouteSummaryStore.forgetSchema(_db);
-    final restores = <DamagedRouteRestore>[
-      DamagedRouteRestore(
-        _db,
-        databasePath: path,
-        databaseFactory: _databaseFactory,
-      ),
-      DamagedRouteRestore.older(
-        _db,
-        databasePath: path,
-        databaseFactory: _databaseFactory,
-      ),
-    ];
+    final restores = await DamagedRouteRestore.of(
+      _db,
+      databasePath: path,
+      databaseFactory: _databaseFactory,
+    );
     _damagedFileUnread = false;
     _restoreFailed = false;
     for (final restore in restores) {
@@ -331,8 +324,8 @@ final class SqliteTrackRepository
         await _withoutPrinting(restore.begin);
       } on Object {
         // The routes of the damaged file wait for the next opening; recording
-        // does not wait for them. The later file knows how far the older one
-        // was read.
+        // does not wait for them. The later file knows how far the older ones
+        // were read.
         _damagedFileUnread = true;
         break;
       }
@@ -348,7 +341,7 @@ final class SqliteTrackRepository
     await _noteCopies(restores);
     final restored = _routesRestored =
         unfinished ? _finishRestoring(restores) : Future<bool>.value(true);
-    if (!unfinished) await _forgetOlderCopy(restores.last);
+    if (!unfinished) await _forgetOlderCopies(restores);
     if (await RouteStorageStore.hasTraces(_db)) unawaited(removeTraces());
     if (unfinished || _staleSummaries.isNotEmpty) {
       final stale = _staleSummaries.toList();
@@ -388,11 +381,13 @@ final class SqliteTrackRepository
   }
 
   /// A file replaced by a later damaged one is only kept until it is read.
-  Future<void> _forgetOlderCopy(DamagedRouteRestore older) async {
+  Future<void> _forgetOlderCopies(List<DamagedRouteRestore> restores) async {
     if (_damagedFileUnread) return;
     try {
-      await RouteStorageStore.deleteOlderCopy(path);
-      await older.forget();
+      await RouteStorageStore.deleteOlderCopies(path);
+      for (final older in restores.skip(1)) {
+        await older.forget();
+      }
     } on Object {
       // The next opening tries again.
     }
@@ -436,7 +431,7 @@ final class SqliteTrackRepository
       for (final restore in restores) {
         await _withoutPrinting(() => restore.finish(turn: _backgroundTurn));
       }
-      await _forgetOlderCopy(restores.last);
+      await _forgetOlderCopies(restores);
       _routesIncomplete = false;
       await _noteCopies(restores);
       return true;

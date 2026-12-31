@@ -1,6 +1,6 @@
 import 'dart:math' as math;
 
-import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
+import 'package:flutter_background_location_tracker/flutter_background_location_tracker_advanced.dart';
 import 'package:flutter_background_location_tracker/src/application/route_decision_engine.dart';
 import 'package:flutter_background_location_tracker/src/domain/kinematic_policy.dart';
 import 'package:flutter_background_location_tracker/src/domain/track_geodesy.dart';

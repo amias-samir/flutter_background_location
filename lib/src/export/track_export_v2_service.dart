@@ -272,6 +272,14 @@ final class TrackExportServiceV2
                 // Where the phone looks when it could delete nothing: a file
                 // that is still there is then no longer this app's.
                 'displayPath': destination.displayPath,
+                // The number in the address can be another file's by now, and
+                // the user can have renamed this one: the name and the time
+                // it was written tell.
+                if (record.committedAt
+                    case final committedAt?) ...<String, Object?>{
+                  'writtenFromMs': record.createdAt.millisecondsSinceEpoch,
+                  'writtenToMs': committedAt.millisecondsSinceEpoch,
+                },
               },
               if (destination.localFilePath case final filePath?)
                 'localFilePath': filePath,

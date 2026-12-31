@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
+import 'package:flutter_background_location_tracker/flutter_background_location_tracker_advanced.dart';
 import 'package:flutter_background_location_tracker/src/application/native_calls.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import 'damaged_copies.dart';
 
 /// The text of every injected error. A real one may quote a position, an
 /// account or a server, so it must never be stored, shown or reported.
@@ -842,6 +844,7 @@ final class LeasedFakeTracker
     if (routeDatabaseRescueFails) return false;
     final copy = '$path.damaged';
     final log = _keptRouteDatabaseLog;
+    keepOlderDamagedCopies(path);
     // Before the copy, as the phone does: nobody has read it.
     File('$copy.unread').createSync();
     File(copy).writeAsBytesSync(_all(kept));
@@ -879,6 +882,7 @@ final class LeasedFakeTracker
         // made again.
         final index = File('$path-shm');
         if (index.existsSync()) index.deleteSync();
+        keepOlderDamagedCopies(path);
         for (final log in const <String>['-wal', '-journal']) {
           final file = File('$path$log');
           if (file.existsSync()) file.renameSync('$path.damaged$log');

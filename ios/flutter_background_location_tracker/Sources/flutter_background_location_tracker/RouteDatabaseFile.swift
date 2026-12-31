@@ -82,7 +82,7 @@ enum RouteDatabaseFile {
 
     let copy = DamagedDatabaseCopy(database: wanted)
     let usualCopy = DamagedDatabaseCopy(database: usual)
-    for old in [copy, copy.older, usualCopy, usualCopy.older] { old.deleteWhenExpired() }
+    for old in [copy, usualCopy] + copy.older + usualCopy.older { old.deleteWhenExpired() }
     // A database SQLite cannot read would fail every open, and with it all
     // tracking, so it is set aside and a new one starts.
     for file in present where isUnreadable(file) || hasDamage(file, defaults: defaults) {
@@ -105,7 +105,7 @@ enum RouteDatabaseFile {
       for suffix in logSuffixes { try? FileManager.default.removeItem(at: usual + suffix) }
     }
     copy.adopt(usualCopy)
-    copy.older.adopt(usualCopy.older)
+    copy.adoptOlder(of: usualCopy)
     try? FileManager.default.setAttributes(protection, ofItemAtPath: wanted.path)
     return finish(
       wanted, includeInBackup: includeInBackup, kept: folder == nil ? .renameFailed : nil)
@@ -197,13 +197,8 @@ enum RouteDatabaseFile {
   }
 
   private static func setAside(_ database: URL, as copy: DamagedDatabaseCopy) {
-    // Dart may still have routes to read from the copy before this one.
-    for previous in [DamagedDatabaseCopy(database: database), copy] where exists(previous.url) {
-      // A third one replaces the older one.
-      previous.older.delete()
-      copy.older.delete()
-      copy.older.adopt(previous)
-    }
+    // Dart may still have routes to read from the copies before this one.
+    for previous in [DamagedDatabaseCopy(database: database), copy] { copy.keep(previous) }
     try? copy.setAside(from: database, unread: true)
     // Dart opens the copy without a log.
     if exists(copy.url) { _ = leaveLogMode(copy.url) }
@@ -291,9 +286,10 @@ enum RouteDatabaseFile {
     let folder = database.deletingLastPathComponent()
     if folder.lastPathComponent == folderName { try mark(folder, includeInBackup: include) }
     let suffixes = [""] + logSuffixes
-    for copy in ["", ".damaged", ".damaged-older"] {
-      for suffix in suffixes where exists(database + copy + suffix) {
-        try mark(database + copy + suffix, includeInBackup: include)
+    let copy = DamagedDatabaseCopy(database: database)
+    for file in [database, copy.url] + copy.older.map(\.url) {
+      for suffix in suffixes where exists(file + suffix) {
+        try mark(file + suffix, includeInBackup: include)
       }
     }
   }

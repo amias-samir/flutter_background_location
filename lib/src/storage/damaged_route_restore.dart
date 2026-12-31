@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:path/path.dart' as path_util;
 import 'package:sqflite/sqflite.dart';
 import 'package:uuid/uuid.dart';
 
@@ -23,35 +24,77 @@ import 'route_storage_store.dart';
 /// it from SQL; [DamagedPageReader] then finds the rows page by page.
 ///
 /// The new database can be damaged as well while [finish] still has to read
-/// from the first one. Native code then keeps both files: the older one waits
-/// under another name, and [begin] takes over how far it was read.
+/// from the first one, and so can the one after that. Native code then keeps
+/// every file until it was read: the older ones wait under other names, and
+/// [begin] takes over how far each was read.
 ///
 /// The damaged file is only read. It is opened read-only, because Android's
 /// default handler deletes a writable database when a read finds damage.
 final class DamagedRouteRestore {
-  DamagedRouteRestore(
-    this._database, {
+  DamagedRouteRestore._(
+    this._database,
+    this.damagedPath,
+    this._slot,
+    this._older,
+    this._databaseFactory,
+  );
+
+  /// One for every damaged file of the database at [databasePath], the newest
+  /// first. The first one is there without a file as well.
+  static Future<List<DamagedRouteRestore>> of(
+    Database database, {
     required String databasePath,
     required DatabaseFactory databaseFactory,
-  })  : damagedPath = '$databasePath$damagedSuffix',
-        _olderPath = '$databasePath$olderSuffix',
-        _slot = '',
-        _databaseFactory = databaseFactory;
+  }) async {
+    final newest = '$databasePath$damagedSuffix';
+    final older = <String, String>{
+      for (final number in olderCopies(databasePath))
+        _olderSlot(number): olderCopy(databasePath, number),
+    };
+    await _follow(database, <String, String>{'': newest, ...older});
+    return <DamagedRouteRestore>[
+      DamagedRouteRestore._(database, newest, '', older, databaseFactory),
+      for (final MapEntry(key: slot, value: path) in older.entries)
+        DamagedRouteRestore._(
+          database,
+          path,
+          slot,
+          const <String, String>{},
+          databaseFactory,
+        ),
+    ];
+  }
 
-  /// The damaged file from before that one.
-  DamagedRouteRestore.older(
-    this._database, {
-    required String databasePath,
-    required DatabaseFactory databaseFactory,
-  })  : damagedPath = '$databasePath$olderSuffix',
-        _olderPath = null,
-        _slot = _olderSlot,
-        _databaseFactory = databaseFactory;
-
-  /// What native code adds to the name of a database it sets aside, and to
-  /// the name of the one it set aside before.
+  /// What native code adds to the name of a database it sets aside.
   static const String damagedSuffix = '.damaged';
-  static const String olderSuffix = '.damaged-older';
+
+  /// The file from [number] files before the newest one, as native code names
+  /// it.
+  static String olderCopy(String databasePath, int number) =>
+      '$databasePath.damaged-older${number == 1 ? '' : '-$number'}';
+
+  /// The numbers of the older files that are there, also of one that has
+  /// moved on so far with only its log or its mark. One can be missing in
+  /// between, when the app ended while the files moved on.
+  static List<int> olderCopies(String databasePath) {
+    final pattern = RegExp(
+      '^${RegExp.escape(path_util.basename(databasePath))}'
+      r'\.damaged-older(?:-(\d{1,9}))?(?:[-.].*)?$',
+    );
+    try {
+      return <int>{
+        for (final file
+            in Directory(path_util.dirname(databasePath)).listSync())
+          if (pattern.firstMatch(path_util.basename(file.path))
+              case final match?)
+            int.parse(match.group(1) ?? '1'),
+      }.toList()
+        ..sort();
+    } on FileSystemException {
+      // No folder yet, or a database without one.
+      return const <int>[];
+    }
+  }
 
   /// What native code adds to the name of a copy for a file beside it that
   /// says "not read yet". While that file is there the phone keeps the copy,
@@ -60,17 +103,21 @@ final class DamagedRouteRestore {
 
   final Database _database;
   final String damagedPath;
-  final String? _olderPath;
   final DatabaseFactory _databaseFactory;
 
   static const String _stateTable = 'database_restore';
 
-  /// What the names of this file's rows in [_stateTable] begin with.
+  /// What the names of this file's rows in [_stateTable] begin with. No table
+  /// has a colon in its name.
   final String _slot;
-  static const String _olderSlot = 'older:';
+  static String _olderSlot(int number) =>
+      number == 1 ? 'older:' : 'older-$number:';
+
+  /// The older files, by slot; only the newest file knows them.
+  final Map<String, String> _older;
 
   String get _inSlot =>
-      "table_name ${_slot.isEmpty ? 'NOT LIKE' : 'LIKE'} '$_olderSlot%'";
+      _slot.isEmpty ? "table_name NOT LIKE '%:%'" : "table_name LIKE '$_slot%'";
 
   /// The row that says which damaged file was taken over; the others name a
   /// table [finish] still has to read, and the last row it is done with.
@@ -194,18 +241,13 @@ final class DamagedRouteRestore {
     }
   }
 
-  /// How far the file from before this one was read, as this one says.
+  /// How far the older files were read, as this one says.
   Future<List<Map<String, Object?>>> _olderState(Database? damaged) async {
-    final path = _olderPath;
-    if (path == null || damaged == null) return const <Map<String, Object?>>[];
-    final copyId = await _identify(path);
-    if (copyId == null) return const <Map<String, Object?>>[];
+    if (_older.isEmpty || damaged == null) {
+      return const <Map<String, Object?>>[];
+    }
     try {
-      final rows = await damaged.query(_stateTable, where: _inSlot);
-      if (rows.any((row) => row['copy_id'] != copyId)) {
-        return const <Map<String, Object?>>[];
-      }
-      return rows;
+      return await _placed(await damaged.query(_stateTable), _older);
     } on DatabaseException {
       // Read once more then. Whatever is deleted takes these files with it as
       // soon as they are read, so little can come back.
@@ -213,7 +255,74 @@ final class DamagedRouteRestore {
     }
   }
 
-  /// Goes on with the older file where the damaged database stopped, whose
+  /// The rows of [state] about the files in [files], each under the slot its
+  /// file has now. The phone moves the files on, so the file itself tells
+  /// which rows are about it, and not the place it lies in.
+  static Future<List<Map<String, Object?>>> _placed(
+    List<Map<String, Object?>> state,
+    Map<String, String> files,
+  ) async {
+    final bySlot = <String, List<Map<String, Object?>>>{};
+    for (final row in state) {
+      final name = row['table_name']! as String;
+      final slot = name.substring(0, name.lastIndexOf(':') + 1);
+      (bySlot[slot] ??= <Map<String, Object?>>[]).add(row);
+    }
+    final placed = <Map<String, Object?>>[];
+    for (final MapEntry(key: slot, value: path) in files.entries) {
+      final copyId = await _identify(path);
+      if (copyId == null) continue;
+      bool isAbout(String slot) =>
+          bySlot[slot]?.every((row) => row['copy_id'] == copyId) ?? false;
+      final from =
+          isAbout(slot) ? slot : bySlot.keys.where(isAbout).firstOrNull;
+      if (from == null) continue;
+      for (final row in bySlot.remove(from)!) {
+        final name = row['table_name']! as String;
+        placed.add(<String, Object?>{
+          ...row,
+          'table_name': '$slot${name.substring(from.length)}',
+        });
+      }
+    }
+    return placed;
+  }
+
+  /// Lets what [database] says about [files] follow them: the phone can have
+  /// moved a file on and ended the app before it set the database aside.
+  static Future<void> _follow(
+    Database database,
+    Map<String, String> files,
+  ) async {
+    final state = await database.query(_stateTable);
+    // Nearly always: no file, or only the newest one.
+    if (files.length == 1 &&
+        !state.any((row) => '${row['table_name']}'.contains(':'))) {
+      return;
+    }
+    final List<Map<String, Object?>> placed;
+    try {
+      placed = await _placed(state, files);
+    } on FileSystemException {
+      // One cannot be read now: they all wait for the next opening.
+      return;
+    }
+    Set<Object?> placesIn(List<Map<String, Object?>> rows) => <Object?>{
+          for (final row in rows) (row['table_name'], row['copy_id']),
+        };
+    final before = placesIn(state);
+    final after = placesIn(placed);
+    if (after.length == before.length && after.containsAll(before)) return;
+    await database.transaction((transaction) async {
+      // What is left is about files that are gone.
+      await transaction.delete(_stateTable);
+      for (final row in placed) {
+        await transaction.insert(_stateTable, row);
+      }
+    });
+  }
+
+  /// Goes on with the older files where the damaged database stopped, whose
   /// shared values have moved by [offset].
   static Future<void> _takeOver(
     Transaction transaction,
@@ -225,7 +334,6 @@ final class DamagedRouteRestore {
         _stateTable,
         <String, Object?>{
           ...row,
-          'table_name': '$_olderSlot${row['table_name']}',
           'context_offset': (row['context_offset']! as num).toInt() + offset,
         },
         conflictAlgorithm: ConflictAlgorithm.replace,

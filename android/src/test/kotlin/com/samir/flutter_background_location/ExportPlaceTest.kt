@@ -2,7 +2,9 @@ package com.samir.flutter_background_location
 
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ExportPlaceTest {
@@ -43,6 +45,37 @@ class ExportPlaceTest {
         )) {
             assertNull("$path", ExportPlace.below("Download", path))
         }
+    }
+
+    @Test
+    fun `an export is known by its name or by the time it was written`() {
+        val recorded = ExportPlace("Download/routes", "walk.gpx")
+        val written = 1_798_700_000_400L..1_798_700_003_100L
+        // MediaStore knows whole seconds.
+        fun isRecorded(name: String, addedAt: Long?) =
+            ExportPlace.isExport(recorded, ExportPlace("Download/routes", name), addedAt, written)
+
+        assertTrue(isRecorded("walk.gpx", 1_798_700_000L))
+        // MediaStore's list was built anew, and the file is where it was.
+        assertTrue(isRecorded("walk.gpx", 1_798_900_000L))
+        // Renamed by the user in the Files app.
+        assertTrue(isRecorded("monday.gpx", 1_798_700_000L))
+        assertTrue(isRecorded("monday.gpx", 1_798_700_003L))
+        // Another export that got the number of this one.
+        assertFalse(isRecorded("ride.gpx", 1_798_699_990L))
+        assertFalse(isRecorded("ride.gpx", 1_798_700_010L))
+        assertFalse(
+            ExportPlace.isExport(
+                recorded, ExportPlace("Download/other", "walk.gpx"), 1_798_900_000L, written,
+            ),
+        )
+        // Nothing to compare: the number counts, as it did before.
+        assertTrue(isRecorded("ride.gpx", null))
+        assertTrue(isRecorded("ride.gpx", 0L))
+        val other = ExportPlace("Download/routes", "ride.gpx")
+        assertTrue(ExportPlace.isExport(recorded, other, 1_798_900_000L, null))
+        assertTrue(ExportPlace.isExport(null, other, 1_798_900_000L, written))
+        assertTrue(ExportPlace.isExport(recorded, null, 1_798_900_000L, written))
     }
 
     @Test

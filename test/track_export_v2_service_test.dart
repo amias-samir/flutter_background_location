@@ -232,10 +232,17 @@ void main() {
     expect(deletion.status, 'deleted');
     expect(deletion.artifactRemoved, isTrue);
     expect(deletions, hasLength(2));
-    // With it the phone looks whether a file it deleted nothing of is there.
+    // With the name the phone looks whether a file it deleted nothing of is
+    // there, and with the times whether it is this export at all.
+    final record = (await harness.repository.getManagedExport(
+      owner: service.owner,
+      exportId: result.managedExportId,
+    ))!;
     expect(deletions.last, <String, Object?>{
       'contentUri': 'content://media/external/downloads/42',
       'displayPath': systemsPath,
+      'writtenFromMs': record.createdAt.millisecondsSinceEpoch,
+      'writtenToMs': record.committedAt!.millisecondsSinceEpoch,
     });
   });
 

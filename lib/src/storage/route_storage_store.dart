@@ -136,15 +136,22 @@ abstract final class RouteStorageStore {
 
   static Future<void> deleteDamagedCopies(String path) async {
     await _delete('$path${DamagedRouteRestore.damagedSuffix}');
-    await deleteOlderCopy(path);
+    await deleteOlderCopies(path);
   }
 
-  static Future<void> deleteOlderCopy(String path) =>
-      _delete('$path${DamagedRouteRestore.olderSuffix}');
+  static Future<void> deleteOlderCopies(String path) async {
+    for (final number in DamagedRouteRestore.olderCopies(path)) {
+      await _delete(DamagedRouteRestore.olderCopy(path, number));
+    }
+  }
 
-  static Future<int> damagedBytes(String path) async =>
-      await bytesOf('$path${DamagedRouteRestore.damagedSuffix}') +
-      await bytesOf('$path${DamagedRouteRestore.olderSuffix}');
+  static Future<int> damagedBytes(String path) async {
+    var bytes = await bytesOf('$path${DamagedRouteRestore.damagedSuffix}');
+    for (final number in DamagedRouteRestore.olderCopies(path)) {
+      bytes += await bytesOf(DamagedRouteRestore.olderCopy(path, number));
+    }
+    return bytes;
+  }
 
   static Future<void> _delete(String path) async {
     // On iOS a note beside the copy says when it was made, and on both

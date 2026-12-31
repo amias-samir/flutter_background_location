@@ -1,4 +1,4 @@
-import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
+import 'package:flutter_background_location_tracker/flutter_background_location_tracker_advanced.dart';
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker_testing.dart';
 import 'package:flutter_background_location_tracker/src/domain/track_geodesy.dart';
 import 'package:flutter_background_location_tracker/src/domain/track_stop_places.dart';

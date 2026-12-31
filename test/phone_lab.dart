@@ -358,13 +358,14 @@ final class PhoneLab {
   /// by then is lost.
   Future<Set<(Object?, Object?)>> _fixesSetAside() async {
     final fixes = <(Object?, Object?)>{};
-    for (final copy in <String>[
-      '$databasePath.damaged',
-      '$databasePath.damaged-older',
-    ]) {
-      if (!File(copy).existsSync() || !File('$copy.unread').existsSync()) {
+    final folder = File(databasePath).parent;
+    for (final mark in folder.listSync()) {
+      if (!mark.path.startsWith('$databasePath.damaged') ||
+          !mark.path.endsWith('.unread')) {
         continue;
       }
+      final copy = mark.path.substring(0, mark.path.length - '.unread'.length);
+      if (!File(copy).existsSync()) continue;
       final reader = await databaseFactoryFfiNoIsolate.openDatabase(
         copy,
         options: OpenDatabaseOptions(singleInstance: false, readOnly: true),

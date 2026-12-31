@@ -1,7 +1,11 @@
+import 'dart:io';
+
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker.dart';
 import 'package:flutter_background_location_tracker/flutter_background_location_tracker_advanced.dart'
     as advanced;
 import 'package:flutter_test/flutter_test.dart';
+
+import 'public_names.dart';
 
 void main() {
   test('legacy public API entrypoints remain source-compatible', () {
@@ -18,6 +22,28 @@ void main() {
       advanced.NativeTrackingCapabilities.stagedPermissionRequests,
       'staged_permission_requests',
     );
+  });
+
+  test('every public name is in the import it was given', () {
+    Set<String> listed(String name) =>
+        File('test/fixtures/public_api/$name.txt').readAsLinesSync().toSet();
+    Set<String> namesOf(String library) =>
+        publicNamesOf(File('lib/flutter_background_location_tracker$library'));
+
+    // A name that is published stays for good. One that an app needs goes to
+    // the main import, one that only a storage or phone implementation needs
+    // is hidden there and goes to the advanced one; then add it to its list.
+    final main = namesOf('.dart');
+    expect(main.difference(listed('main_import')), isEmpty,
+        reason: 'new in the main import');
+    expect(listed('main_import').difference(main), isEmpty,
+        reason: 'gone from the main import');
+    expect(listed('main_import_1_0_0').difference(main), isEmpty,
+        reason: 'published in 1.0.0');
+    final advanced = namesOf('_advanced.dart');
+    expect(main.difference(advanced), isEmpty,
+        reason: 'the advanced import contains the main one');
+    expect(advanced.difference(main), listed('advanced_import_only'));
   });
 
   test('the recording detail switch is additive', () {

@@ -65,6 +65,10 @@
   such a file and numbers the new one itself (`walk_1.gpx`), and the result
   has the name and path the file really got. Deleting such an export found
   nothing and said nothing.
+- Fixed: on Android 10 and later deleting an export could delete another
+  export of the app, after Android had built its list of files anew. The
+  package now checks the name of the file and when it was written, so an
+  export the user renamed is still found.
   - `deleteExport`, `deleteTripExport` and `deleteManagedExport` throw
     `delete_export_failed` when the file is still in the downloads afterwards,
     which is so for a file the app wrote before it was installed anew.
@@ -264,8 +268,8 @@
     route being recorded goes on, also when the
     phone is full at that moment and the new database can only be made or
     filled a moment later. The damaged file is only deleted once it has been
-    read, also when the new database is damaged meanwhile: its 30 days begin
-    when the last route is out of it, however long that takes.
+    read, also when the new database is damaged meanwhile, however often: its
+    30 days begin when the last route is out of it, however long that takes.
   - A route whose fixes are not all back yet is not uploaded, exported or
     deleted as incomplete (`routes_not_restored`).
   - Fixes left over from one route are never stored in another one, and Android
@@ -533,8 +537,8 @@
   - `TrackStop`, `TrackStopKind` and the optional `TrackingStopController`
     capability (`listTrackStops`, `listTripStops`) are exported, and
     `TrackBundle.stops` carries a route's stops. Custom repositories can
-    implement the optional `TrackStopRepository`; without it, stops are not
-    recorded.
+    implement the optional `TrackStopRepository` (advanced import); without
+    it, stops are not recorded.
   - GeoJSON, GPX and KML exports include stops by default
     (`TrackExportOptions.includeStops`): a Point feature with
     `featureType: stop`, a GPX `<wpt>` with `fbl:` extensions before the
@@ -553,7 +557,8 @@
     `TrackBundle.summary` and `TripBundle.summary` carry them. The new
     `track_summaries` and `trip_summaries` tables are kept in the
     transactions that change them and equal a full recompute. Custom
-    repositories can implement the optional `RouteSummaryRepository`.
+    repositories can implement the optional `RouteSummaryRepository` (advanced
+    import).
   - Ending a day or completing a Trip now closes a current stop; it stayed
     open before.
   - Completed routes recorded without live stop records (quality policies 1

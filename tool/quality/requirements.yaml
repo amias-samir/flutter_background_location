@@ -2220,6 +2220,24 @@ work_packages:
       - test/test_support.dart
       - test/route_summary_test.dart
       - test/fault_matrix.dart
+  - id: AUD-45
+    phase: AUD
+    title: Internal names leave the main import, and no unread copy or wrong export is deleted
+    release_gate: the main import holds every name of 1.0.0 and only names an app needs, the 35 contracts of a storage or phone implementation are in the advanced import, and a new public name fails a test until it is put on a list; a third or later damaged route database never replaces a copy whose routes were not all read, on both systems, and erasing deletes all of them; an Android export is deleted only when the file under its MediaStore number has its name or was added while it was written, so a renamed export goes and another one stays
+    required_before: next release
+    evidence:
+      - lib/flutter_background_location_tracker_advanced.dart
+      - test/public_api_compatibility_test.dart
+      - test/fixtures/public_api/main_import.txt
+      - lib/src/storage/damaged_route_restore.dart
+      - test/damaged_database_test.dart
+      - android/src/main/kotlin/com/samir/flutter_background_location/JournalRecovery.kt
+      - android/src/test/kotlin/com/samir/flutter_background_location/RouteDatabaseLocationTest.kt
+      - ios/flutter_background_location_tracker/Sources/flutter_background_location_tracker/DamagedDatabaseCopy.swift
+      - example/ios/RunnerTests/RouteDatabaseFileTests.swift
+      - android/src/test/kotlin/com/samir/flutter_background_location/ExportPlaceTest.kt
+      - test/track_export_v2_service_test.dart
+      - tool/emulator/android_checks.dart
   - id: AUD-FT1
     phase: AUD
     title: Physical field test of the audit fixes

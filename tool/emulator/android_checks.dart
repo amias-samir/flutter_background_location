@@ -429,7 +429,7 @@ Future<void> _waitingAlert(_Phone phone) async {
 Future<void> _pauseAtAStop(_Phone phone) async {
   phone.rides = false;
   try {
-    await phone.until(
+    final still = await phone.until(
       'the phone lies still and delivers nothing',
       (app) =>
           app['recording'] == true &&
@@ -439,14 +439,21 @@ Future<void> _pauseAtAStop(_Phone phone) async {
       seconds: 420,
     );
     final pausedAt = int.parse(await phone.shell('date +%s'));
+    final pausing = Stopwatch()..start();
     await phone.command('pause');
+    pausing.stop();
     final app = await phone.until(
       'the route is paused',
       (app) => app['status'] == 'paused' && app['unsaved'] == 0,
     );
     final before = pausedAt - (app['newestStoredAt']! as int);
     if (before > 5) {
-      throw _Failure('the newest fix is from $before s before the pause');
+      // At once: the service asked for none. After 3 s: nobody answered.
+      // Another fix than before: the answer has an old time.
+      final another = app['newestStoredAt'] != still['newestStoredAt'];
+      throw _Failure('the newest fix is from $before s before the pause, '
+          'which took ${pausing.elapsedMilliseconds} ms and stored '
+          '${another ? 'another' : 'no other'} fix');
     }
   } finally {
     phone.rides = true;
@@ -476,6 +483,9 @@ Future<void> _exportNameTaken(_Phone phone) async {
       );
 
   await phone.completeRoute();
+  // Android does not note in its list of files what root does to one: a file
+  // the shell put in the place of an export would still be the app's.
+  await phone.root(on: false);
   await phone.shell('rm -rf $folder');
   try {
     const taken = <String>['checks.gpx', 'checks.geojson'];
@@ -503,7 +513,15 @@ Future<void> _exportNameTaken(_Phone phone) async {
       throw _Failure('two exports at once are said to be $both');
     }
     _expect('both files', (await files()).containsAll(both), true);
-    await phone.shell('rm -f $folder/checks_twice*');
+    // The user renames one of them: it still is the app's export.
+    await phone.shell('mv "$folder/${both.first}" "$folder/by hand.gpx"');
+    _expect('renamed', (await files()).contains('by hand.gpx'), true);
+    await phone.command('deleteTwice');
+    _expect(
+      'exports after both were deleted',
+      (await files()).intersection(<Object?>{...both, 'by hand.gpx'}).length,
+      0,
+    );
 
     // The app's own files become files of another app.
     await phone.command('export');
@@ -524,6 +542,7 @@ Future<void> _exportNameTaken(_Phone phone) async {
     );
   } finally {
     await phone.shell('rm -rf $folder');
+    await phone.root(on: true);
   }
   await phone.startRoute();
 }
@@ -771,6 +790,19 @@ final class _Phone {
     await _untilBooted();
   }
 
+  /// Gives up root access for a while, on an image that has it.
+  Future<void> root({required bool on}) async {
+    if (!isRoot) return;
+    final limit = Stopwatch()..start();
+    do {
+      if (limit.elapsed.inMinutes >= 1) {
+        throw _Failure('adb does not change to ${on ? 'root' : 'the shell'}');
+      }
+      await adb(<String>[if (on) 'root' else 'unroot']);
+      await _untilConnected();
+    } while ((await shell('id -u') == '0') != on);
+  }
+
   /// Waits until adb reaches the emulator, also after it changed to root.
   Future<void> _untilConnected() async {
     final limit = Stopwatch()..start();
@@ -842,24 +874,34 @@ final class _Phone {
 
   Future<void> untilNotification(String text) => _wait(
         'the notification "$text"',
-        () async => (await shell('dumpsys notification --noredact'))
-            .split('NotificationRecord(')
-            .any((item) => item.contains(_package) && item.contains(text)),
+        () async => (await _notices(text)).isNotEmpty,
       );
+
+  /// The notifications of the app that say [text]. Only what a notification
+  /// shows counts: Android lists the names of the channels too, and the one
+  /// for alerts is named "Recording stopped".
+  Future<List<String>> _notices(String text) async => <String>[
+        for (final item in (await shell('dumpsys notification --noredact'))
+            .split('NotificationRecord(')
+            .skip(1))
+          if (item.contains(_package) &&
+              item.split('\n').any(
+                    (line) =>
+                        RegExp(r'^\s*(extras=\{)?\s*android\.')
+                            .hasMatch(line) &&
+                        line.contains(text),
+                  ))
+            item,
+      ];
 
   /// Waits until a notice of the package's own channel with [text] is
   /// [shown], or gone.
   Future<void> untilAlert(String text, {bool shown = true}) => _wait(
         'the notice "$text" is ${shown ? 'shown' : 'gone'}',
         () async =>
-            (await shell('dumpsys notification --noredact'))
-                .split('NotificationRecord(')
-                .any(
-                  (item) =>
-                      item.contains(_package) &&
-                      item.contains('flutter_background_location_alerts') &&
-                      item.contains(text),
-                ) ==
+            (await _notices(text)).any(
+              (item) => item.contains('flutter_background_location_alerts'),
+            ) ==
             shown,
       );
 

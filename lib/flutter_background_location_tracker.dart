@@ -24,6 +24,9 @@
 /// [TrackingConfig] controls accuracy, battery behavior, mock-location policy,
 /// capture intent, and optional sensor-fusion evidence. Individual config
 /// fields override the selected [TrackingAccuracy] preset.
+///
+/// What only a storage or phone implementation of your own needs is in
+/// `flutter_background_location_tracker_advanced.dart`.
 library;
 
 export 'src/application/tracking_client.dart';
@@ -43,8 +46,8 @@ export 'src/domain/adaptive_battery.dart';
 export 'src/domain/capability_report.dart';
 export 'src/domain/derived_geometry.dart';
 export 'src/domain/export_models.dart';
-export 'src/domain/fix_quality.dart';
-export 'src/domain/location_sample.dart';
+export 'src/domain/fix_quality.dart' hide StopContext;
+export 'src/domain/location_sample.dart' hide stepCountFromPayload;
 export 'src/domain/motion_evidence.dart';
 export 'src/domain/native_tracking_protocol.dart';
 export 'src/domain/permission_state.dart';
@@ -52,17 +55,21 @@ export 'src/domain/route_geometry.dart';
 export 'src/domain/route_geometry_processor.dart';
 export 'src/domain/route_map.dart';
 export 'src/domain/route_recording_detail.dart';
-export 'src/domain/route_review.dart';
 export 'src/domain/route_storage.dart';
 export 'src/domain/route_summary.dart';
 export 'src/domain/step_coverage.dart';
-export 'src/domain/stop_site.dart' show StopSiteAnchor;
 export 'src/domain/track.dart';
 export 'src/domain/track_data_page.dart';
 export 'src/domain/track_point.dart';
 export 'src/domain/track_query.dart';
 export 'src/domain/track_segment.dart';
-export 'src/domain/track_stop.dart';
+export 'src/domain/track_stop.dart'
+    hide
+        TrackStopChange,
+        TrackStopClose,
+        TrackStopExtend,
+        TrackStopOpen,
+        TrackStopRecord;
 export 'src/domain/tracker_status.dart';
 export 'src/domain/trip.dart';
 export 'src/domain/trip_query.dart';
@@ -77,11 +84,34 @@ export 'src/domain/tracking_readiness.dart';
 export 'src/domain/tracking_session_snapshot.dart';
 export 'src/domain/tracking_settings.dart';
 export 'src/domain/tracking_start.dart';
-export 'src/export/track_export_service.dart';
+export 'src/export/track_export_service.dart' hide defaultRouteExportName;
 export 'src/export/track_export_v2_service.dart';
 export 'src/export/trip_export_service.dart';
-export 'src/platform/tracker_adapter.dart';
-export 'src/storage/track_repository.dart';
-export 'src/storage/trip_repository.dart';
+export 'src/platform/tracker_adapter.dart'
+    hide
+        DeviceReportAdapter,
+        JournaledFixCount,
+        JournaledFixCountAdapter,
+        NativeRecordingDetailAdapter,
+        ProcessorHoldAdapter,
+        RecordingDaysAdapter,
+        RouteBackupAdapter,
+        RouteDatabaseCheckAdapter,
+        RouteDatabasePlacement,
+        RouteDatabaseStatusAdapter,
+        StepCounterDiagnosticsAdapter,
+        StopMeaningAdapter,
+        StorageReportAdapter;
+export 'src/storage/track_repository.dart'
+    hide
+        ActiveConfigurationEpochRepository,
+        DecisionTail,
+        DecisionTailRepository,
+        KeyedHealthEventRepository,
+        RecordingDetailRepository,
+        RouteReviewRepository,
+        RouteSummaryRepository,
+        TrackStopRepository;
+export 'src/storage/trip_repository.dart' hide TripDayRepository;
 export 'src/upload/track_uploader.dart';
 export 'src/upload/trip_completion_uploader.dart';
